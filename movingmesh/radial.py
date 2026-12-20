@@ -16,9 +16,9 @@ def centers(x):
     return .75 * (a+b) * (a*a + b*b) / (a*a + a*b + b*b)
 
 
-def primitives(U, x, vc):
+def primitives(U, x, gravity):
     u = U / volumes(x)[:, None]
-    phi = potential(centers(x), vc, x[-1])
+    phi = potential(centers(x), *gravity)
     gas = u[:, :3].at[:, 2].add(-u[:, 0] * phi)
     return jnp.column_stack((primitive(gas, GAMMA), u[:, 3] / u[:, 0]))
 
@@ -43,11 +43,12 @@ def reconstruct(q, x, r, offset):
     return lo, hi, jnp.where(good, slope[:, 2], 0.)
 
 
-def rate(q, x, area, w, vc, reservoir):
+def rate(q, x, area, w, gravity, reservoir):
     """Fluxes and geometric sources on a spherical moving mesh."""
     r = centers(x)
-    phi = potential(r, vc, x[-1])
-    face_phi = potential(x, vc, x[-1])
+    vc, rt = gravity
+    phi = potential(r, vc, rt)
+    face_phi = potential(x, vc, rt)
     # Subtract the local isothermal equilibrium when limiting in the halo.
     dphi = jnp.stack((face_phi[:-1]-phi, face_phi[1:]-phi,
                       jnp.r_[0., -jnp.diff(phi)], jnp.r_[jnp.diff(phi), 0.]))
