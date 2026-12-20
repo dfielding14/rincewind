@@ -1,10 +1,9 @@
-"""Graded radial mesh, continuous face motion and conservative restart refinement."""
+"""Graded radial mesh and continuous tracking of the radiative shell."""
 
 import jax.numpy as jnp
-import numpy as np
 
 from .physics import GAMMA
-from .radial import centers, volumes
+from .radial import centers
 
 
 def mesh(n, rin, rsrc, rout, radius):
@@ -20,54 +19,18 @@ def mesh(n, rin, rsrc, rout, radius):
                             radius + (rout-radius)*outer, jnp.array([rout])))
 
 
-def refine_shell(data, cooling, conductivity, ambient):
-    """Split around the inner edge of the cold layer and across its forward shock."""
-    x, q, U = (data[key][-1] for key in ("edges", "q", "U"))
-    cutoff, rate = cooling.t[0], cooling.rate[0]
-    rho, v, p, wind = q.T
-    ref = np.asarray(ambient(centers(x))) if callable(ambient) else ambient
-    cold = np.flatnonzero((rho > 4.1*ref) & (p/rho < 1.2*cutoff) & (wind < .5))
-    if not len(cold):
-        raise ValueError("Refinement requires a compressed cold shell")
-    hot = np.flatnonzero(p[:cold[0]]/rho[:cold[0]] > 1.5*cutoff)
-    shock = np.flatnonzero((rho > 1.1*ref) & (wind < .5))[-1]
-    if not len(hot) or x[hot[-1]] <= data["rsrc"] or shock+2 >= len(q):
-        raise ValueError("Need a hot interior and room beyond the forward shock")
-    i = hot[-1]+1
-    kappa = float(conductivity(cutoff, v[i-1], x[i])) if callable(conductivity) else conductivity
-    if not 0 < kappa < np.inf:
-        raise ValueError("Field length refinement needs positive conductivity at the cold edge")
-    spacing = np.sqrt(kappa*cutoff**3/rate)/p[i-1]/4
-
-    def side(width):
-        count = int(np.ceil(np.arcsinh(width*.075/spacing)/.075))
-        return width*np.sinh(.075*np.arange(1, count))/np.sinh(.075*count)
-
-    # Retain every parent face. Extend the shock band by its current width.
-    left, right = side(x[i]-x[i-1]), side(x[i+1]-x[i])
-    band = x[i+1:min(len(x), 2*(shock+1)-i+2)]
-    extra = np.linspace(band[:-1], band[1:], 4, endpoint=False)[1:]
-    y = np.sort(np.r_[x, x[i]-left, x[i]+right, extra.ravel()])
-    parent = np.searchsorted(x, .5*(y[1:]+y[:-1]))-1
-    initial = U[parent]*(volumes(y)/volumes(x)[parent])[:, None]
-    a, k, b = np.searchsorted(y, x[i-1:i+2])
-    src = float(data["rsrc"])
-    scale = jnp.asarray(np.interp(y, [src, x[i+1], x[-1]], [0., (x[i+1]-src)/(x[i]-src), 0.]))
-
-    def motion(t, edges, state):
-        # Track the nearest descending temperature crossing in the local gas frame.
-        temp = state[a-1:b+1, 2]/state[a-1:b+1, 0]
-        crossing = (temp[:-1] > 1.5*cutoff) & (temp[1:] <= 1.5*cutoff)
-        j = jnp.argmin(jnp.where(crossing, abs(jnp.arange(len(temp)-1)+a-k), len(temp)))
-        frac = (temp[j]-1.5*cutoff)/(temp[j]-temp[j+1])
-        m = j+a
-        target = .5*(edges[m]+edges[m-1]+frac*(edges[m+1]-edges[m-1]))
-        correction = .02*(target-edges[k])/(edges[k+1]-edges[k])
-        speed = state[m, 1]+jnp.clip(correction, -.08, .08)
-        w = scale*jnp.where(crossing[j], speed, jnp.nan)
-        return w, jnp.inf, lambda dt: edges+dt*w
-
-    return jnp.asarray(y), jnp.asarray(initial), motion
+def shell_bounds(q, rho0, cutoff, start=0):
+    """Swept gas, cold interval [a, b) around peak compression, and shock face."""
+    rho, _, pressure, wind = q.T
+    index = jnp.arange(len(q))
+    swept = (index >= start) & (rho > 1.1*rho0) & (wind < .5)
+    shock = jnp.where(swept, index+1, 0).max()
+    cold = swept & (rho > 4.1*rho0) & (pressure/rho < 1.5*cutoff)
+    # A detached condensation must not move the cooling divider into warm gas.
+    peak = jnp.where(cold, rho/rho0, 0.).argmax()
+    a = jnp.where((index < peak) & ~cold, index+1, 0).max()
+    b = jnp.where((index > peak) & ~cold, index, shock).min()
+    return swept, a, jnp.where(cold[peak], b, 0), shock
 
 
 def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells, cooling_cells):
@@ -91,19 +54,16 @@ def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells
     budget = band-gap-n//32  # Keep a buffer ahead of the shock.
 
     def motion(t, x, q):
-        rho, v, p, wind = q.T
+        rho, v, p, _ = q.T
         T = p/rho
         r = centers(x)
         ref = ambient(r) if callable(ambient) else ambient
-        swept = (rho > 1.1*ref) & (wind < .5) & (index > ns)
-        s = jnp.where(swept, index+1, 0).max()
+        swept, a, b, s = shell_bounds(q, ref, cut, ns)
         # Lead the collapse at the density peak, then follow the inner temperature drop.
         compression = rho/ref
         peak = jnp.where(swept & (index < s-2), compression, 0.).argmax()
-        cold = swept & (rho > 4.1*ref) & (T < 1.5*cut)
-        i = jnp.where(cold, index, n).min()
-        formed = i < n
-        i = jnp.where(formed, i, peak)
+        formed = b > a
+        i = jnp.where(formed, a, peak)
         frac = (T[i-1]-1.5*cut)/jnp.maximum(T[i-1]-T[i], 1.e-30)
         target = jnp.where(formed, r[i-1]+(r[i]-r[i-1])*jnp.clip(frac, 0., 1.), r[i])
         c = x[k]
@@ -137,7 +97,6 @@ def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells
         left = h*inside+(c-rsrc-h*(k-ns))*inner
 
         # Follow the rising crossing independently of the descending contact.
-        b = jnp.where(cold, index+1, 0).max()
         last = jnp.maximum(b-1, 0)
         frac = (1.5*cut-T[last])/jnp.maximum(T[b]-T[last], 1.e-30)
         edge = jnp.where(b < s, r[last]+(r[b]-r[last])*jnp.clip(frac, 0., 1.), x[s])

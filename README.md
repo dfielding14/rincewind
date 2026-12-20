@@ -15,6 +15,17 @@ uv pip install -e .
 
 All quantities use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256 shells, $0.01\le r\le3$, $t_{\rm end}=1$ and 50 output intervals. Set `--rin`, `--rout`, `--n`, `--end` and `--frames` to change these. Use a domain large enough to contain the forward shock.
 
+## Check the installation
+
+Run `.venv/bin/python examples/validate.py` to reproduce two 128-cell calculations from launch. Both use the moving mesh with two tracked edges and write temporary histories. The uniform run uses the default cooling curve. The inflow run uses a tabulated curve with weak cooling near the starting halo temperature and strong cooling in shocked gas so a cold shell forms during the test.
+
+| Ambient gas | Averaging interval | Contact power | Shock power |
+| --- | --- | ---: | ---: |
+| Uniform | $0.5<t\le0.7$ | 0.14261 | 0.30787 |
+| Inflow | $0.2<t\le0.3$ | 0.18368 | 0.26665 |
+
+The wind power is one. The example checks the measured powers against these numerical reference values to within 2% and verifies the thermal limit, conservation and integrated history. The tolerance allows for platform differences. It does not estimate the physical error.
+
 ## Wind source
 
 The first $\max(2,\lfloor N/32\rfloor)$ shells are fixed between `rin` and `rsrc` (default 0.04). They receive mass, outward radial momentum and gas energy at constant rates per unit volume. The integrated rates are `--mdot .01 --pdot .14 --power 1`. The injected material has
@@ -121,7 +132,7 @@ $$
 
 Each shell also retains a thermal limit from its last accepted step. If the largest fractional temperature change in any cooling or conduction half step was $f_i$, the next proposal is bounded by $0.045\,\Delta t_i/f_i$. We reject changes above 5%. The source speed $\sqrt{2L/\dot M}$ bounds the innermost step. Steps end at requested snapshot times.
 
-The fine region follows cells whose combined limits are within a factor of two of the shortest. Once a compressed cold layer forms, it also covers the swept shell and wind contact. The compiled interior spans half the grid with redistribution and one third otherwise, enlarged as needed on a refined restart. Five overlap cells on each side separate the flux cuts from the collapsed predictor cell. The source and physical boundaries remain on the exterior grid.
+The fine region follows cells whose combined limits are within a factor of two of the shortest. Once a compressed cold layer forms, it also covers the swept shell and wind contact. The compiled interior spans half the grid with redistribution and one third otherwise. Five overlap cells on each side separate the flux cuts from the collapsed predictor cell. The source and physical boundaries remain on the exterior grid.
 
 * If the region fits and the exterior can advance at least three times longer, the exterior takes a step of at most 16 initial fine timesteps. The patch recomputes its own constraints during that interval.
 * Otherwise the entire grid takes a single shared step. This includes small grids, widely separated short-step regions and retries after a failed synchronization.
@@ -148,13 +159,13 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | `seconds` | Wall time advancing and writing history, excluding compilation, setup and snapshot output |
 | `residual`, `steps`, `substeps`, `retries` | Four budget errors and cumulative counts of synchronizations, accepted fine steps and rejected trials |
 
-The residual is $\sum_i[U_i(t)-U_i(0)]-(t-t_0)\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.
+The residual is $\sum_i[U_i(t)-U_i(0)]-t\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.
 
 To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each difference belongs to a moving shell over that output interval. A snapshot can show gas at the cutoff after it radiated. The shell losses record that energy even though the instantaneous cooling rate has dropped to zero.
 
 ## Timestep history
 
-Each command writes a binary `.hst` file beside the snapshot archive. In Python, pass `history="output/wind.hst"` to `simulate`. Each run replaces its file. Use `--frames` to set the number of snapshot intervals independently of the history.
+The CLI appends `.npz` when omitted. Both `--out output/wind` and `--out output/wind.npz` write `output/wind.npz` and `output/wind.hst`. In Python, pass `history="output/wind.hst"` to `simulate`. Reusing an output name replaces the previous files. Use `--frames` to set the number of snapshot intervals independently of the history.
 
 ```python
 from movingmesh.history import read_history
@@ -175,15 +186,15 @@ energy_radiated = s["dE_rad"].sum()
 | `dE_cd`, `dE_fs` | Contact and forward-shock contributions. The remainder is background cooling |
 | `E_th`, `E_kin`, `p_r` | End-of-step thermal energy, kinetic energy and radial momentum |
 | `R_cd`, `R_fs` | Half-wind tracer radius and outer face of the last ambient-dominated cell with $\rho>1.1\rho_0$ |
-| `M_cold` | Ambient mass with $\rho>4.1\rho_0$ and $T<1.2T_{\rm cut}$ |
+| `M_cold` | Ambient mass in all swept, ambient-dominated cells with $\rho>4.1\rho_0$ and $T<1.2T_{\rm cut}$ |
 
-For a cooling flow, $\rho_0$ is the initial steady profile evaluated at the current cell radius. The forward-shock radius is a compression proxy. The cooling split bisects the contiguous $T\le1.5T_{\rm cut}$ layer around the densest compressed cold cell. The contact band extends inward from the temperature drop by half the distance from that drop to the shock. The shock band ends at the shock, excluding cooling in the upstream halo. Classification uses the end of each recorded step. Missing crossings and unresolved partitions are NaN. The total loss is always recorded.
+For a cooling flow, $\rho_0$ is the initial steady profile evaluated at the current cell radius. The forward-shock radius is a compression proxy. The mesh, timestep scheduler and history use the same cold shell. Outside the wind source, select ambient-dominated cells with $\rho>4.1\rho_0$ and $T<1.5T_{\rm cut}$. If several cold bands exist, follow the connected band containing the largest $\rho/\rho_0$. This keeps the divider inside cold gas during shell formation.
+
+The cooling split bisects that band in radius. The contact band extends inward from the temperature drop by half the distance from that drop to the shock. The shock band ends at the shock, excluding cooling in the upstream halo. Classification uses the end of each recorded step. Missing crossings and unresolved partitions are NaN. The total loss is always recorded.
 
 Each file starts with one ASCII line of space-separated column names followed by little-endian float64 rows. The solver writes batches of about 4,096 rows and flushes at snapshots. Call `read_history` again to map newly completed rows during a run.
 
 ## Resolving a cold interface
-
-### Redistribute from launch
 
 Set `--field-cells` and `--cooling-cells` (`field_cells` and `cooling_cells` in Python) to follow both fronts with a fixed cell count. For example, the fast-cooling run uses
 
@@ -211,18 +222,3 @@ $$
 The outer mesh relaxes toward equal increments of $\int dr/h_i$. The spacing grows gradually away from the cold edge. The floor $h_F$ limits the timestep cost when the advective cooling length becomes very short. If the requested cell count exceeds the layer's share of the mesh, the solver scales the spacings up together and keeps a buffer ahead of the shock. Check the achieved $\ell_i/\Delta r_i$ and warm-layer width when assessing convergence. For a resolution sweep, scale both targets with the total cell count.
 
 The wind source and outer boundary stay fixed. Both concentrations move through the ordinary swept-face fluxes with no restart or remap.
-
-### Refine a saved state
-
-For a separate calculation starting from an already formed shell, use a refined initial mesh.
-
-```sh
-.venv/bin/python -m movingmesh.wind --n 256 --conductivity 1e-5 --end .22 --out output/start.npz
-.venv/bin/python -m movingmesh.wind --refine-from output/start.npz --end .23 --out output/resolved.npz
-```
-
-In Python, pass the previous result as `refine_from` to `simulate`. The last snapshot supplies the wind, ambient model, cooling curve, conductivity and initial state. Supply a callable conductivity again in Python. Set the new absolute end time and choose the new snapshot cadence. Each archive has its own history, timer and cumulative budgets starting at zero.
-
-Each child inherits its parent's conserved densities. Around the inner temperature drop, the initial spacing targets four cells per cold-edge Field length.
-
-The forward-shock band is subdivided by four. The mesh then follows the nearest descending $1.5T_{\rm cut}$ crossing while keeping the source and outer boundary fixed. The spacing is set at restart. Check that the fronts remain resolved as the shell evolves. A hot inflow without a compressed cold shell can use the ordinary moving grid throughout.

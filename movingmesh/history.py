@@ -5,6 +5,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
+from .mesh import shell_bounds
 from .physics import GAMMA
 from .radial import centers, primitives
 
@@ -41,7 +42,7 @@ def tracer_contact(x, fraction, xp=np):
     return xp.where(i >= 0, r[i]+(r[i+1]-r[i])*(fraction[i]-.5)/jump, xp.nan)
 
 
-def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0):
+def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0, source_end=0):
     q = primitives(U, x, gravity)
     rho, v, pressure, wind = q.T
     mass = U[:, 0]
@@ -50,23 +51,17 @@ def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0):
     contact = tracer_contact(x, wind, jnp)
     rho0 = ambient(centers(x)) if callable(ambient) else ambient
     index = jnp.arange(len(rho))
-    s = jnp.where((rho > 1.1*rho0) & (wind < .5), index+1, 0).max()
+    cutoff = cooling.t[0] if cooling is not None else 0.
+    swept, a, b, s = shell_bounds(q, rho0, cutoff, source_end)
     shock = jnp.where((s > 0) & (s < len(rho)), x[s], jnp.nan)
     cd = fs = cold = jnp.nan
     if cooling is not None:
-        cutoff = cooling.t[0]
-        temp = pressure/rho
-        compressed = (rho > 4.1*rho0) & (temp < 1.2*cutoff)
+        compressed = swept & (rho > 4.1*rho0) & (pressure/rho < 1.2*cutoff)
         cold = jnp.where(compressed, mass-U[:, 3], 0.).sum()
-        # Bisect the contiguous cold layer, excluding undisturbed inflow beyond the shock.
-        warm = temp > 1.5*cutoff
-        peak = jnp.where(compressed & (index < s), rho, 0.).argmax()
-        a = jnp.where(warm & (index < peak), index+1, 0).max()
-        b = jnp.where(warm & (index > peak), index, s).min()
         r = .5*(x[:-1]+x[1:])
         outer = r > .5*(x[a]+x[b])
         inner = r >= x[a]-.5*(shock-x[a])
-        split = (a > 0) & (b > a) & (peak < s) & jnp.isfinite(shock)
+        split = (a > 0) & (b > a) & jnp.isfinite(shock)
         cd = jnp.where(split, jnp.where(inner & ~outer, loss, 0.).sum(), jnp.nan)
         fs = jnp.where(split, jnp.where(outer & (index < s), loss, 0.).sum(), jnp.nan)
     row = jnp.array([t, dt, level, loss.sum(), cd, fs, thermal, kinetic, U[:, 1].sum(),

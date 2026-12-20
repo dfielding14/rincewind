@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from .history import record
+from .mesh import shell_bounds
 from .physics import GAMMA, conduct, potential
 from .radial import centers, primitives, rate
 
@@ -102,12 +103,10 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cf
         # Keep a radiative shell together, even if only its inner edge limits dt.
         needed = limits < 2*short
         if cooling is not None:
-            rho, _, pressure, wind = q.T
             ambient = reference(centers(x)) if callable(reference) else reference
-            cold = (rho > 4.1*ambient) & (pressure/rho < 1.2*cooling.t[0]) & (wind < .5)
-            swept = (rho > 1.1*ambient) & (wind < .5)
-            contact = index == jnp.where(wind >= .5, index, -1).max()
-            needed |= cold.any() & (swept | contact)
+            swept, inner, outer_edge, _ = shell_bounds(q, ambient, cooling.t[0], source_end)
+            contact = index == jnp.where(q[:, 3] >= .5, index, -1).max()
+            needed |= (outer_edge > inner) & (swept | contact)
         first = jnp.where(needed, index, n).min()
         last = jnp.where(needed, index, -1).max()
         a = jnp.clip((first+last+1-width)//2, source_end+2*g, n-width-2*g)
@@ -198,7 +197,8 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cf
                      retries+rejected, jnp.maximum(peaks, peak), cap, 1.)
         retry = state._replace(retries=retries+rejected+1, fraction=fraction*.5)
         if rows is not None:
-            rows = record(rows, used+steps, t+dt, dt, 0, final, xn, loss, cooling, gravity, reference)
+            rows = record(rows, used+steps, t+dt, dt, 0, final, xn, loss, cooling, gravity, reference,
+                          source_end=source_end)
             used += jnp.where(ok, steps+1, 0)
         return jax.lax.cond(ok, lambda: take, lambda: retry), rows, used
 
