@@ -7,7 +7,7 @@ import numpy as np
 
 from movingmesh.physics import GAMMA
 from movingmesh.radial import primitives
-from movingmesh.wind import hydro_step, thermal_step, valid
+from movingmesh.wind import history, split_step, valid
 
 
 def cfl_step(q, x, w, cfl):
@@ -18,25 +18,17 @@ def cfl_step(q, x, w, cfl):
 
 def block(U, x, xn, dt, src, cooling, kappa, diffusion, lo, hi, *, inner):
     """One split RK2 step. Keep [lo,hi) on the fine grid and its complement on the coarse grid."""
-    first, l1, p1 = thermal_step(U, x, .5*dt, 0., cooling, kappa, cool_first=True, diffusion=diffusion)
-    gas, flux, force, ok = hydro_step(first, x, xn, dt, 0., None, src, resolved_flux=True)
-    last, l2, p2 = thermal_step(gas, xn, .5*dt, 0., cooling, kappa, cool_first=False, diffusion=diffusion)
-    loss = l1+l2
-
-    # Both ends of each solve are insulated. Summing conductive gains from an
-    # end to a cut gives the integrated heat crossing that cut, including SDIRK stages.
-    heat = (first[:, 2]-U[:, 2]) + (last[:, 2]-gas[:, 2]) + loss
+    last, flux, force, loss, heat, change, ok = split_step(U, x, xn, dt, src, cooling, kappa, diffusion)
+    # Insulated ends let us sum the conductive gains from each end to its cut.
     cuts = jnp.stack((flux[lo], flux[hi]))
     cuts = cuts.at[:, 2].add(jnp.array([-heat[:lo].sum(), heat[hi:].sum()]))
-    change = jnp.maximum(p1, p2)
     if inner:
         peak = change[:, lo:hi].max(axis=1)
         impulse = force[lo:hi].sum()
     else:
         peak = jnp.maximum(change[:, :lo].max(axis=1), change[:, hi:].max(axis=1))
         impulse = force[:lo].sum()+force[hi:].sum()
-    ok &= valid(primitives(gas, xn, 0.)) & valid(primitives(last, xn, 0.))
-    ok &= (peak.max() <= .05) & jnp.all(jnp.diff(xn) > 0.)
+    ok &= peak.max() <= .05
     return last, loss, cuts, flux[-1]-flux[0], impulse, peak, ok
 
 
@@ -123,10 +115,6 @@ def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffu
             seconds += perf_counter()-start
         if t != stop:
             raise FloatingPointError(f"Failed to synchronize at t={t:.9g}")
-        net = U.sum(0)-np.asarray(initial).sum(0)-(t-times[0])*np.asarray(src).sum(0)+out
-        net[1] -= force
-        net[2] += rad.sum()
-        rows.append((x, U, np.asarray(primitives(jnp.asarray(U), x, 0.)), rad, out, force, count, fine, retries, net))
-    keys = ('edges', 'U', 'q', 'shell_radiated', 'outward', 'force', 'steps', 'substeps', 'retries', 'residual')
-    result = dict(zip(keys, map(np.asarray, zip(*rows))))
-    return dict(**result, t=times, seconds=seconds, radiated=result['shell_radiated'].sum(1), thermal_peak=peak)
+        q = np.asarray(primitives(jnp.asarray(U), x, 0.))
+        rows.append((x, q, U, rad, out, force, count, retries, fine))
+    return history(times, rows, "substeps", src, cfl, seconds, peak)

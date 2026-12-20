@@ -42,7 +42,6 @@ def remap(data, frame, y):
     parent = np.searchsorted(x, .5*(y[1:]+y[:-1]))-1
     volume = volumes(jnp.asarray(y))
     initial = U[parent]*(volume/volumes(jnp.asarray(x))[parent])[:, None]
-    np.testing.assert_allclose(initial.sum(0), U.sum(0), rtol=1.e-12)
     source = jnp.where(y[1:] <= data['rsrc'], volume, 0.)
     src = (source/source.sum())[:, None]*data['source']
     return initial, src

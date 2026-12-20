@@ -68,19 +68,30 @@ def valid(q):
             & jnp.all((q[:, 3] >= -1.e-10) & (q[:, 3] <= 1.+1.e-10)))
 
 
-def hydro_step(U, x, xn, dt, vc, reservoir, src, *, resolved_flux=False):
+def hydro_step(U, x, xn, dt, vc, reservoir, src):
     """RK2 with the exact swept volume of each moving spherical face."""
     area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
     speed = (xn-x)/dt
 
     def rhs(state, edges):
         q = primitives(state, edges, vc)
-        du, flux, force = rate(q, edges, area, speed, vc, reservoir, resolved_flux=resolved_flux)
+        du, flux, force = rate(q, edges, area, speed, vc, reservoir)
         return dt*(du+src), dt*flux, dt*force, valid(q)
 
     a, fa, ga, ok0 = rhs(U, x)
     b, fb, gb, ok1 = rhs(U+a, xn)
     return .5*(U+(U+a+b)), .5*(fa+fb), .5*(ga+gb), ok0 & ok1
+
+
+def split_step(U, x, xn, dt, src, cooling, conductivity, diffusion, vc=0., reservoir=None):
+    """Cool, conduct, advance hydro, conduct, cool. Both clocks use this update."""
+    first, l1, p1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True, diffusion=diffusion)
+    gas, flux, force, ok = hydro_step(first, x, xn, dt, vc, reservoir, src)
+    final, l2, p2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False, diffusion=diffusion)
+    ok &= valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc)) & jnp.all(jnp.diff(xn) > 0.)
+    loss = l1+l2
+    heat = (first[:, 2]-U[:, 2]) + (final[:, 2]-gas[:, 2]) + loss
+    return final, flux, force, loss, heat, jnp.maximum(p1, p2), ok
 
 
 def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.0025,
@@ -157,16 +168,12 @@ def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl
         dt = fraction*jnp.minimum(jnp.minimum(dt, cap), stop-t)
         next_offset = offset + dt*extra
         xn = grid(t+dt)[0] + next_offset
-        first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True, diffusion=diffusion)
-        gas, flux, impulse, ok = hydro_step(first, x, xn, dt, vc, reservoir, src)
-        final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False, diffusion=diffusion)
-        peak = jnp.maximum(change1, change2).max(axis=1)
-        use = jnp.max(peak)/.05
-        next_cap = jnp.where(use > 0., .9*dt/use, jnp.inf)
-        ok &= ((use <= 1.) & valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc))
-               & jnp.all(jnp.diff(xn) > 0.) & (t+dt > t))
-        accepted = (t+dt, final, out+flux, force+impulse, rad+loss1+loss2, steps+1, retries,
-                    jnp.maximum(peaks, peak), next_cap, next_offset, 1.)
+        final, flux, force_step, loss, _, change, ok = split_step(
+            U, x, xn, dt, src, cooling, conductivity, diffusion, vc, reservoir)
+        peak = change.max(axis=1)
+        ok &= (peak.max() <= .05) & (t+dt > t)
+        accepted = (t+dt, final, out+(flux[-1]-flux[0]), force+force_step.sum(), rad+loss, steps+1, retries,
+                    jnp.maximum(peaks, peak), .045*dt/peak.max(), next_offset, 1.)
         rejected = (t, U, out, force, rad, steps, retries+1, peaks, cap, offset, fraction*.5)
         return jax.lax.cond(ok, lambda: accepted, lambda: rejected)
 
@@ -190,15 +197,21 @@ def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl
             raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={t:.9g}")
         edges = grid(t)[0] + offset
         q = np.asarray(primitives(U, edges, vc))
-        net = U.sum(0) - np.asarray(U0).sum(0) - (t-times[0])*np.asarray(src).sum(0) + out
-        net[1] -= force
-        net[2] += rad.sum()
-        contact = tracer_contact(edges, q[:, 3])
-        snapshots.append((edges, q, U, out, force, rad, steps, retries, net, contact))
-    result = dict(zip(("edges", "q", "U", "outward", "force", "shell_radiated", "steps", "retries", "residual", "contact"),
-                      map(np.asarray, zip(*snapshots))))
-    return dict(t=times, seconds=seconds, cfl=cfl, thermal_peak=peaks,
-                radiated=result["shell_radiated"].sum(1), **result)
+        snapshots.append((edges, q, U, rad, out, force, steps, retries, tracer_contact(edges, q[:, 3])))
+    return history(times, snapshots, "contact", src, cfl, seconds, peaks)
+
+
+def history(times, rows, extra, src, cfl, seconds, peaks):
+    """Assemble snapshots and integrate the source and boundary budgets once."""
+    keys = ("edges", "q", "U", "shell_radiated", "outward", "force", "steps", "retries", extra)
+    data = dict(zip(keys, map(np.asarray, zip(*rows))))
+    total = data["U"].sum(axis=1)
+    radiated = data["shell_radiated"].sum(axis=1)
+    injected = (np.asarray(times)-times[0])[:, None]*np.asarray(src).sum(0)
+    net = total-total[0]-injected+data["outward"]
+    net[:, 1] -= data["force"]
+    net[:, 2] += radiated
+    return dict(**data, t=times, seconds=seconds, cfl=cfl, thermal_peak=peaks, radiated=radiated, residual=net)
 
 
 if __name__ == "__main__":

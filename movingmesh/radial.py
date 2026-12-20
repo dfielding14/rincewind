@@ -43,7 +43,7 @@ def reconstruct(q, x, r, offset):
     return lo, hi, jnp.where(good, slope[:, 2], 0.)
 
 
-def rate(q, x, area, w, vc, reservoir, *, resolved_flux=False):
+def rate(q, x, area, w, vc, reservoir):
     """Fluxes and geometric sources on a spherical moving mesh."""
     r = centers(x)
     phi = potential(r, vc, x[-1])
@@ -78,6 +78,4 @@ def rate(q, x, area, w, vc, reservoir, *, resolved_flux=False):
     force += moment * dp
     force -= jnp.where(resolved, 0., .5*vc**2*q[:, 0]*jnp.diff(area))
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)
-    if resolved_flux:
-        return rhs, F, force
-    return rhs, F[-1]-F[0], force.sum()
+    return rhs, F, force

@@ -10,6 +10,8 @@ GAMMA = 5. / 3.
 
 def potential(r, vc, rt):
     """Truncated singular isothermal sphere, Phi(infinity) = 0. Require r > 0."""
+    if isinstance(vc, (float, int)) and vc == 0.:
+        return jnp.zeros_like(r, dtype=float)
     return vc**2 * (jnp.log(jnp.minimum(r / rt, 1.)) - rt / jnp.maximum(r, rt))
 
 
@@ -54,6 +56,9 @@ class Cooling:
 
         state = jnp.broadcast_arrays(jnp.asarray(temperature, float), (GAMMA - 1) * rho * dt)
         if len(self.slope) == 1:
+            if self.slope[0] == 0.:
+                t, amount = state
+                return jnp.minimum(t, jnp.maximum(self.t[0], t - self.rate[0] * amount))
             return segment(state)[0]
         return jax.lax.while_loop(lambda s: jnp.any((s[1] > 0.) & (s[0] > knots[0])), segment, tuple(state))[0]
 

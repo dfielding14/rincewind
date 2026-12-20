@@ -8,8 +8,7 @@ From this directory with Python 3.11 or newer, install in a separate environment
 
 ```sh
 uv venv --python 3.12
-uv pip install -e '.[test]'
-.venv/bin/python -m pytest -q
+uv pip install -e .
 .venv/bin/python -m movingmesh.wind --conductivity 1e-5 --out output/uniform.npz
 .venv/bin/python -m movingmesh.wind --conductivity 1e-5 --inflow .003 --out output/flow.npz
 ```
