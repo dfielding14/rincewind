@@ -71,20 +71,24 @@ def refine_shell(data, cooling, conductivity, ambient):
 
 
 def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells, cooling_cells):
-    """Relax faces toward a graded interface and a broader postshock cooling band."""
+    """Track the two temperature crossings on opposite sides of the cold shell."""
     n = len(x0)-1
     k, ns = n//2, max(2, n//32)
     index = jnp.arange(n)
     cut = cooling.t[0]
     rout = x0[-1]
-    # Inverse cumulative monitor. Grow from h to hs, keep a wide plateau,
-    # then stretch out to the fixed outer boundary.
+    # Before collapse use a broad band spanning the predicted shock.
     m = jnp.arange(n-k+1)
-    nf, band = n//10, n//4
-    ramp = nf/5*jnp.minimum(m/nf, 1.)**5 + jnp.maximum(m-nf, 0.)
+    gap, band = n//10, n//4
+    ramp = gap/5*jnp.minimum(m/gap, 1.)**5 + jnp.maximum(m-gap, 0.)
     wing = (jnp.maximum(m-band, 0.)/(n-k-band))**4
     inside = jnp.arange(k-ns, 0, -1)
     inner = (inside/(k-ns))**6
+    # Leave fine spacing at both ends of the cold shell.
+    z = jnp.clip((m[:gap]/gap-.125)/.75, 0., 1.)
+    blend = z**4*(35-84*z+70*z**2-20*z**3)
+    outer = m[:-gap]
+    budget = band-gap-n//32  # Keep a buffer ahead of the shock.
 
     def motion(t, x, q):
         rho, v, p, wind = q.T
@@ -105,7 +109,8 @@ def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells
         c = x[k]
         base, base_speed = analytic(t)
         speed = jnp.maximum(base_speed, jnp.sqrt(cut))
-        tc = T[i]/((GAMMA-1)*rho[i]*cooling.rate_at(T[i]))
+        tcool = T/((GAMMA-1)*rho*cooling.rate_at(T))
+        tc = tcool[i]
         active = formed | (swept[peak] & (compression[peak] > 4.1) & (tc < t))
         error = (target-c)/(x[k+1]-c)
         drift = v[i]+jnp.clip(.025*error, -.45*speed, .45*speed)
@@ -120,23 +125,52 @@ def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells
         h = jnp.where(active & (kappa > 0),
                       jnp.minimum(coarse, jnp.maximum(field/field_cells, coarse*approach)), coarse)
 
-        # Use the downstream speed in the shock frame from mass conservation.
-        j = jnp.clip(s-4, 0, n-1)
+        # Estimate the local shock-frame speed from mass conservation.
         u = jnp.minimum(s+2, n-1)
-        relative = abs(v[j]-v[u])*rho[u]/jnp.maximum(rho[j]-rho[u], .1*rho[u])
-        length = relative*T[j]/((GAMMA-1)*rho[j]*cooling.rate_at(T[j]))
-        # Reserve space for the entire shell and a buffer ahead of the shock.
+        relative = abs(v-v[u])*rho[u]/jnp.maximum(rho-rho[u], .1*rho[u])
+        local = relative*tcool/cooling_cells
+        initial = local[jnp.maximum(s-4, 0)]
         fit = 1.35*jnp.maximum(x[s]-c, 0.)/ramp[band]
-        hs = jnp.minimum(.04*(rout-c)/(n-k), jnp.maximum(h, jnp.maximum(fit, length/cooling_cells)))
+        hs = jnp.minimum(.04*(rout-c)/(n-k), jnp.maximum(h, jnp.maximum(fit, initial)))
         right = h*m+(hs-h)*ramp
         right += (rout-c-right[-1])*wing
         left = h*inside+(c-rsrc-h*(k-ns))*inner
-        desired = jnp.concatenate((x[:ns], c-left, c+right))
-        # Combine motion of the central face with a bounded relaxation of the spacing.
-        scale = jnp.clip(jnp.minimum((x-rsrc)/(c-rsrc), (rout-x)/(rout-c)), 0., 1.)
+
+        # Follow the rising crossing independently of the descending contact.
+        b = jnp.where(cold, index+1, 0).max()
+        last = jnp.maximum(b-1, 0)
+        frac = (1.5*cut-T[last])/jnp.maximum(T[b]-T[last], 1.e-30)
+        edge = jnp.where(b < s, r[last]+(r[b]-r[last])*jnp.clip(frac, 0., 1.), x[s])
+        d = x[k+gap]
         tau = .004*c/speed
-        adjust = jnp.clip((desired-x)/tau, -1.5*speed, 1.5*speed)
-        w = jnp.where((x > rsrc) & (x < rout), scale*bulk+adjust, 0.)
-        return w, .25*tau, lambda dt: x+dt*w
+        offset = (edge-d)/h
+        # Even during collapse the two tracking faces must leave room for the shell.
+        closing = jnp.minimum(0., (gap*h-(d-c))/(tau/8))
+        drift = jnp.clip(v[last]-bulk+.025*offset, jnp.maximum(closing, -.6*speed), .6*speed)
+
+        # Limit outward growth from the cold edge and use the Field spacing as a floor.
+        layer = (index >= b) & (index < s)
+        spacing = jnp.maximum(h, jnp.minimum(local, h+2.5*(r-x[b])/cooling_cells))
+        # Invert the integral of dr / spacing. Relax the target if the layer fills its budget.
+        weight = jnp.where(layer, jnp.diff(x)/spacing, 0.)
+        count = jnp.cumsum(weight)
+        step = jnp.maximum(1., count[-1]/budget)
+        goal = outer*step
+        cell = jnp.minimum(jnp.searchsorted(count, goal, side='right'), n-1)
+        rad = x[cell+1]-(count[cell]-goal)*spacing[cell]
+        ahead = jnp.minimum(.04*(rout-d)/(n-k), jnp.where(layer, spacing, h).max())
+        y = jnp.where(goal < count[-1], rad, x[s]+(outer-count[-1]/step)*ahead)-x[b]
+        y += (rout-d-y[-1])*wing[gap:]
+        bridge_h = jnp.minimum(h, (d-c)/gap)
+        bridge = bridge_h*m[:gap]+(d-c-gap*bridge_h)*blend
+        resolved = jnp.concatenate((c+bridge, d+y))
+        desired = jnp.concatenate((x[:ns], c-left, jnp.where(formed, resolved, c+right)))
+        scale = jnp.clip(jnp.minimum((x-rsrc)/(c-rsrc), (rout-x)/(rout-c)), 0., 1.)
+        track = jnp.clip(jnp.minimum((x-c)/(d-c), (rout-x)/(rout-d)), 0., 1.)
+        relax = jnp.where(formed & (x > c), tau/8, tau)
+        adjust = jnp.clip((desired-x)/relax, -1.5*speed, 1.5*speed)
+        w = scale*bulk+jnp.where(formed, track*drift, 0.)+adjust
+        w = jnp.where((x > rsrc) & (x < rout), w, 0.)
+        return w, jnp.where(formed, tau/32, tau/4), lambda dt: x+dt*w
 
     return motion

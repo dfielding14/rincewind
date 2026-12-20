@@ -191,7 +191,8 @@ if __name__ == "__main__":
     for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout", "end", "cfl", "conductivity"):
         parser.add_argument("--"+key, type=float)
     parser.add_argument("--field-cells", type=float, help="Redistribute faces during launch for this many cells per cold-edge Field length (off by default)")
-    parser.add_argument("--cooling-cells", type=float, help="Postshock cooling length target with --field-cells (default 16)")
+    parser.add_argument("--cooling-cells", type=float,
+                        help="Cells per local cooling length through the shocked layer with --field-cells (default 16)")
     parser.add_argument("--n", type=int, help="Number of spherical shells")
     parser.add_argument("--frames", type=int, help="Number of output intervals")
     parser.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")

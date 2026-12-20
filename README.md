@@ -137,7 +137,7 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | Key | Meaning |
 | --- | --- |
 | `t`, `edges`, `analytic`, `contact` | Times, shell faces, reference radius and measured wind radius |
-| `field_cells`, `cooling_cells` | Requested cells per cold-edge Field length and postshock cooling length. Zero Field target disables redistribution |
+| `field_cells`, `cooling_cells` | Requested cells per cold-edge Field length and local cooling length through the postshock layer. Zero Field target disables redistribution |
 | `q` | Density, radial velocity, pressure and wind mass fraction |
 | `U` | Shell mass, radial momentum, gas plus potential energy and wind mass |
 | `injection`, `source` | Three wind rates and four integrated source rates including injected potential energy |
@@ -192,20 +192,25 @@ Set `--field-cells` and `--cooling-cells` (`field_cells` and `cooling_cells` in 
     --field-cells 4 --cooling-cells 16 --end .7 --frames 700 --out output/fast.npz
 ```
 
-The central face initially follows the analytic expansion. When the swept density peak exceeds $4.1\rho_0$ and its cooling time drops below the age, the mesh concentrates around that peak. It then tracks the inner $1.5T_{\rm cut}$ crossing of the compressed cold shell. This thermal boundary can move relative to the wind tracer.
+The central face initially follows the analytic expansion. When the swept density peak exceeds $4.1\rho_0$ and its cooling time drops below the age, the mesh concentrates around that peak. Once a cold shell forms, two faces independently follow its $1.5T_{\rm cut}$ crossings. The inner face follows the temperature drop from the bubble, which can move relative to the wind tracer. The second follows the temperature rise into the shocked ambient gas. The mesh keeps approximately $N/10$ cells between them with fine spacing at both ends. A limit on their closing speed protects the intervening cells during rapid collapse.
 
-The spacing targets are $\lambda_{F,\mathrm{edge}}/N_F$ at the inner edge and $\ell_{\rm cool}/N_c$ behind the forward shock, with
+The inner spacing $h_F$ targets $\lambda_{F,\mathrm{edge}}/N_F$ using the hot-side pressure and the cooling rate just above the cutoff,
 
 $$
-\lambda_{F,\mathrm{edge}}=\frac{\sqrt{\kappa(T_{\rm cut})T_{\rm cut}^3/\Lambda(T_{\rm cut}^+)}}{P_{\rm hot}},
-\qquad
-\ell_{\rm cool}=\frac{\rho_1 |v_2-v_1|}{\rho_2-\rho_1}
-\frac{T_2}{(\gamma-1)\rho_2\Lambda(T_2)}.
+\lambda_{F,\mathrm{edge}}=\frac{\sqrt{\kappa(T_{\rm cut})T_{\rm cut}^3/\Lambda(T_{\rm cut}^+)}}{P_{\rm hot}}.
 $$
 
-The first scale uses the hot-side pressure and the one-sided cooling rate just above the floor. The second estimates the downstream speed in the shock frame from mass conservation, using gas sampled ahead of and behind the compression front. The hot postshock cooling length can greatly exceed the width of the cooling layer as the gas compresses.
+At every synchronization, each cell between the outer cold edge $r_b$ and the shock gets its own cooling length. With upstream state $(\rho_1,v_1)$, the mesh estimates the local shock-frame speed from steady mass conservation,
 
-At each synchronization the solver relaxes the face positions toward a smooth spacing profile, reserving room for the swept shell and gas ahead of the shock. The wind source and outer boundary stay fixed. The same moving-face fluxes transport all conserved quantities throughout the run. Finite face speeds and the available cells limit the achieved resolution. Check actual shell widths and count the warm cells between the cold layer and shock. For a resolution sweep, scale both targets with the number of cells.
+$$
+\ell_i=\frac{\rho_1|v_i-v_1|}{\max(\rho_i-\rho_1,0.1\rho_1)}
+\frac{T_i}{(\gamma-1)\rho_i\Lambda(T_i)},\qquad
+h_i=\max\left(h_F,\min\left[\frac{\ell_i}{N_c},h_F+\frac{2.5(r_i-r_b)}{N_c}\right]\right).
+$$
+
+The outer mesh relaxes toward equal increments of $\int dr/h_i$. The spacing grows gradually away from the cold edge. The floor $h_F$ limits the timestep cost when the advective cooling length becomes very short. If the requested cell count exceeds the layer's share of the mesh, the solver scales the spacings up together and keeps a buffer ahead of the shock. Check the achieved $\ell_i/\Delta r_i$ and warm-layer width when assessing convergence. For a resolution sweep, scale both targets with the total cell count.
+
+The wind source and outer boundary stay fixed. Both concentrations move through the ordinary swept-face fluxes with no restart or remap.
 
 ### Refine a saved state
 
