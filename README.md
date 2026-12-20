@@ -2,6 +2,16 @@
 
 The `wind-1d` branch evolves a continuously driven wind in concentric spherical shells. The same adaptive two-level scheduler handles a static medium and a gravitational cooling flow. It uses double-precision JAX, PLM, moving-face HLLC fluxes with an HLLE fallback for nonphysical star states, RK2 hydro, exact piecewise cooling and SDIRK2 conduction. The full multidimensional code lives on `main`.
 
+## Formation of a radiative shell
+
+A steady wind expands into uniform gas. At $t=0.05$ the forward shock has compressed the gas to about $4.6$ times the ambient density. By $t=0.11$ the swept-up gas has cooled into a thin shell with a peak density of $266$ times ambient. The shocked wind inside stays hot and nearly uniform in pressure.
+
+![Density, temperature, pressure and radial velocity at six times. A close-up at the final time shows the cold shell between the hot wind and the forward shock.](examples/profiles.png)
+
+Each color on the left marks a time labeled above the corresponding density peak. The right column shows the shell at $t=0.70$ relative to the radius $R_{\rm cd}$ where half the mass comes from the wind. The shaded cold shell spans 51 of the 512 cells and just 0.30% of the forward shock radius. The temperature bump between the shell and the dashed line traces gas cooling behind the forward shock.
+
+[Reproduce the figure](#resolving-a-cold-interface) with the fast-cooling run and [plotting script](examples/profiles.py). All quantities are in code units.
+
 ## Run a pair
 
 From this directory with Python 3.11 or newer, install in a separate environment. These two runs share the wind, cooling curve and conductivity.
@@ -201,6 +211,13 @@ Set `--field-cells` and `--cooling-cells` (`field_cells` and `cooling_cells` in 
 ```sh
 .venv/bin/python -m movingmesh.wind --n 512 --conductivity 1e-5 --cfl .175 \
     --field-cells 4 --cooling-cells 16 --end .7 --frames 700 --out output/fast.npz
+```
+
+After the run, plot the six snapshots from `output/fast.npz` with the commands below. The script writes `output/profiles.png` and uses the published figure’s `dbfplot` style when available.
+
+```sh
+uv pip install matplotlib
+.venv/bin/python examples/profiles.py
 ```
 
 The central face initially follows the analytic expansion. When the swept density peak exceeds $4.1\rho_0$ and its cooling time drops below the age, the mesh concentrates around that peak. Once a cold shell forms, two faces independently follow its $1.5T_{\rm cut}$ crossings. The inner face follows the temperature drop from the bubble, which can move relative to the wind tracer. The second follows the temperature rise into the shocked ambient gas. The mesh keeps approximately $N/10$ cells between them with fine spacing at both ends. A limit on their closing speed protects the intervening cells during rapid collapse.
