@@ -134,3 +134,24 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 The residual is $\sum_i[U_i(t)-U_i(0)]-t\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.
 
 To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each difference belongs to a moving shell over that output interval. A snapshot can show gas at the cutoff after it radiated. The shell losses record that energy even though the instantaneous cooling rate has dropped to zero.
+
+## Contact and shock convergence
+
+The separate study in `studies/field_length.py` restarts a developed uniform bubble, so the initial state is identical across all refinements of a given base grid.
+
+```sh
+.venv/bin/python -m movingmesh.wind --n 1024 --conductivity 1e-5 --out output/base.npz
+.venv/bin/python studies/field_length.py output/base.npz 0 1 2 4 8 16
+.venv/bin/python studies/field_length.py output/base.npz 4 8 16 --shock 32
+```
+
+Use the default uniform unit-density ambient gas, constant positive conductivity and constant cooling above the cutoff. At $t=0.94$ the study subdivides the two shells around the inner temperature drop, preserving the conserved densities of each parent. The target spacing is the local Field length divided by the requested number of shells. Zero keeps the base grid. Following [Koyama & Inutsuka (2004)](https://arxiv.org/abs/astro-ph/0302126), we use
+
+$$
+\lambda_F=\sqrt{\frac{\kappa T}{\rho^2\Lambda(T)}},\qquad
+\lambda_{F,\mathrm{edge}}=\frac{1}{P_{\rm hot}}\sqrt{\frac{\kappa T_{\rm cut}^3}{\Lambda(T_{\rm cut}^+)}}.
+$$
+
+The second expression extrapolates from the nearest warm cell at constant pressure. It gives the minimum length on the cooling side even when no intermediate temperature is present yet. The study sets the spacing once, then moves the patch with the $1.5T_{\rm cut}$ crossing. The patch needs an established cold shell and a short enough interval that the front stays within its wings. All restarts use the larger of the two face-relative wave speeds for the CFL bound and retain the 5% thermal limit. The forward shock follows the original mesh trajectory. `--shock` independently subdivides a band around that shock.
+
+The script prints mean luminosities over $0.97<t\le1$ from accepted cooling losses. The shell extends from the inner temperature drop to the outermost cell with $\rho>1.1$. Its midpoint divides the two peaks. The contact region reaches half a shell thickness inward of the temperature drop. More central radiation is reported separately. All restart budgets start at zero. These are spatial measurements of cooling, independent of the wind tracer.

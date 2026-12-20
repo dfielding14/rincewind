@@ -122,17 +122,41 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
     start = (guard/coeff)**(1/eta)
 
     def grid(t):
-        return x0 + shape*(jnp.maximum(guard, coeff*t**eta)-guard)
+        x = x0 + shape*(jnp.maximum(guard, coeff*t**eta)-guard)
+        speed = shape * (eta*coeff*jnp.maximum(t, start)**(eta-1))
+        return x, speed
+
+    times = np.linspace(0., end, frames+1)
+    result = evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl)
+    curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
+    return dict(analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
+                source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, inflow=inflow, gamma=GAMMA,
+                cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
+
+
+def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, drift=None):
+    """Advance shell integrals from times[0]. Optional drift adds local face velocities."""
+    n = len(U0)
 
     def step(state, stop):
-        t, U, out, force, rad, steps, retries, peaks, cap, fraction = state
-        x = grid(t)
+        t, U, out, force, rad, steps, retries, peaks, cap, offset, fraction = state
+        x, speed = grid(t)
+        x = x + offset
         q = primitives(U, x, vc)
-        speed = shape * (eta*coeff*jnp.maximum(t, start)**(eta-1))
-        signal = abs(q[:, 1]) + jnp.sqrt(GAMMA*q[:, 2]/q[:, 0]) + jnp.maximum(speed[1:], speed[:-1])
+        v = q[:, 1]
+        sound = jnp.sqrt(GAMMA*q[:, 2]/q[:, 0])
+        if drift is None:
+            # Bound both stationary and moving faces at the analytic startup.
+            extra = 0.
+            signal = abs(v) + sound + jnp.maximum(speed[1:], speed[:-1])
+        else:
+            extra = drift(x, q)
+            w = speed + extra
+            signal = sound + jnp.maximum(abs(v-w[1:]), abs(v-w[:-1]))
         dt = cfl*jnp.minimum((x[1]-x[0])/vmax, jnp.min(jnp.diff(x)/signal))
         dt = fraction*jnp.minimum(jnp.minimum(dt, cap), stop-t)
-        xn = grid(t+dt)
+        next_offset = offset + dt*extra
+        xn = grid(t+dt)[0] + next_offset
         first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True)
         gas, flux, impulse, ok = hydro_step(first, x, xn, dt, vc, reservoir, src)
         final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False)
@@ -142,8 +166,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         ok &= ((use <= 1.) & valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc))
                & jnp.all(jnp.diff(xn) > 0.) & (t+dt > t))
         accepted = (t+dt, final, out+flux, force+impulse, rad+loss1+loss2, steps+1, retries,
-                    jnp.maximum(peaks, peak), next_cap, 1.)
-        rejected = (t, U, out, force, rad, steps, retries+1, peaks, cap, fraction*.5)
+                    jnp.maximum(peaks, peak), next_cap, next_offset, 1.)
+        rejected = (t, U, out, force, rad, steps, retries+1, peaks, cap, offset, fraction*.5)
         return jax.lax.cond(ok, lambda: accepted, lambda: rejected)
 
     @jax.jit
@@ -151,34 +175,30 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         return jax.lax.while_loop(lambda s: (s[0] < stop) & (s[-1] > 2.**-30),
                                   lambda s: step(s, stop), state)
 
-    times = np.linspace(0., end, frames+1)
-    state = (0., U0, jnp.zeros(4), 0., jnp.zeros(n), 0, 0, jnp.zeros(2), jnp.inf, 1.)
+    offset = 0. if drift is None else jnp.zeros(n+1)
+    state = (times[0], U0, jnp.zeros(4), 0., jnp.zeros(n), 0, 0, jnp.zeros(2), jnp.inf, offset, 1.)
     snapshots = []
     seconds = 0.
     for i, stop in enumerate(times):
         # The zero-length first call compiles the kernel outside the timed run.
         then = perf_counter()
         state = advance(state, stop)
-        t, U, out, force, rad, steps, retries, peaks, _, _ = jax.device_get(state)
+        t, U, out, force, rad, steps, retries, peaks, _, offset, _ = jax.device_get(state)
         if i:
             seconds += perf_counter()-then
         if t != stop:
             raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={t:.9g}")
-        edges = grid(t)
+        edges = grid(t)[0] + offset
         q = np.asarray(primitives(U, edges, vc))
-        net = U.sum(0) - np.asarray(U0).sum(0) - t*np.asarray(src).sum(0) + out
+        net = U.sum(0) - np.asarray(U0).sum(0) - (t-times[0])*np.asarray(src).sum(0) + out
         net[1] -= force
         net[2] += rad.sum()
         contact = tracer_contact(edges, q[:, 3])
         snapshots.append((edges, q, U, out, force, rad, steps, retries, net, contact))
     result = dict(zip(("edges", "q", "U", "outward", "force", "shell_radiated", "steps", "retries", "residual", "contact"),
                       map(np.asarray, zip(*snapshots))))
-    curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
-    return dict(seconds=seconds, cfl=cfl, thermal_peak=peaks,
-                radiated=result["shell_radiated"].sum(1),
-                t=times, analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
-                source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, inflow=inflow, gamma=GAMMA,
-                cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
+    return dict(t=times, seconds=seconds, cfl=cfl, thermal_peak=peaks,
+                radiated=result["shell_radiated"].sum(1), **result)
 
 
 if __name__ == "__main__":
