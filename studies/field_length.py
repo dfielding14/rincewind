@@ -5,6 +5,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
+from movingmesh.history import shell_faces
 from movingmesh.physics import Cooling
 from movingmesh.radial import volumes
 from movingmesh.wind import contact_law, evolve, mesh
@@ -62,7 +63,7 @@ def analytic_grid(data, frame, y):
     return grid, np.sqrt(2*power/mdot)
 
 
-def run(data, frame, cells, times, shock=1):
+def run(data, frame, cells, times, shock=1, history=None):
     """Restart the standard uniform test. Zero cells gives its unrefined control."""
     x, q = data['edges'][frame], data['q'][frame]
     n = len(q)
@@ -103,21 +104,14 @@ def run(data, frame, cells, times, shock=1):
 
     initial, src = remap(data, frame, y)
     grid, vmax = analytic_grid(data, frame, y)
-    result = evolve(times, initial, src, grid, vmax, 0., None, cooling, kappa, float(data['cfl']), drift)
+    result = evolve(times, initial, src, grid, vmax, 0., None, cooling, kappa, float(data['cfl']), drift, history=history)
     return dict(**result, k=k, length=length, cells=cells, cutoff=cutoff, kappa=kappa, n=n, shock=shock)
 
 
 def shell_edges(q, cutoff):
     """Faces bounding the contiguous cold shell and the outer edge of the shock."""
-    rho = q[..., 0]
-    warm = q[..., 2]/rho > 1.5*cutoff
-    index = np.arange(q.shape[-2])
-    shock = np.where(rho > 1.1, index+1, 0).max(-1)
-    # A density overshoot at the conductive interface can still be warm.
-    peak = np.where(warm, 0., rho).argmax(-1, keepdims=True)
-    start = np.where(warm & (index < peak), index+1, 0).max(-1)
-    end = np.where(warm & (index > peak), index, shock[..., None]).min(-1)
-    if np.any((start == 0) | (end <= start) | (peak[..., 0] >= shock)):
+    start, end, shock, resolved = shell_faces(q, cutoff, 1., np)
+    if not np.all(resolved):
         raise ValueError("Cannot distinguish the cold shell between the contact and shock")
     return start, end, shock
 
@@ -153,9 +147,9 @@ if __name__ == '__main__':
     times = np.linspace(data['t'][frame], 1., int(round((1.-args.start)/.0005))+1)
     args.out.mkdir(exist_ok=True, parents=True)
     for cells in args.cells:
-        z = run(data, frame, cells, times, args.shock)
         suffix = '' if args.shock == 1 else f'-s{args.shock}'
-        path = args.out/f"n{z['n']}-f{cells:g}{suffix}.npz"
+        path = args.out/f"n{len(data['q'][frame])}-f{cells:g}{suffix}.npz"
+        z = run(data, frame, cells, times, args.shock, history=path.with_suffix('.hst'))
         np.savez_compressed(path, **z)
         means = luminosities(z)[:, times[1:] > .97].mean(axis=1)
         print(path, 'seconds', z['seconds'], 'mean contact, shock, background', means, flush=True)

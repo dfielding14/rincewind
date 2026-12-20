@@ -127,12 +127,40 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | `outward`, `force`, `radiated` | Cumulative net outward boundary fluxes, geometry plus gravity impulse, and total radiated energy |
 | `shell_radiated` | Cumulative energy radiated by each moving shell, summed over both source half steps |
 | `cfl`, `thermal_peak` | CFL number and the largest accepted fractional temperature changes from cooling and conduction |
-| `seconds` | Wall time spent advancing and synchronizing, excluding compilation, setup and output |
+| `seconds` | Wall time advancing and writing history, excluding compilation, setup and snapshot output |
 | `residual`, `steps`, `retries` | Four budget errors and cumulative accepted and rejected step counts |
 
 The residual is $\sum_i[U_i(t)-U_i(0)]-t\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.
 
 To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each difference belongs to a moving shell over that output interval. A snapshot can show gas at the cutoff after it radiated. The shell losses record that energy even though the instantaneous cooling rate has dropped to zero.
+
+## Timestep history
+
+Each command writes a binary `.hst` file beside the snapshot archive. In Python, pass `history="output/wind.hst"` to `simulate` or a study's `run` to enable it. Each run replaces its file. The shell formation study uses one continuous history through both mesh changes.
+
+```python
+from movingmesh.history import read_history
+
+h = read_history("output/fast.hst")
+s = h[h["level"] == 0]
+luminosity = s["dE_rad"] / s["dt"]
+energy_radiated = s["dE_rad"].sum()
+```
+
+**Use level 0 for whole-domain sums.** It contains one row per accepted global step or synchronization. Level 1 resolves each accepted substep inside the moving patch, excluding guard cells. Those losses already contribute to level 0. Adding both levels double counts the patch. Rejected trials and discarded predictors leave no records.
+
+| Columns | Meaning over the recorded region |
+| --- | --- |
+| `t`, `dt`, `level` | End time, step duration and time level |
+| `dE_rad` | Energy radiated during this step, summed over both cooling half steps |
+| `dE_cd`, `dE_fs` | Contact and forward-shock contributions. The remainder is background cooling |
+| `E_th`, `E_kin`, `p_r` | End-of-step thermal energy, kinetic energy and radial momentum |
+| `R_cd`, `R_fs` | Half-wind tracer radius and outer face of the last cell with $\rho>1.1\rho_0$ |
+| `M_cold` | Ambient mass with $\rho>4.1\rho_0$ and $T<1.2T_{\rm cut}$ |
+
+The cooling split uses the end-of-step cold layer described below. It can differ slightly from classifying a whole snapshot interval at its final time. Missing crossings and unresolved partitions are NaN. The density-based shock, cold mass and partition require a uniform ambient medium. The partition also requires a cold shell and a shock within the recorded region. Total cooling is available throughout.
+
+Each file starts with one ASCII line of space-separated column names followed by little-endian float64 rows. The solver writes batches of about 4,096 rows and flushes at snapshots. Call `read_history` again to map newly completed rows during a run.
 
 ## Contact and shock convergence
 
@@ -157,7 +185,7 @@ The script prints mean luminosities over $0.97<t\le1$ from accepted cooling loss
 
 ## Local stepping through shell formation
 
-Run the two uniform gas experiments from $t=0$ with the same wind as above. The study defaults to a fast clock spanning the contact and forward shock, with second-order Runge–Kutta–Legendre (RKL2) conduction. The main solver retains global steps and SDIRK2.
+Run the two uniform gas experiments from $t=0$ with the same wind as above. Set `--frames 4` for four snapshot intervals per stage. Every accepted timestep still goes into the history. Snapshot times are synchronization points, so changing the cadence can shift individual steps. The study defaults to a fast clock spanning the contact and forward shock, with second-order Runge–Kutta–Legendre (RKL2) conduction. The main solver retains global steps and SDIRK2.
 
 ```sh
 .venv/bin/python -m studies.shell_formation fast --out output/fast

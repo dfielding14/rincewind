@@ -1,13 +1,13 @@
 """Two time levels for one moving, source-free patch in a uniform wind run."""
-from time import perf_counter
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from movingmesh.history import record
 from movingmesh.physics import GAMMA
 from movingmesh.radial import primitives
-from movingmesh.wind import history, split_step, valid
+from movingmesh.wind import integrate, snapshot_data, split_step, valid
 
 
 def cfl_step(q, x, w, cfl):
@@ -32,7 +32,7 @@ def block(U, x, xn, dt, src, cooling, kappa, diffusion, lo, hi, *, inner):
     return last, loss, cuts, flux[-1]-flux[0], impulse, peak, ok
 
 
-def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffusion, ratio, outer_buffer):
+def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffusion, ratio, outer_buffer, history=None):
     """Predict outside the patch, subcycle its interior, then reconcile both moving cuts."""
     a, b = core
     n = len(initial)
@@ -52,7 +52,7 @@ def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffu
     def guards(Z):
         return jnp.stack([Z[left-g:left], Z[cut:cut+g]])
 
-    def step(state, stop):
+    def step(state, stop, rows, used):
         t, x, U, rad, out, force, count, fine, retries, peak, cap, fine_cap, fraction = state
         q = primitives(U, x, 0.)
         w = drift(x, q)
@@ -71,7 +71,7 @@ def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffu
         xf, wf = x[left-g:right+g+1], w[left-g:right+g+1]
 
         def substep(s):
-            tau, u, loss, F, impulse_f, p, steps, rejected, limit, shrink = s
+            tau, u, loss, F, impulse_f, p, steps, rejected, limit, shrink, buf = s
             ghost = old+(tau/dt)*(new-old)
             full = jnp.concatenate([ghost[0], u, ghost[1]])
             start = xf+tau*wf
@@ -83,11 +83,13 @@ def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffu
             accept = (tau+h, updated[g:-g], loss+dl[g:-g], F+df, impulse_f+dp, jnp.maximum(p, pk),
                       steps+1, rejected, .045*h/pk.max(), 1.)
             reject = (tau, u, loss, F, impulse_f, p, steps, rejected+1, limit, shrink*.5)
-            return jax.lax.cond(ok & (tau+h > tau), lambda: accept, lambda: reject)
+            if buf is not None:
+                buf = record(buf, used+steps, t+(tau+h), h, 1, updated[g:-g], end[g:-g], dl[g:-g], cooling)
+            return (*jax.lax.cond(ok & (tau+h > tau), lambda: accept, lambda: reject), buf)
 
-        patch = (0., U[left:right], jnp.zeros(right-left), jnp.zeros((2, 4)), 0., jnp.zeros(2), 0, 0, fine_cap, 1.)
-        tau, uf, lf, Ff, df, pf, steps, rejected, next_cap, _ = jax.lax.while_loop(
-            lambda s: good & (s[0] < dt) & (s[-1] > 2.**-20), substep, patch)
+        patch = (0., U[left:right], jnp.zeros(right-left), jnp.zeros((2, 4)), 0., jnp.zeros(2), 0, 0, fine_cap, 1., rows)
+        tau, uf, lf, Ff, df, pf, steps, rejected, next_cap, _, rows = jax.lax.while_loop(
+            lambda s: good & (s[0] < dt) & (s[-2] > 2.**-20), substep, patch)
 
         # Replace the coarse boundary fluxes by the sum of accepted fine fluxes.
         correction = Ff-Fc
@@ -98,23 +100,17 @@ def subcycle(times, initial, src, edges, drift, core, cooling, kappa, cfl, diffu
                   jnp.maximum(peak, jnp.maximum(pc, pf)), .045*dt/pc.max(), next_cap, 1.)
         reject = (t, x, U, rad, out, force, count, fine, retries+rejected+1, peak, cap, fine_cap, fraction*.5)
         ok = good & (tau == dt) & valid(primitives(final, xn, 0.)) & (t+dt > t)
-        return jax.lax.cond(ok, lambda: accept, lambda: reject)
-
-    @jax.jit
-    def advance(state, stop):
-        return jax.lax.while_loop(lambda s: (s[0] < stop) & (s[-1] > 2.**-24), lambda s: step(s, stop), state)
+        if rows is not None:
+            rows = record(rows, used+steps, t+dt, dt, 0, final, xn, losses, cooling)
+            # Roll back the entire fine history if synchronization fails.
+            used += jnp.where(ok, steps+1, 0)
+        return jax.lax.cond(ok, lambda: accept, lambda: reject), rows, used
 
     state = (times[0], jnp.asarray(edges), initial, jnp.zeros(n), jnp.zeros(4), 0.,
              0, 0, 0, jnp.zeros(2), jnp.inf, jnp.inf, 1.)
-    rows, seconds = [], 0.
-    for i, stop in enumerate(times):
-        start = perf_counter()
-        state = advance(state, stop)
-        t, x, U, rad, out, force, count, fine, retries, peak, *_ = jax.device_get(state)
-        if i:
-            seconds += perf_counter()-start
-        if t != stop:
-            raise FloatingPointError(f"Failed to synchronize at t={t:.9g}")
+    rows = []
+    for state, seconds in integrate(times, state, step, 2.**-24, history):
+        t, x, U, rad, out, force, count, fine, retries, peak, *_ = state
         q = np.asarray(primitives(jnp.asarray(U), x, 0.))
         rows.append((x, q, U, rad, out, force, count, retries, fine))
-    return history(times, rows, "substeps", src, cfl, seconds, peak)
+    return snapshot_data(times, rows, "substeps", src, cfl, seconds, peak)

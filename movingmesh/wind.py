@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from .history import BATCH, COLUMNS, history_file, record, tracer_contact
 from .physics import GAMMA, Cooling, conduct, cooling_flow, potential
 from .radial import centers, primitives, rate, volumes
 from .riemann import conserved
@@ -31,16 +32,6 @@ def mesh(n, rin, rsrc, rout, radius):
     return jnp.concatenate((jnp.linspace(rin, rsrc, ns+1)[:-1],
                             rsrc + (radius-rsrc)*(1-inner),
                             radius + (rout-radius)*outer, jnp.array([rout])))
-
-
-def tracer_contact(x, fraction):
-    """Outermost downward crossing of half wind by mass, if present."""
-    crossings = np.flatnonzero((fraction[:-1] >= .5) & (fraction[1:] < .5))
-    if not len(crossings):
-        return np.nan
-    i = crossings[-1]
-    r = np.asarray(centers(x))
-    return r[i] + (r[i+1]-r[i])*(fraction[i]-.5)/(fraction[i]-fraction[i+1])
 
 
 def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first, diffusion=conduct):
@@ -96,7 +87,7 @@ def split_step(U, x, xn, dt, src, cooling, conductivity, diffusion, vc=0., reser
 
 def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, diffusion=conduct):
+             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, diffusion=conduct, history=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets."""
     if not (np.isfinite([mdot, pdot, power, inflow, vc, rho0, p0, rin, rsrc, rout, end, cfl]).all()
             and mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)):
@@ -138,18 +129,20 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         return x, speed
 
     times = np.linspace(0., end, frames+1)
-    result = evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, diffusion=diffusion)
+    result = evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl,
+                    diffusion=diffusion, history=history, rho0=rho0)
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
     return dict(analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, inflow=inflow, gamma=GAMMA,
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, drift=None, diffusion=conduct):
+def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, drift=None, diffusion=conduct,
+           history=None, rho0=1.):
     """Advance shell integrals from times[0]. Optional drift adds local face velocities."""
     n = len(U0)
 
-    def step(state, stop):
+    def step(state, stop, rows, used):
         t, U, out, force, rad, steps, retries, peaks, cap, offset, fraction = state
         x, speed = grid(t)
         x = x + offset
@@ -175,33 +168,60 @@ def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl
         accepted = (t+dt, final, out+(flux[-1]-flux[0]), force+force_step.sum(), rad+loss, steps+1, retries,
                     jnp.maximum(peaks, peak), .045*dt/peak.max(), next_offset, 1.)
         rejected = (t, U, out, force, rad, steps, retries+1, peaks, cap, offset, fraction*.5)
-        return jax.lax.cond(ok, lambda: accepted, lambda: rejected)
-
-    @jax.jit
-    def advance(state, stop):
-        return jax.lax.while_loop(lambda s: (s[0] < stop) & (s[-1] > 2.**-30),
-                                  lambda s: step(s, stop), state)
+        if rows is not None:
+            rows = record(rows, used, t+dt, dt, 0, final, xn, loss, cooling, vc, rho0)
+            used += ok
+        return jax.lax.cond(ok, lambda: accepted, lambda: rejected), rows, used
 
     offset = 0. if drift is None else jnp.zeros(n+1)
     state = (times[0], U0, jnp.zeros(4), 0., jnp.zeros(n), 0, 0, jnp.zeros(2), jnp.inf, offset, 1.)
     snapshots = []
-    seconds = 0.
-    for i, stop in enumerate(times):
-        # The zero-length first call compiles the kernel outside the timed run.
-        then = perf_counter()
-        state = advance(state, stop)
-        t, U, out, force, rad, steps, retries, peaks, _, offset, _ = jax.device_get(state)
-        if i:
-            seconds += perf_counter()-then
-        if t != stop:
-            raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={t:.9g}")
+    for state, seconds in integrate(times, state, step, 2.**-30, history):
+        t, U, out, force, rad, steps, retries, peaks, _, offset, _ = state
         edges = grid(t)[0] + offset
         q = np.asarray(primitives(U, edges, vc))
         snapshots.append((edges, q, U, rad, out, force, steps, retries, tracer_contact(edges, q[:, 3])))
-    return history(times, snapshots, "contact", src, cfl, seconds, peaks)
+    return snapshot_data(times, snapshots, "contact", src, cfl, seconds, peaks)
 
 
-def history(times, rows, extra, src, cfl, seconds, peaks):
+def integrate(times, state, step, min_fraction, history):
+    """Run compiled batches between snapshots. Only the accepted prefix is durable."""
+    @jax.jit
+    def advance(state, stop, rows):
+        def more(carry):
+            s, _, used = carry
+            return (s[0] < stop) & (s[-1] > min_fraction) & (used < BATCH)
+
+        return jax.lax.while_loop(more, lambda c: step(c[0], stop, c[1], c[2]), (state, rows, 0))
+
+    seconds = 0.
+    with history_file(history) as stream:
+        # Reserve room to finish the final group of fine steps in a batch.
+        rows = None if stream is None else jnp.empty((BATCH+64, len(COLUMNS.split())))
+        for i, stop in enumerate(times):
+            start = perf_counter()
+            while True:
+                updated, rows, used = advance(state, stop, rows)
+                if stream is not None:
+                    used = int(used)
+                    if used > len(rows):
+                        # Replay from the last committed state if a group exceeded the reserve.
+                        rows = jnp.empty((used, rows.shape[1]))
+                        continue
+                    stream.write(np.asarray(rows, dtype="<f8")[:used].tobytes())
+                    stream.flush()
+                state = updated
+                if stream is None or used < BATCH:
+                    break
+            host = jax.device_get(state)
+            if i:
+                seconds += perf_counter()-start
+            if host[0] != stop:
+                raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host[0]:.9g}")
+            yield host, seconds
+
+
+def snapshot_data(times, rows, extra, src, cfl, seconds, peaks):
     """Assemble snapshots and integrate the source and boundary budgets once."""
     keys = ("edges", "q", "U", "shell_radiated", "outward", "force", "steps", "retries", extra)
     data = dict(zip(keys, map(np.asarray, zip(*rows))))
@@ -234,7 +254,7 @@ if __name__ == "__main__":
     amp, index, cutoff = args.pop("amplitude"), args.pop("exponent"), args.pop("cutoff")
     cooling = Cooling(*np.loadtxt(table, unpack=True)) if table else (
         None if amp == 0 else Cooling.power_law(amp, index, cutoff))
-    result = simulate(**args, cooling=cooling)
+    result = simulate(**args, cooling=cooling, history=path.with_suffix(".hst"))
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **result)
     print(path, "steps", result["steps"][-1], "seconds", result["seconds"], "radiated", result["radiated"][-1],
