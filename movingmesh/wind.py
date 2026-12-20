@@ -43,7 +43,7 @@ def tracer_contact(x, fraction):
     return r[i] + (r[i+1]-r[i])*(fraction[i]-.5)/(fraction[i]-fraction[i+1])
 
 
-def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first):
+def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first, diffusion=conduct):
     rho, velocity, p, _ = primitives(U, x, vc).T
     temp = p/rho
     cv = U[:, 0]/(GAMMA-1)
@@ -51,7 +51,7 @@ def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first):
     def diffuse(t):
         if not callable(conductivity) and conductivity == 0:
             return t
-        return conduct(t, velocity, U[:, 0], x, centers(x), dt, conductivity)
+        return diffusion(t, velocity, U[:, 0], x, centers(x), dt, conductivity)
 
     before = temp if cool_first else diffuse(temp)
     cooled = before if cooling is None else cooling.cooled(before, rho, dt)
@@ -59,7 +59,7 @@ def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first):
     final = diffuse(cooled) if cool_first else cooled
     # Test actual split changes, including the cutoff and nonlinear heat flux.
     heat = abs(final-cooled)/cooled if cool_first else abs(before-temp)/temp
-    change = jnp.array([jnp.max((before-cooled)/before), jnp.max(heat)])
+    change = jnp.stack(((before-cooled)/before, heat))
     return U.at[:, 2].add(cv*(final-temp)), loss, change
 
 
@@ -68,14 +68,14 @@ def valid(q):
             & jnp.all((q[:, 3] >= -1.e-10) & (q[:, 3] <= 1.+1.e-10)))
 
 
-def hydro_step(U, x, xn, dt, vc, reservoir, src):
+def hydro_step(U, x, xn, dt, vc, reservoir, src, *, resolved_flux=False):
     """RK2 with the exact swept volume of each moving spherical face."""
     area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
     speed = (xn-x)/dt
 
     def rhs(state, edges):
         q = primitives(state, edges, vc)
-        du, flux, force = rate(q, edges, area, speed, vc, reservoir)
+        du, flux, force = rate(q, edges, area, speed, vc, reservoir, resolved_flux=resolved_flux)
         return dt*(du+src), dt*flux, dt*force, valid(q)
 
     a, fa, ga, ok0 = rhs(U, x)
@@ -85,7 +85,7 @@ def hydro_step(U, x, xn, dt, vc, reservoir, src):
 
 def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35):
+             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, diffusion=conduct):
     """Return snapshots and integrated source, boundary, force and cooling budgets."""
     if not (np.isfinite([mdot, pdot, power, inflow, vc, rho0, p0, rin, rsrc, rout, end, cfl]).all()
             and mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)):
@@ -127,14 +127,14 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         return x, speed
 
     times = np.linspace(0., end, frames+1)
-    result = evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl)
+    result = evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, diffusion=diffusion)
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
     return dict(analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, inflow=inflow, gamma=GAMMA,
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, drift=None):
+def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl, drift=None, diffusion=conduct):
     """Advance shell integrals from times[0]. Optional drift adds local face velocities."""
     n = len(U0)
 
@@ -157,10 +157,10 @@ def evolve(times, U0, src, grid, vmax, vc, reservoir, cooling, conductivity, cfl
         dt = fraction*jnp.minimum(jnp.minimum(dt, cap), stop-t)
         next_offset = offset + dt*extra
         xn = grid(t+dt)[0] + next_offset
-        first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True)
+        first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True, diffusion=diffusion)
         gas, flux, impulse, ok = hydro_step(first, x, xn, dt, vc, reservoir, src)
-        final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False)
-        peak = jnp.maximum(change1, change2)
+        final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False, diffusion=diffusion)
+        peak = jnp.maximum(change1, change2).max(axis=1)
         use = jnp.max(peak)/.05
         next_cap = jnp.where(use > 0., .9*dt/use, jnp.inf)
         ok &= ((use <= 1.) & valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc))

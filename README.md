@@ -155,3 +155,24 @@ $$
 The second expression extrapolates from the nearest warm cell at constant pressure. It gives the minimum length on the cooling side even when no intermediate temperature is present yet. The study sets the spacing once, then moves the patch with the $1.5T_{\rm cut}$ crossing. The patch needs an established cold shell and a short enough interval that the front stays within its wings. All restarts use the larger of the two face-relative wave speeds for the CFL bound and retain the 5% thermal limit. The forward shock follows the original mesh trajectory. `--shock` independently subdivides a band around that shock.
 
 The script prints mean luminosities over $0.97<t\le1$ from accepted cooling losses. The shell extends from the inner temperature drop to the outermost cell with $\rho>1.1$. Its midpoint divides the two peaks. The contact region reaches half a shell thickness inward of the temperature drop. More central radiation is reported separately. All restart budgets start at zero. These are spatial measurements of cooling, independent of the wind tracer.
+
+## Local stepping through shell formation
+
+Run the two uniform gas experiments from $t=0$ with the same wind as above. The study defaults to a fast clock spanning the contact and forward shock, with second-order Runge–Kutta–Legendre (RKL2) conduction. The main solver retains global steps and SDIRK2.
+
+```sh
+.venv/bin/python -m studies.shell_formation fast --out output/fast
+.venv/bin/python -m studies.shell_formation slow --out output/slow
+.venv/bin/python -m studies.shell_formation fast --clock global --diffusion sdirk --out output/ref
+```
+
+| Case | $\Lambda$ | $T_{\rm cut}=P_0$ | Refine at | End |
+| --- | ---: | ---: | ---: | ---: |
+| fast | 3 | 0.0025 | 0.140 | 0.7 |
+| slow | 1 | 0.005 | 0.272 | 1.0 |
+
+Both start with 512 shells, $\rho_0=1$ and $\kappa=10^{-5}$. The switch times were calibrated to the first output where 90% of the swept-up ambient mass has $\rho>4.1$ and $T<1.2T_{\rm cut}$. Each run checks this fraction. At this point the two cells straddling the temperature drop are subdivided conservatively for four cells per cold-edge Field length. The next 18 cells get eight children each. The mesh expands with the moving temperature crossing and the wind source stays fixed. The spacing is set once and its subsequent evolution follows the mesh.
+
+Choose `--clock global`, `--clock contact` or `--clock shell`. The two local methods predict the slow region, interpolate the neighboring states in time, and advance the patch at its own CFL and thermal limits. At synchronization the integrated fine fluxes, including heat, replace both coarse interface fluxes. Faces move throughout. The coarse step is at most `--ratio` (default 16) times the proposed fine step. The actual number of fine steps can differ as conditions change. All methods enforce the 5% thermal limit. The study defaults to CFL 0.175. Use `--cfl .35` for the faster comparison. The [RKL2](https://arxiv.org/abs/1702.05487) implementation here is for constant conductivity only.
+
+The output prefix gives two archives, e.g. `fast-start.npz` and `fast.npz`, because refinement changes the array size. Both include the switch time. Each starts its own cumulative budgets and timer. Add the final values from each to obtain whole-run totals. For local steps, `steps` counts synchronizations and `substeps` counts accepted fine steps. Use `studies.field_length.luminosities` on the second archive for the two spatial cooling rates.
