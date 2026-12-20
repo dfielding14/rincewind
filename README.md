@@ -12,6 +12,26 @@ Each color on the left marks a time labeled above the corresponding density peak
 
 [Reproduce the figure](#resolving-a-cold-interface) with the fast-cooling run and [plotting script](examples/profiles.py). All quantities are in code units.
 
+## A wind in a cooling flow
+
+The same wind now expands into a steady, subsonic inflow in a truncated isothermal potential. The dashed curves on the left show the initial atmosphere. The lower left panel uses a linear velocity scale near zero and a logarithmic scale at larger speeds so both infall and outflow are visible.
+
+![Density, temperature, pressure and radial velocity at six times in a cooling flow. The final close-up shows a thin cold shell followed by a broad layer of shocked halo gas.](examples/inflow_profiles.png)
+
+As the shell sweeps into less dense gas, its peak density falls from 106 at $t=0.10$ to 21 at $t=0.30$. Even then, it is 178 times the initial density at the same radius. The cold shell moves outward at $v_r=1.24$ while gas at $r=0.46$, just ahead of the forward shock, still flows inward at $v_r=-0.017$.
+
+To reproduce this example after [installation](#run-a-pair), use the [tabulated cooling curve](examples/inflow.dat) from the inflow benchmark. It has weak cooling near the initial halo temperature $T=0.06$ and strong cooling behind the shock. The conductivity is ten times that of the uniform example.
+
+```sh
+uv pip install matplotlib
+.venv/bin/python -m movingmesh.wind --n 512 --inflow .005 --vc .3 \
+    --table examples/inflow.dat --conductivity 1e-4 --cfl .175 \
+    --field-cells 4 --cooling-cells 16 --end .3 --frames 150 --out output/inflow.npz
+.venv/bin/python examples/profiles.py --inflow
+```
+
+The last command writes `output/inflow_profiles.png`.
+
 ## Run a pair
 
 From this directory with Python 3.11 or newer, install in a separate environment. These two runs share the wind, cooling curve and conductivity.

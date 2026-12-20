@@ -30,6 +30,6 @@ def validate(name, end, frames, since, expected, **physics):
 if __name__ == "__main__":
     validate("Uniform", .7, 700, .5, [.14261, .30787], conductivity=1.e-5)
     # Weak cooling at the initial halo temperature, strong cooling behind the shock.
-    curve = Cooling([.01, .055, .058, .061, .07, 1., 4.], [10., 10., .03, .03, 10., 10., .03])
+    curve = Cooling(*np.loadtxt(Path(__file__).with_name("inflow.dat"), unpack=True))
     validate("Inflow", .3, 150, .2, [.18368, .26665], inflow=.005, vc=.3,
              cooling=curve, conductivity=1.e-4)
