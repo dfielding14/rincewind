@@ -142,12 +142,12 @@ def follow(data, times, clock, diffusion, ratio, kappa, children=4):
                 cooling=data['cooling'], conductivity=data['conductivity'])
 
 
-def run(case, clock, diffusion, ratio, cfl, kappa=1.e-5, shock=4):
+def run(case, clock, diffusion, ratio, cfl, kappa=1.e-5, shock=4, n=512):
     if shock < 1:
         raise ValueError("Need at least one child per shock cell")
     amp, cutoff, frame, start, end = {'fast': (3., .0025, 34, .14, .7),
                                      'slow': (1., .005, 70, .272, 1.)}[case]
-    initial = simulate(n=512, p0=cutoff, conductivity=kappa, cooling=Cooling.power_law(amp, 0., cutoff),
+    initial = simulate(n=n, p0=cutoff, conductivity=kappa, cooling=Cooling.power_law(amp, 0., cutoff),
                        frames=frame, end=.002*frame, cfl=cfl, diffusion=diffusion)
     shell = collapse(initial, start, diffusion, kappa)
     times = np.linspace(start, end, round((end-start)/.0005)+1)
@@ -161,12 +161,13 @@ if __name__ == '__main__':
     parser.add_argument('--clock', choices=['global', 'contact', 'shell'], default='shell')
     parser.add_argument('--diffusion', choices=['sdirk', 'rkl'], default='rkl')
     parser.add_argument('--ratio', type=int, default=16)
+    parser.add_argument('--n', type=int, default=512, help='Initial shells before either refinement')
     parser.add_argument('--shock', type=int, default=4, help='Children per outer cell after collapse')
     parser.add_argument('--cfl', type=float, default=.175)
     parser.add_argument('--out', type=Path, required=True, help='Archive prefix for the three mesh sizes')
     args = parser.parse_args()
     solver = {'sdirk': conduct, 'rkl': rkl2}[args.diffusion]
-    initial, shell, final = run(args.case, args.clock, solver, args.ratio, args.cfl, shock=args.shock)
+    initial, shell, final = run(args.case, args.clock, solver, args.ratio, args.cfl, shock=args.shock, n=args.n)
     args.out.parent.mkdir(exist_ok=True, parents=True)
     np.savez_compressed(str(args.out)+'-start.npz', **initial)
     np.savez_compressed(str(args.out)+'-collapse.npz', **shell)

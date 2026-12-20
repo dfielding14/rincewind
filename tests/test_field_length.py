@@ -7,6 +7,20 @@ from movingmesh.wind import contact_law, mesh
 from studies.field_length import luminosities, run
 
 
+def test_wide_postshock_layer_stays_on_shock_side_of_divider():
+    q = np.tile([1., 0., 1., 0.], (12, 1))
+    q[:2] = [.1, 0., 1., 1.]
+    q[2:4] = [10., 0., 10., 0.]
+    q[4:11] = [4., 0., 12., 0.]
+    # Most of the shock radiation is closer to the contact than the outer shock.
+    losses = np.zeros((2, 12))
+    losses[1, [1, 4, 9]] = [2., 7., 1.]
+    data = dict(t=np.array([0., 1.]), edges=np.tile(np.arange(13.), (2, 1)),
+                q=np.stack([q, q]), cutoff=1., shell_radiated=losses)
+    for divide in (.25, .5, .75):
+        np.testing.assert_array_equal(luminosities(data, divide)[:, 0], [2., 8., 0.])
+
+
 def test_refined_restart_preserves_integrals_and_separates_losses():
     # Impose a hot interior, a cold shell, and a warm outer shock.
     n, start = 128, .94

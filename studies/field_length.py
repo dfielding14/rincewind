@@ -108,20 +108,34 @@ def run(data, frame, cells, times, shock=1):
     return dict(**result, k=k, length=length, cells=cells, cutoff=cutoff, kappa=kappa, n=n, shock=shock)
 
 
+def shell_edges(q, cutoff):
+    """Faces bounding the contiguous cold shell and the outer edge of the shock."""
+    rho = q[..., 0]
+    warm = q[..., 2]/rho > 1.5*cutoff
+    index = np.arange(q.shape[-2])
+    shock = np.where(rho > 1.1, index+1, 0).max(-1)
+    # A density overshoot at the conductive interface can still be warm.
+    peak = np.where(warm, 0., rho).argmax(-1, keepdims=True)
+    start = np.where(warm & (index < peak), index+1, 0).max(-1)
+    end = np.where(warm & (index > peak), index, shock[..., None]).min(-1)
+    if np.any((start == 0) | (end <= start) | (peak[..., 0] >= shock)):
+        raise ValueError("Cannot distinguish the cold shell between the contact and shock")
+    return start, end, shock
+
+
 def luminosities(run, divide=.5):
-    """Per-interval contact, shock and background luminosity in code units."""
+    """Per-interval luminosities with the divider a fraction across the cold gas."""
     x = run['edges'][1:]
     r = .5*(x[:, 1:]+x[:, :-1])
-    hot, shock = fronts(run['q'][1:], run['cutoff'])
+    start, end, shock = shell_edges(run['q'][1:], run['cutoff'])
     rows = np.arange(len(x))
-    inner, outer = x[rows, hot+1], x[rows, shock+1]
-    if np.any((hot < 0) | (outer <= inner)):
-        raise ValueError("Cannot distinguish the inner front and shock")
-    width = outer-inner
-    offset = (r-inner[:, None])/width[:, None]
+    inner = x[rows, start]
+    # A thick cooling zone can extend well inside the contact-to-shock midpoint.
+    boundary = inner+divide*(x[rows, end]-inner)
+    background = r < (inner-.5*(x[rows, shock]-inner))[:, None]
+    outer = r > boundary[:, None]
     loss = np.diff(run['shell_radiated'], axis=0)/np.diff(run['t'])[:, None]
-    contact = ((offset >= -.5) & (offset <= divide))
-    return np.array([(loss*mask).sum(1) for mask in (contact, offset > divide, offset < -.5)])
+    return np.array([(loss*mask).sum(1) for mask in (~(background | outer), outer, background)])
 
 
 if __name__ == '__main__':
