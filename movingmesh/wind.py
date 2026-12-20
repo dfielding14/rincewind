@@ -21,12 +21,16 @@ def contact_law(power, density_scale, omega):
 
 
 def mesh(n, rin, rsrc, rout, radius):
-    """Stationary source shells, moving wind shells, then graded external shells."""
+    """Grade both sides of the analytic contact, keeping the source fixed."""
     ns, k = max(2, n//32), n//2
-    s = jnp.linspace(0., 1., n-k+1)
+    u = jnp.linspace(1., 0., k-ns+1)[:-1]
+    v = jnp.linspace(0., 1., n-k+1)[:-1]
+    # Use 10% of the mean width on the wind side, 4% on the longer outer side.
+    inner = u*(.10 + .90*u**3)
+    outer = v*(.04 + .96*v**3)
     return jnp.concatenate((jnp.linspace(rin, rsrc, ns+1)[:-1],
-                            jnp.linspace(rsrc, radius, k-ns+1)[:-1],
-                            radius + (rout-radius)*s[:-1]*(.4+.6*s[:-1]), jnp.array([rout])))
+                            rsrc + (radius-rsrc)*(1-inner),
+                            radius + (rout-radius)*outer, jnp.array([rout])))
 
 
 def tracer_contact(x, fraction):
@@ -39,7 +43,7 @@ def tracer_contact(x, fraction):
     return r[i] + (r[i+1]-r[i])*(fraction[i]-.5)/(fraction[i]-fraction[i+1])
 
 
-def thermal_step(U, x, dt, vc, cooling, conductivity, diffusion, *, cool_first):
+def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first):
     rho, velocity, p, _ = primitives(U, x, vc).T
     temp = p/rho
     cv = U[:, 0]/(GAMMA-1)
@@ -47,7 +51,7 @@ def thermal_step(U, x, dt, vc, cooling, conductivity, diffusion, *, cool_first):
     def diffuse(t):
         if not callable(conductivity) and conductivity == 0:
             return t
-        return conduct(t, velocity, U[:, 0], x, centers(x), dt, conductivity, diffusion)
+        return conduct(t, velocity, U[:, 0], x, centers(x), dt, conductivity)
 
     before = temp if cool_first else diffuse(temp)
     cooled = before if cooling is None else cooling.cooled(before, rho, dt)
@@ -56,7 +60,7 @@ def thermal_step(U, x, dt, vc, cooling, conductivity, diffusion, *, cool_first):
     # Test actual split changes, including the cutoff and nonlinear heat flux.
     heat = abs(final-cooled)/cooled if cool_first else abs(before-temp)/temp
     change = jnp.array([jnp.max((before-cooled)/before), jnp.max(heat)])
-    return U.at[:, 2].add(cv*(final-temp)), loss.sum(), change
+    return U.at[:, 2].add(cv*(final-temp)), loss, change
 
 
 def valid(q):
@@ -64,47 +68,25 @@ def valid(q):
             & jnp.all((q[:, 3] >= -1.e-10) & (q[:, 3] <= 1.+1.e-10)))
 
 
-def hydro_step(U, x, xn, dt, vc, reservoir, src, reconstruction, integrator, w0, w1):
-    """RK on shell integrals, including the same quadrature for all budgets."""
-    def rhs(state, edges, area, speed):
+def hydro_step(U, x, xn, dt, vc, reservoir, src):
+    """RK2 with the exact swept volume of each moving spherical face."""
+    area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
+    speed = (xn-x)/dt
+
+    def rhs(state, edges):
         q = primitives(state, edges, vc)
-        du, flux, force = rate(q, edges, area, speed, vc, reservoir, reconstruction)
+        du, flux, force = rate(q, edges, area, speed, vc, reservoir)
         return dt*(du+src), dt*flux, dt*force, valid(q)
 
-    mean_area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
-    speed = (xn-x)/dt
-    if integrator == "rk2":
-        a, fa, ga, ok0 = rhs(U, x, mean_area, speed)
-        b, fb, gb, ok1 = rhs(U+a, xn, mean_area, speed)
-        return .5*(U+(U+a+b)), .5*(fa+fb), .5*(ga+gb), ok0 & ok1
-
-    # Advance enclosed volumes with the same SSPRK3 stages as the gas.
-    # The last stage supplies the exact remaining sweep to the prescribed grid.
-    area0 = 4*jnp.pi*x**2
-    x1 = x*jnp.cbrt(1+3*dt*w0/x)
-    area1 = 4*jnp.pi*x1**2
-    swept = area0*w0 + area1*w1
-    xm = x*jnp.cbrt(1+.75*dt*swept/(area0*x))
-    aream = 4*jnp.pi*xm**2
-    wm = (1.5*mean_area*speed-.25*swept)/aream
-    a, fa, ga, ok0 = rhs(U, x, area0, w0)
-    b, fb, gb, ok1 = rhs(U+a, x1, area1, w1)
-    c, fc, gc, ok2 = rhs(U+.25*(a+b), xm, aream, wm)
-    return (U+(a+b+4*c)/6, (fa+fb+4*fc)/6, (ga+gb+4*gc)/6, ok0 & ok1 & ok2)
+    a, fa, ga, ok0 = rhs(U, x)
+    b, fb, gb, ok1 = rhs(U+a, xn)
+    return .5*(U+(U+a+b)), .5*(fa+fb), .5*(ga+gb), ok0 & ok1
 
 
 def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35,
-             reconstruction="plm", integrator="rk2", diffusion="be",
-             cool_limit=.05, conduct_limit=.05):
+             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35):
     """Return snapshots and integrated source, boundary, force and cooling budgets."""
-    limits = np.array([cool_limit, conduct_limit], float)
-    if not np.all((limits >= 0.) & (limits < 1.)):
-        raise ValueError("Thermal limits must be in [0, 1). Zero disables a limit")
-    limits[limits == 0.] = np.inf
-    if reconstruction not in ("plm", "ppm") or integrator not in ("rk2", "rk3") or diffusion not in ("be", "sdirk2"):
-        raise ValueError("Select plm/ppm, rk2/rk3 and be/sdirk2")
     if not (np.isfinite([mdot, pdot, power, inflow, vc, rho0, p0, rin, rsrc, rout, end, cfl]).all()
             and mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)):
         raise ValueError("Use finite inputs, positive wind mass and energy, and 0 <= pdot <= sqrt(2 mdot power)")
@@ -149,18 +131,13 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         speed = shape * (eta*coeff*jnp.maximum(t, start)**(eta-1))
         signal = abs(q[:, 1]) + jnp.sqrt(GAMMA*q[:, 2]/q[:, 0]) + jnp.maximum(speed[1:], speed[:-1])
         dt = cfl*jnp.minimum((x[1]-x[0])/vmax, jnp.min(jnp.diff(x)/signal))
-        if integrator == "rk3":
-            dt = jnp.where(t < start, jnp.minimum(dt, start-t), dt)
         dt = fraction*jnp.minimum(jnp.minimum(dt, cap), stop-t)
         xn = grid(t+dt)
-        w0 = jnp.where(t < start, 0., speed)
-        w1 = jnp.where(t < start, 0., shape*(eta*coeff*(t+dt)**(eta-1)))
-        first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, diffusion, cool_first=True)
-        gas, flux, impulse, ok = hydro_step(first, x, xn, dt, vc, reservoir, src,
-                                           reconstruction, integrator, w0, w1)
-        final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, diffusion, cool_first=False)
+        first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True)
+        gas, flux, impulse, ok = hydro_step(first, x, xn, dt, vc, reservoir, src)
+        final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False)
         peak = jnp.maximum(change1, change2)
-        use = jnp.max(peak/limits)
+        use = jnp.max(peak)/.05
         next_cap = jnp.where(use > 0., .9*dt/use, jnp.inf)
         ok &= ((use <= 1.) & valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc))
                & jnp.all(jnp.diff(xn) > 0.) & (t+dt > t))
@@ -175,7 +152,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
                                   lambda s: step(s, stop), state)
 
     times = np.linspace(0., end, frames+1)
-    state = (0., U0, jnp.zeros(4), 0., 0., 0, 0, jnp.zeros(2), jnp.inf, 1.)
+    state = (0., U0, jnp.zeros(4), 0., jnp.zeros(n), 0, 0, jnp.zeros(2), jnp.inf, 1.)
     snapshots = []
     seconds = 0.
     for i, stop in enumerate(times):
@@ -191,14 +168,14 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         q = np.asarray(primitives(U, edges, vc))
         net = U.sum(0) - np.asarray(U0).sum(0) - t*np.asarray(src).sum(0) + out
         net[1] -= force
-        net[2] += rad
+        net[2] += rad.sum()
         contact = tracer_contact(edges, q[:, 3])
         snapshots.append((edges, q, U, out, force, rad, steps, retries, net, contact))
-    result = dict(zip(("edges", "q", "U", "outward", "force", "radiated", "steps", "retries", "residual", "contact"),
+    result = dict(zip(("edges", "q", "U", "outward", "force", "shell_radiated", "steps", "retries", "residual", "contact"),
                       map(np.asarray, zip(*snapshots))))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
-    return dict(seconds=seconds, cfl=cfl, thermal_peak=peaks, thermal_limits=limits,
-                reconstruction=reconstruction, integrator=integrator, diffusion=diffusion,
+    return dict(seconds=seconds, cfl=cfl, thermal_peak=peaks,
+                radiated=result["shell_radiated"].sum(1),
                 t=times, analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, inflow=inflow, gamma=GAMMA,
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
@@ -206,11 +183,6 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
-    parser.add_argument("--cool-limit", type=float, help="Fractional cooling limit per half step (0.05, zero disables)")
-    parser.add_argument("--conduct-limit", type=float, help="Fractional conduction limit per half step (0.05, zero disables)")
-    parser.add_argument("--reconstruction", choices=("plm", "ppm"))
-    parser.add_argument("--integrator", choices=("rk2", "rk3"))
-    parser.add_argument("--diffusion", choices=("be", "sdirk2"))
     parser.add_argument("--mdot", type=float, help="Mass injected per unit time")
     parser.add_argument("--pdot", type=float, help="Outward radial momentum injected per unit time")
     parser.add_argument("--power", type=float, help="Injected kinetic plus thermal power")

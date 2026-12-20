@@ -56,34 +56,45 @@ def test_truncated_potential_and_steady_flow():
     assert abs(derivative(np.log(p/rho))[0]) < 1.e-6
 
 
-@pytest.mark.parametrize("reconstruction,integrator", [("plm", "rk2"), ("ppm", "rk3")])
-def test_hydrostatic_balance_and_swept_volume(reconstruction, integrator):
+def test_mesh_concentrates_on_both_sides_of_the_contact():
+    n, ns, k = 256, 8, 128
+    for radius in (.08, .75, 2.9):
+        x = np.asarray(mesh(n, .01, .04, 3., radius))
+        np.testing.assert_allclose(x[:ns+1], np.linspace(.01, .04, ns+1))
+        assert x[k] == radius and x[-1] == 3.
+        width = np.diff(x)
+        assert np.all(width > 0.)
+        assert width[k-1]/width[ns:k].mean() == pytest.approx(.1, rel=.001)
+        assert width[k]/width[k:].mean() == pytest.approx(.04, rel=.001)
+
+
+def test_cold_shock_velocity_reconstruction():
+    # Three shells straddling a radiative shock in the steep-table run.
+    x = jnp.linspace(.23, .231, 4)
+    q = jnp.array([[114., .867, .286, .003], [7.5, .274, .001, .00035], [1., 0., .0025, 0.]])
+    lo, hi, _ = reconstruct(q, x, centers(x), jnp.zeros((4, 3)))
+    assert lo[1, 1] > q[1, 1] > hi[1, 1]
+    for face in (lo, hi):
+        dv = face[1, 1]-q[1, 1]
+        assert .5*q[1, 0]*dv**2 <= q[1, 2]/(GAMMA-1) + 1.e-14
+
+
+def test_hydrostatic_balance_and_swept_volume():
     x = mesh(48, .01, .04, 1., .5)
     r = centers(x)
     rho = jnp.exp(-potential(r, 1., 1.))
     halo = jnp.column_stack((rho, 0*r, rho, 0*r))
-    rhs, _, _ = rate(halo, x, 4*jnp.pi*x**2, jnp.zeros_like(x), 1., None, reconstruction)
+    rhs, _, _ = rate(halo, x, 4*jnp.pi*x**2, jnp.zeros_like(x), 1., None)
     np.testing.assert_allclose(rhs, 0., atol=1.e-12)
     xn = mesh(48, .01, .04, 1., .51)
     q = jnp.tile(jnp.array([2., 0., .5, .3]), (len(r), 1))
     U = volumes(x)[:, None]*jnp.column_stack((conserved(q[:, :3], GAMMA), q[:, 0]*q[:, 3]))
-    speed = (xn-x)/.01
-    updated, _, _, ok = hydro_step(U, x, xn, .01, 0., None, 0., reconstruction, integrator, speed, speed)
+    updated, _, _, ok = hydro_step(U, x, xn, .01, 0., None, 0.)
     assert ok
     np.testing.assert_allclose(primitives(updated, xn, 0.), q, atol=1.e-13)
 
 
-def test_parabola_reproduces_spherical_quadratic_averages():
-    x = jnp.geomspace(.1, 3., 40)
-    rho = 1+.6*jnp.diff(x**5)/jnp.diff(x**3)
-    q = jnp.column_stack((rho, 0*rho, rho, 0*rho))
-    lo, hi, _ = reconstruct(q, x, centers(x), jnp.zeros((4, len(rho))), "ppm")
-    np.testing.assert_allclose(lo[1:-1, 0], 1+x[1:-2]**2, rtol=1.e-13)
-    np.testing.assert_allclose(hi[1:-1, 0], 1+x[2:-1]**2, rtol=1.e-13)
-
-
-@pytest.mark.parametrize("method,order", [("rk2", 2), ("rk3", 3)])
-def test_time_order_on_accelerating_mesh(method, order):
+def test_time_order_on_accelerating_mesh():
     # Static gas with linear density is exact in space where the faces move.
     x = jnp.linspace(1., 2., 25)
     shape = jnp.sin(jnp.pi*jnp.clip((x-1.125)/.75, 0., 1.))**2
@@ -98,8 +109,7 @@ def test_time_order_on_accelerating_mesh(method, order):
 
     @jax.jit
     def step(u, t, dt):
-        return hydro_step(u, grid(t), grid(t+dt), dt, 0., None, 0., "ppm", method,
-                          shape*(1+6*t), shape*(1+6*(t+dt)))[0]
+        return hydro_step(u, grid(t), grid(t+dt), dt, 0., None, 0.)[0]
 
     errors = []
     for count in (8, 16):
@@ -107,7 +117,7 @@ def test_time_order_on_accelerating_mesh(method, order):
         for i in range(count):
             u = step(u, i*dt, dt)
         errors.append(jnp.sum(abs(u[:, 0]-exact(grid(.05))[:, 0])))
-    assert np.log2(errors[0]/errors[1]) == pytest.approx(order, abs=.05)
+    assert np.log2(errors[0]/errors[1]) == pytest.approx(2, abs=.05)
 
 
 def test_thermal_wind_and_contact():
@@ -140,23 +150,20 @@ def test_inflow_wind_budgets():
 
 
 @pytest.mark.parametrize('options', [dict(pdot=.2), dict(rsrc=.01), dict(conductivity=-1.),
-                                     dict(inflow=.003, cooling=None), dict(end=30.),
-                                     dict(cool_limit=-.1), dict(conduct_limit=1.), dict(integrator="rk5"),
-                                     dict(reconstruction="unknown"), dict(diffusion="unknown")])
+                                     dict(inflow=.003, cooling=None), dict(end=30.)])
 def test_invalid_inputs(options):
     with pytest.raises(ValueError):
         simulate(**options)
 
 
-@pytest.mark.parametrize("scheme,order", [("be", 1), ("sdirk2", 2)])
-def test_nonlinear_conduction_order(scheme, order):
+def test_nonlinear_conduction_order():
     x = jnp.array([.2, .4, .7, 1.])
     r, mass = centers(x), volumes(x)
     initial = jnp.array([2., 1.5, 1.])
 
     @jax.jit
     def step(t, h):
-        return conduct(t, t*0, mass, x, r, h, lambda temp, v, radius: temp**2, scheme)
+        return conduct(t, t*0, mass, x, r, h, lambda temp, v, radius: temp**2)
 
     def solve(n):
         t = initial
@@ -167,13 +174,14 @@ def test_nonlinear_conduction_order(scheme, order):
 
     a, b, c = (solve(n) for n in (16, 32, 64))
     ratio = np.linalg.norm(a-b)/np.linalg.norm(b-c)
-    assert np.log2(ratio) == pytest.approx(order, abs=.1)
+    assert np.log2(ratio) == pytest.approx(2, abs=.1)
 
 
-def test_thermal_controls_and_parabolic_wind():
-    result = simulate(n=64, frames=3, end=.3, reconstruction="ppm", integrator="rk3",
-                      conductivity=1.e-5, diffusion="sdirk2", cool_limit=.03, conduct_limit=.04)
-    assert np.all(result["thermal_peak"] <= result["thermal_limits"])
+def test_thermal_controls_and_shell_losses():
+    result = simulate(n=64, frames=3, end=.3, conductivity=1.e-5)
+    assert np.all(result["thermal_peak"] <= .05)
+    assert np.all(np.diff(result["shell_radiated"], axis=0) >= 0.)
+    np.testing.assert_allclose(result["shell_radiated"].sum(1), result["radiated"])
     assert np.all(result["thermal_peak"] > .01)
     assert result["q"][:, :, 3].min() >= -1.e-10
     assert result["q"][:, :, 3].max() <= 1.+1.e-10
@@ -182,9 +190,8 @@ def test_thermal_controls_and_parabolic_wind():
 
 def test_cooling_alone_retries_without_double_counting():
     # The far field cools isochorically long before the wind reaches it.
-    a = simulate(n=32, frames=1, end=.002, p0=1., cooling=Cooling.power_law(300., 0., .1),
-                 cool_limit=.01, conduct_limit=0.)
+    a = simulate(n=32, frames=1, end=.002, p0=1., cooling=Cooling.power_law(20000., 0., .1))
     assert a["retries"][-1] > 0
-    assert 0. < a["thermal_peak"][0] <= .01 and a["thermal_peak"][1] == 0.
-    assert a["q"][-1, -1, 2] == pytest.approx(.6, abs=1.e-12)
+    assert 0. < a["thermal_peak"][0] <= .05 and a["thermal_peak"][1] == 0.
+    assert a["q"][-1, -1, 2] == pytest.approx(.1, abs=1.e-12)
     np.testing.assert_allclose(a["residual"], 0., atol=1.e-11)

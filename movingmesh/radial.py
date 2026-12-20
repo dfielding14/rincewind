@@ -3,7 +3,7 @@
 import jax.numpy as jnp
 
 from .physics import GAMMA, potential
-from .riemann import conserved, hllc, primitive
+from .riemann import hllc, primitive
 
 
 def volumes(x):
@@ -23,34 +23,7 @@ def primitives(U, x, vc):
     return jnp.column_stack((primitive(gas, GAMMA), u[:, 3] / u[:, 0]))
 
 
-def parabolic(q, x, r, offset):
-    """Fit each quadratic to three spherical shell averages of conserved gas."""
-    h = .5*jnp.diff(x)
-    m = x[:-1]+h
-    variance = h**2*(m**2/3+h**2/5)/(m**2+h**2/3) - (r-m)**2
-    gas = jnp.column_stack((conserved(q[:, :3], GAMMA), q[:, 0]*q[:, 3]))
-    dr = jnp.diff(r)
-    dg = jnp.diff(gas, axis=0)
-    left = ((dg + offset[2, 1:, None]*gas[1:])/dr[:, None])[:-1]
-    right = ((dg - offset[3, :-1, None]*gas[:-1])/dr[:, None])[1:]
-    # The difference quotient of a + b*(r-rc) + c*((r-rc)^2-variance)
-    # is b + c*lever, with the adjacent shell's variance included.
-    shift = jnp.diff(variance)/dr
-    lm, lp = (shift-dr)[:-1, None], (shift+dr)[1:, None]
-    c = (right-left)/(lp-lm)
-    b = left-c*lm
-
-    def face(edge, equilibrium):
-        d = (edge-r)[1:-1, None]
-        delta = b*d + c*(d**2-variance[1:-1, None])
-        u = (1+equilibrium[:, None])*gas + jnp.pad(delta, ((1, 1), (0, 0)))
-        u = jnp.where(u[:, :1] > 0., u, gas)
-        return jnp.column_stack((primitive(u[:, :3], GAMMA), u[:, 3]/u[:, 0]))
-
-    return face(x[:-1], offset[0]), face(x[1:], offset[1])
-
-
-def reconstruct(q, x, r, offset, reconstruction):
+def reconstruct(q, x, r, offset):
     """Limit perturbations from local isothermal balance in primitive variables."""
     dl, dr, prev, nxt = offset[:, :, None] * (q * jnp.array([1., 0., 1., 0.]))
     dq, dx = jnp.diff(q, axis=0), jnp.diff(r)[:, None]
@@ -58,26 +31,19 @@ def reconstruct(q, x, r, offset, reconstruction):
     b = ((dq - nxt[:-1]) / dx)[1:]
     slope = .5 * (jnp.sign(a) + jnp.sign(b)) * jnp.minimum(abs(a), abs(b))
     slope = jnp.pad(slope, ((1, 1), (0, 0)))
+    # At a cold shock the extrapolated velocity can carry away more kinetic
+    # energy relative to the cell than its internal energy can supply.
+    max_dv = jnp.sqrt(2*q[:, 2]/((GAMMA-1)*q[:, 0]))
+    bound = max_dv / jnp.maximum(r-x[:-1], x[1:]-r)
+    slope = slope.at[:, 1].set(jnp.clip(slope[:, 1], -bound, bound))
     lo = q + dl + slope * (x[:-1] - r)[:, None]
     hi = q + dr + slope * (x[1:] - r)[:, None]
-    if reconstruction == "ppm":
-        lower, upper = parabolic(q, x, r, offset)
-        # Fall back to limited PLM where the parabola creates a new extremum.
-        a = jnp.pad(dq+prev[1:], ((1, 0), (0, 0)))
-        b = jnp.pad(dq-nxt[:-1], ((0, 1), (0, 0)))
-        dlq, drq = q+dl-lower, upper-(q+dr)
-        # Bound both face deviations relative to the cell mean, especially
-        # for nearly pure tracer cells beside the dense swept-up shell.
-        monotone = ((dlq*drq >= 0) & (dlq*(a-dlq) >= 0) & (drq*(b-drq) >= 0)
-                    & (abs(dlq) <= 2*abs(drq)) & (abs(drq) <= 2*abs(dlq)))
-        lo, hi = jnp.where(monotone, lower, lo), jnp.where(monotone, upper, hi)
-        slope = ((hi-dr)-(lo-dl))/jnp.diff(x)[:, None]
     good = jnp.all(jnp.minimum(lo, hi)[:, ::2] > 0., axis=1)
     lo, hi = jnp.where(good[:, None], lo, q+dl), jnp.where(good[:, None], hi, q+dr)
     return lo, hi, jnp.where(good, slope[:, 2], 0.)
 
 
-def rate(q, x, area, w, vc, reservoir, reconstruction="plm"):
+def rate(q, x, area, w, vc, reservoir):
     """Fluxes and geometric sources on a spherical moving mesh."""
     r = centers(x)
     phi = potential(r, vc, x[-1])
@@ -88,10 +54,10 @@ def rate(q, x, area, w, vc, reservoir, reconstruction="plm"):
     depth = -dphi * (q[:, 0] / q[:, 2])
     resolved = jnp.max(abs(depth), axis=0) <= 1.
     offset = jnp.expm1(jnp.where(resolved, depth, 0.))
-    lo, hi, dp = reconstruct(q, x, r, offset, reconstruction)
+    lo, hi, dp = reconstruct(q, x, r, offset)
     left = jnp.vstack((lo[0]*jnp.array([1., -1., 1., 1.]), hi))
     right = jnp.vstack((lo, hi[-1]))
-    flux = hllc(left[:, :3], right[:, :3], jnp.ones(1), w, GAMMA)
+    flux = hllc(left[:, :3], right[:, :3], w, GAMMA)
     if reservoir is not None:
         # Prescribe inflow mass and entropy. The interior supplies the pressure.
         rho, speed, p = reservoir

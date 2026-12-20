@@ -1,6 +1,6 @@
 # Spherical wind bubbles
 
-The `wind-1d` branch evolves a continuously driven wind in concentric spherical shells. It uses JAX in double precision, piecewise linear reconstruction, moving-face HLLC fluxes with an HLLE fallback, and two-stage RK2 for hydro. The full multidimensional code lives on `main`.
+The `wind-1d` branch evolves a continuously driven wind in concentric spherical shells. It uses double-precision JAX, PLM, moving-face HLLC fluxes with an HLLE fallback for nonphysical star states, RK2 hydro, exact piecewise cooling and SDIRK2 conduction. The full multidimensional code lives on `main`.
 
 ## Run a pair
 
@@ -56,19 +56,16 @@ For a uniform medium, $\omega=0$, $K=\rho_0$ and $R_a^5=125 L t^3/(154\pi\rho_0)
 
 Face `n//2` waits at a finite starting radius (0.08 by default) until $R_a$ catches up, avoiding a singular initial speed. The other moving faces stretch between fixed boundaries and this face. Fluxes use the exact swept volumes of the shells. The trajectory neglects inflow, gravity, ambient pressure and energy losses from the hot interior. Gas crosses the face freely. Compare `analytic` with `contact`, the outermost downward crossing of 50% wind by mass, interpolated between shell centroids. It is NaN until such a crossing exists.
 
-## Numerical methods
+**Resolution near the shell.** The number of cells is fixed. On each side of the moving face let $s$ increase uniformly in shell index from 0 at the face to 1 at the fixed boundary. The fraction of that radial interval covered is
 
-The defaults are PLM, RK2 and backward Euler conduction. Select each method independently in Python or from the command line.
+$$
+g(s)=f s+(1-f)s^4,\qquad
+f_{\rm inner}=0.10,\quad f_{\rm outer}=0.04.
+$$
 
-```sh
-.venv/bin/python -m movingmesh.wind --reconstruction ppm --integrator rk3 \
-    --diffusion sdirk2 --conductivity 1e-5 --cool-limit .05 --conduct-limit .05 \
-    --out output/high-order.npz
-```
+The inner interval runs to `rsrc` and the outer interval to `rout`. This concentrates shells on both sides of the predicted radius. Cells far from it get wider. The map is monotone and linear in the moving radius, so ordinary swept-face fluxes suffice. In a strongly stalled bubble, check the measured contact against the mesh before interpreting the losses.
 
-* `ppm` fits a parabola to three spherical shell averages of the conserved gas and tracer, using the $r^2$ volume weight on the actual mesh. At extrema or steep transitions, the face values revert to the limited linear reconstruction. This is a compact parabolic reconstruction without contact steepening. See [Mignone (2014)](https://arxiv.org/abs/1404.0537) for the geometry of the fit.
-* `rk3` uses three-stage SSPRK3 for the hydrodynamic update, including the wind and gravity. The enclosed volumes and gas integrals use the same stage weights. The last face speed enforces the exact net swept volume. The RK weights for boundary fluxes and forces are $1/6,1/6,2/3$.
-* In smooth flow, the temporal order of the complete split calculation is at most two with cooling and at most one with backward Euler conduction. Use `sdirk2` for a second-order heat update. Neither the smooth-flow order nor the temperature limits bound errors at an unresolved shock or cooling layer.
+A cold radiative shock can have a velocity jump much larger than its sound speed. We bound the PLM velocity slope so each face satisfies $(v_f-v_i)^2/2\le P_i/[(\gamma-1)\rho_i]$. This changes the reconstruction without adding heat or clipping the conserved energy.
 
 ## Cooling and conduction
 
@@ -107,33 +104,15 @@ $$
 
 If a shell reaches a table break, the solver subtracts the time to the break and continues down the table. The energy removed is $m_i(T_0-T_1)/(\gamma-1)$. Time variation of density and heat exchange during cooling are sources of splitting error.
 
-**Conduction.** The face conductance $G_{ij}$ includes the spherical area divided by the sum of the two half-shell resistances per unit area. A zero conductivity on either side insulates that face. With $C_i=m_i/(\gamma-1)$ the backward Euler step solves
+**Conduction.** For shell heat capacity $C_i=m_i/(\gamma-1)$, the heat equation is
 
 $$
-C_i(T_i^+-T_i^-)=h\sum_{j=i\pm1}G_{ij}(T_j^+-T_i^+).
+C_i \frac{dT_i}{dt}=\sum_{j=i\pm1}G_{ij}(T_j-T_i).
 $$
 
-The unknown temperatures on both sides of every face give a tridiagonal linear system. Each face exchanges equal and opposite energy. Both domain ends are insulated. Backward Euler freezes $\kappa$ at the beginning of the substep. [SDIRK2](https://tmap8.inl.gov/docs/PRs/292/site/source/timeintegrators/LStableDirk2.html) uses two implicit stages with diagonal weight $1-1/\sqrt{2}$. For callable conductivity, an extra backward Euler half-step predicts the midpoint temperature for evaluating $\kappa$ in both stages. There is no nonlinear iteration.
+The face conductance $G_{ij}$ is the spherical area divided by the sum of the two half-shell resistances per unit area. A zero conductivity on either side insulates the face. Both ends of the domain are insulated. Each [SDIRK2](https://tmap8.inl.gov/docs/PRs/292/site/source/timeintegrators/LStableDirk2.html) stage solves a tridiagonal system for all shell temperatures, with diagonal weight $1-1/\sqrt{2}$. For callable conductivity, an implicit predictor supplies the midpoint temperature for evaluating $\kappa$ in both stages.
 
-**Timestep control.** The solver starts from the moving-mesh CFL and wind-speed limits. It measures $|T_{\rm after}-T_{\rm before}|/T_{\rm before}$ separately for cooling and conduction in every shell, before and after hydro. The defaults `cool_limit=.05` and `conduct_limit=.05` allow up to 5% per operator per half step. If any limit is exceeded, the entire step is discarded and retried at half the timestep. No wind, radiation or boundary flux is counted twice. The next proposal uses 90% of the inferred thermal limit, subject to the hydro CFL. Set either limit to zero to disable that constraint. To reproduce the former CFL-only scheme use `--cool-limit 0 --conduct-limit 0`.
-
-Run `.venv/bin/python benchmarks/orders.py` for the resolution and time refinement study. It uses the same physical wind in both atmospheres and a separate steep cooling table in uniform gas. For the time study, the reference on each mesh has CFL $0.35/16$ and both limits set to 0.00625. The cooling-history error sums the absolute differences in radiated energy in 50 equal time bins, normalized by the total reference radiation. This catches errors in the timing of losses that can cancel in the final energy. The reference is numerical and retains spatial error.
-
-### Measured tradeoffs
-
-These runs used 256 shells, $\kappa=10^{-5}$, CFL 0.35, PLM and RK2 on an M4 Max CPU. Each runtime is relative to its own CFL-only run, excluding JIT compilation. The two uniform runs differ only in their cooling law.
-
-| Thermal caps per half step | Constant cooling history error | Runtime | Steep table history error | Runtime |
-| --- | ---: | ---: | ---: | ---: |
-| Off | 0.919% | 1.0× | 2.063% | 1.0× |
-| Cooling 5% only | 1.231% | 1.2× | 3.965% | 1.3× |
-| Conduction 5% only | 0.092% | 3.6× | 0.198% | 3.1× |
-| Both 5% | 0.092% | 3.4× | 0.309% | 3.2× |
-| Both 2.5% | 0.039% | 6.9× | 0.105% | 6.3× |
-
-At 128 shells the steep table gave 0.415% with both caps off and 0.490% with both at 5%. Changing the timestep can shift a thin shell relative to the mesh. Check both spatial and time refinement for each new problem. In the 256-shell cooling inflow even the CFL-only history error was below 0.001%.
-
-The smooth test moves the mesh through stationary gas with $\rho=1+r^3$ and constant pressure. Halving shell widths and timesteps reduced the relative mass error by a factor of four with PLM/RK2 and eight with PPM/RK3. In the bubbles, switching from RK2 to RK3 alone cost about 30% more and barely changed the integrated losses. PPM/RK2 brought the inflow contact closer to the 1,024-shell result but moved the uniform contact farther away.
+**Timestep.** The hydro CFL and source speed bound each proposal. In every shell, each cooling and conduction half step must satisfy $|\Delta T|/T_{\rm before}\le 0.05$. If any change exceeds 5%, the entire step is discarded and retried at half the timestep. Only accepted steps contribute to the budgets.
 
 ## Output and conservation
 
@@ -147,9 +126,11 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | `injection`, `source` | Three wind rates and four integrated source rates including injected potential energy |
 | `cooling`, `conductivity` | Cooling knots and rates (empty if off), and a constant or the label `callable` for a user function |
 | `outward`, `force`, `radiated` | Cumulative net outward boundary fluxes, geometry plus gravity impulse, and total radiated energy |
-| `reconstruction`, `integrator`, `diffusion`, `cfl` | Selected methods and CFL number |
-| `thermal_limits`, `thermal_peak` | Limits and largest accepted fractional changes, cooling first, then conduction. An infinite limit is disabled |
+| `shell_radiated` | Cumulative energy radiated by each moving shell, summed over both source half steps |
+| `cfl`, `thermal_peak` | CFL number and the largest accepted fractional temperature changes from cooling and conduction |
 | `seconds` | Wall time spent advancing and synchronizing, excluding compilation, setup and output |
 | `residual`, `steps`, `retries` | Four budget errors and cumulative accepted and rejected step counts |
 
 The residual is $\sum_i[U_i(t)-U_i(0)]-t\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.
+
+To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each difference belongs to a moving shell over that output interval. A snapshot can show gas at the cutoff after it radiated. The shell losses record that energy even though the instantaneous cooling rate has dropped to zero.

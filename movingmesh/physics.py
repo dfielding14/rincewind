@@ -92,8 +92,8 @@ def cooling_flow(rin, rout, vc, mdot, cooling):
     return profile, density_scale
 
 
-def conduct(t, velocity, mass, edges, centers, dt, conductivity, diffusion="be"):
-    """Insulated heat transport. Freeze nonlinear coefficients at start or midpoint."""
+def conduct(t, velocity, mass, edges, centers, dt, conductivity):
+    """SDIRK2 heat transport with insulated boundaries and midpoint conductivity."""
     r = edges[1:-1]
     cv = mass/(GAMMA-1)
 
@@ -110,8 +110,6 @@ def conduct(t, velocity, mass, edges, centers, dt, conductivity, diffusion="be")
         left, right = jnp.pad(link, (1, 0)), jnp.pad(link, (0, 1))
         return jax.lax.linalg.tridiagonal_solve(-left, cv+left+right, -right, (cv*temp)[:, None])[:, 0]
 
-    if diffusion == "be":
-        return solve(t, links(t, dt))
     # A midpoint predictor keeps the two-stage SDIRK solve second order for k(T).
     mid = solve(t, links(t, .5*dt)) if callable(conductivity) else t
     a = 1 - np.sqrt(.5)
