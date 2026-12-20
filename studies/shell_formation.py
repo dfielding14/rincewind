@@ -6,17 +6,25 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from movingmesh.physics import GAMMA, Cooling, conduct
-from movingmesh.radial import volumes
+from movingmesh.physics import GAMMA, Cooling, conduct, conductance
 from movingmesh.wind import evolve, simulate
-from studies.field_length import fronts, split
+from studies.field_length import analytic_grid, fronts, remap, split, subdivide
 from studies.subcycle import subcycle
 
 
 def rkl2(t, velocity, mass, edges, centers, dt, conductivity):
-    """Constant-kappa RKL2, using the same spherical conductances as SDIRK2."""
-    g = 4*jnp.pi*conductivity*edges[1:-1]**2/jnp.diff(centers)
+    """Freeze nonlinear face conductances at a predicted midpoint."""
     cv = mass/(GAMMA-1)
+    if not callable(conductivity):
+        g = 4*jnp.pi*conductivity*edges[1:-1]**2/jnp.diff(centers)
+        return _legendre(t, cv, g, dt)
+    g = conductance(t, velocity, edges, centers, conductivity)
+    mid = _legendre(t, cv, g, .5*dt)
+    g = conductance(mid, velocity, edges, centers, conductivity)
+    return jnp.where(jnp.all(jnp.isfinite(mid) & (mid > 0)), _legendre(t, cv, g, dt), jnp.nan)
+
+
+def _legendre(t, cv, g, dt):
     rate = jnp.max((jnp.pad(g, (1, 0))+jnp.pad(g, (0, 1)))/cv)
     # Odd stage count with dt*rate <= 0.9 (s^2+s-2)/4.
     s = 1+2*jnp.maximum(1, jnp.ceil((jnp.sqrt(9+16*dt*rate/.9)-3)/4).astype(jnp.int32))
@@ -62,25 +70,50 @@ def track(x, q, k, cutoff):
     return jnp.where(crossing[j], q[j+1, 1]+jnp.clip(correction, -.08, .08), jnp.nan)
 
 
-def follow(data, times, clock, diffusion, ratio):
-    """Split once when the shell has formed. All clocks use the same mesh law."""
-    x, q, U = (data[key][-1] for key in ('edges', 'q', 'U'))
+def collapse(data, end, diffusion, kappa, children=16):
+    """Resolve shocked ambient gas before it cools, retaining the analytic face paths."""
+    x, q = data['edges'][-1], data['q'][-1]
+    cutoff = data['cooling'][0, 0]
+    shock = fronts(q, cutoff)[1]
+    swept = np.flatnonzero((q[:, 3] < .1) & (q[:, 0] > 1.5))
+    if not len(swept) or cold_fraction(data)[-1] > 0 or shock+15 >= len(x):
+        raise ValueError("Refine after the shock appears and before the swept gas cools")
+    lo = swept[0]
+    band = x[lo:shock+16]
+    y = subdivide(x, band, children)
+    initial, src = remap(data, -1, y)
+    grid, vmax = analytic_grid(data, -1, y)
+    start = data['t'][-1]
+    times = np.linspace(start, end, round((end-start)/.00025)+1)
+    result = evolve(times, initial, src, grid, vmax, 0., None, Cooling(*data['cooling'].T),
+                    kappa, float(data['cfl']), lambda x, q: jnp.zeros_like(x), diffusion)
+    hi = lo+children*(len(band)-1)
+    shock = fronts(result['q'], cutoff)[1]
+    if np.any((shock < lo) | (shock >= hi)):
+        raise ValueError("Forward shock left the refined region during collapse")
+    meta = {key: data[key] for key in ('injection', 'source', 'rsrc', 'cooling', 'conductivity')}
+    return dict(**result, **meta, lo=lo, hi=hi)
+
+
+def follow(data, times, clock, diffusion, ratio, kappa, children=4):
+    """Track the cold edge and resolve the outer radiating layer separately."""
+    x, q = data['edges'][-1], data['q'][-1]
     cutoff, amplitude = data['cooling'][0]
-    kappa, cfl = float(data['conductivity']), float(data['cfl'])
-    hot, _ = fronts(q, cutoff)
+    cfl = float(data['cfl'])
+    hot, shock = fronts(q, cutoff)
     i = hot+1
-    length = np.sqrt(kappa*cutoff**3/amplitude)/q[hot, 2]
+    if cold_fraction(data)[-1] < .5 or not 1 < i < shock:
+        raise ValueError("Need a cold shell between the contact and the forward shock")
+    edge_k = float(kappa(cutoff, q[hot, 1], x[i])) if callable(kappa) else kappa
+    if not 0 < edge_k < np.inf:
+        raise ValueError("The Field-length mesh needs positive finite edge conductivity")
+    length = np.sqrt(edge_k*cutoff**3/amplitude)/q[hot, 2]
     y, k = split(x, i, length/4, .075)
-    # Eight children per parent in the forward-shock band.
-    band = x[i+1:i+20]
-    extra = np.linspace(band[:-1], band[1:], 8, endpoint=False)[1:]
-    y = np.sort(np.r_[y, extra.ravel()])
-    parent = np.searchsorted(x, .5*(y[1:]+y[:-1]))-1
-    vol = volumes(jnp.asarray(y))
-    initial = U[parent]*(vol/volumes(jnp.asarray(x))[parent])[:, None]
-    np.testing.assert_allclose(initial.sum(0), U.sum(0), rtol=1.e-12)
-    src = jnp.where(y[1:] <= data['rsrc'], vol, 0.)
-    src = (src/src.sum())[:, None]*data['source']
+    # Cover the maximum shell width in each of the two uniform-medium tests.
+    width = .006 if cutoff == .0025 else .011
+    band = x[i+1:np.searchsorted(x, x[i]+width)+1]
+    y = subdivide(y, band, children)
+    initial, src = remap(data, -1, y)
 
     # Expand the hot interior and fine core together. Anchor both outer boundaries.
     a, b = np.searchsorted(y, [x[i-1], x[i+1]])
@@ -91,6 +124,7 @@ def follow(data, times, clock, diffusion, ratio):
         return scale*track(edges[a-1:b+2], state[a-1:b+1], k-a+1, cutoff)
 
     cooling = Cooling.power_law(amplitude, 0., cutoff)
+    hi = b+children*(len(band)-1)
     if clock == 'global':
         def grid(t):
             return jnp.asarray(y), 0.
@@ -98,23 +132,27 @@ def follow(data, times, clock, diffusion, ratio):
         result = evolve(times, initial, src, grid, np.sqrt(2*power/mdot), 0., None,
                         cooling, kappa, cfl, drift, diffusion)
     else:
-        # Either stop just outside the core or carry the shock band on the fine clock.
-        buffer = {'contact': 8, 'shell': 8*(len(band)-1)+6}[clock]
-        result = subcycle(times, initial, src, y, drift, (a, b), cooling, kappa, cfl, diffusion, ratio, buffer)
-    return dict(**result, k=k, a=a, b=b, length=length, cutoff=cutoff)
+        # The first split also leaves short, hot cells well inside the contact.
+        left, right, buffer = {'contact': (a, b, 8), 'shell': (int(data['lo']), hi, 6)}[clock]
+        result = subcycle(times, initial, src, y, drift, (left, right), cooling, kappa, cfl, diffusion, ratio, buffer)
+    hot, shock = fronts(result['q'], cutoff)
+    if np.any((hot < a) | (hot >= b) | (shock < b) | (shock >= hi)):
+        raise ValueError("Contact or forward shock left its refined region after collapse")
+    return dict(result, k=k, a=a, b=b, hi=hi, length=length, cutoff=cutoff, cfl=cfl, shock=children,
+                cooling=data['cooling'], conductivity=data['conductivity'])
 
 
-def run(case, clock, diffusion, ratio, cfl):
-    # First outputs with 90% of swept-up ambient mass cold, calibrated on global runs.
-    amp, cutoff, frame, end = {'fast': (3., .0025, 70, .7), 'slow': (1., .005, 136, 1.)}[case]
-    start = .002*frame
-    initial = simulate(n=512, p0=cutoff, conductivity=1.e-5, cooling=Cooling.power_law(amp, 0., cutoff),
-                       frames=frame, end=start, cfl=cfl, diffusion=diffusion)
-    if cold_fraction(initial)[-1] < .9:
-        raise ValueError("Shell formation is later than the calibrated refinement time")
-    times = np.linspace(start, end, round((end-start)/.002)+1)
-    final = follow(initial, times, clock, diffusion, ratio)
-    return initial, final
+def run(case, clock, diffusion, ratio, cfl, kappa=1.e-5, shock=4):
+    if shock < 1:
+        raise ValueError("Need at least one child per shock cell")
+    amp, cutoff, frame, start, end = {'fast': (3., .0025, 34, .14, .7),
+                                     'slow': (1., .005, 70, .272, 1.)}[case]
+    initial = simulate(n=512, p0=cutoff, conductivity=kappa, cooling=Cooling.power_law(amp, 0., cutoff),
+                       frames=frame, end=.002*frame, cfl=cfl, diffusion=diffusion)
+    shell = collapse(initial, start, diffusion, kappa)
+    times = np.linspace(start, end, round((end-start)/.0005)+1)
+    final = follow(shell, times, clock, diffusion, ratio, kappa, shock)
+    return initial, shell, final
 
 
 if __name__ == '__main__':
@@ -123,13 +161,16 @@ if __name__ == '__main__':
     parser.add_argument('--clock', choices=['global', 'contact', 'shell'], default='shell')
     parser.add_argument('--diffusion', choices=['sdirk', 'rkl'], default='rkl')
     parser.add_argument('--ratio', type=int, default=16)
+    parser.add_argument('--shock', type=int, default=4, help='Children per outer cell after collapse')
     parser.add_argument('--cfl', type=float, default=.175)
-    parser.add_argument('--out', type=Path, required=True, help='Archive prefix for the two mesh sizes')
+    parser.add_argument('--out', type=Path, required=True, help='Archive prefix for the three mesh sizes')
     args = parser.parse_args()
     solver = {'sdirk': conduct, 'rkl': rkl2}[args.diffusion]
-    initial, final = run(args.case, args.clock, solver, args.ratio, args.cfl)
+    initial, shell, final = run(args.case, args.clock, solver, args.ratio, args.cfl, shock=args.shock)
     args.out.parent.mkdir(exist_ok=True, parents=True)
     np.savez_compressed(str(args.out)+'-start.npz', **initial)
+    np.savez_compressed(str(args.out)+'-collapse.npz', **shell)
     np.savez_compressed(str(args.out)+'.npz', **final, clock=args.clock, diffusion=args.diffusion, ratio=args.ratio)
-    print('seconds', initial['seconds']+final['seconds'], 'radiated', initial['radiated'][-1]+final['radiated'][-1],
-          'momentum', final['U'][-1, :, 1].sum(), 'peak residual', np.max(abs(final['residual'])))
+    stages = initial, shell, final
+    print('seconds', sum(z['seconds'] for z in stages), 'radiated', sum(z['radiated'][-1] for z in stages),
+          'momentum', final['U'][-1, :, 1].sum(), 'peak residual', max(np.max(abs(z['residual'])) for z in stages))

@@ -166,13 +166,26 @@ Run the two uniform gas experiments from $t=0$ with the same wind as above. The 
 .venv/bin/python -m studies.shell_formation fast --clock global --diffusion sdirk --out output/ref
 ```
 
-| Case | $\Lambda$ | $T_{\rm cut}=P_0$ | Refine at | End |
-| --- | ---: | ---: | ---: | ---: |
-| fast | 3 | 0.0025 | 0.140 | 0.7 |
-| slow | 1 | 0.005 | 0.272 | 1.0 |
+| Case | $\Lambda$ | $T_{\rm cut}=P_0$ | Refine swept gas | Track cold edge | End |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fast | 3 | 0.0025 | 0.068 | 0.140 | 0.7 |
+| slow | 1 | 0.005 | 0.140 | 0.272 | 1.0 |
 
-Both start with 512 shells, $\rho_0=1$ and $\kappa=10^{-5}$. The switch times were calibrated to the first output where 90% of the swept-up ambient mass has $\rho>4.1$ and $T<1.2T_{\rm cut}$. Each run checks this fraction. At this point the two cells straddling the temperature drop are subdivided conservatively for four cells per cold-edge Field length. The next 18 cells get eight children each. The mesh expands with the moving temperature crossing and the wind source stays fixed. The spacing is set once and its subsequent evolution follows the mesh.
+Both start with 512 shells, $\rho_0=1$ and $\kappa=10^{-5}$. Before any compressed ambient gas cools, split the shocked ambient layer and 14 upstream cells into 16 children each, retaining the original face trajectories. Once at least half the swept mass is cold ($\rho>4.1$, $T<1.2T_{\rm cut}$), place four cells per local Field length at the inner temperature drop and divide the outer radiating band by another factor of four. The mesh follows the $1.5T_{\rm cut}$ crossing. Each child inherits its parent's conserved densities. The times and band widths are calibrated for these two tests. The study checks the cold fraction at both switches and verifies coverage at every output.
 
-Choose `--clock global`, `--clock contact` or `--clock shell`. The two local methods predict the slow region, interpolate the neighboring states in time, and advance the patch at its own CFL and thermal limits. At synchronization the integrated fine fluxes, including heat, replace both coarse interface fluxes. Faces move throughout. The coarse step is at most `--ratio` (default 16) times the proposed fine step. The actual number of fine steps can differ as conditions change. All methods enforce the 5% thermal limit. The study defaults to CFL 0.175. Use `--cfl .35` for the faster comparison. The [RKL2](https://arxiv.org/abs/1702.05487) implementation here is for constant conductivity only.
+Choose `--clock global`, `--clock contact` or `--clock shell` for the last stage. The local methods collapse the selected fine region into one cell for the coarse predictor, interpolate guard states in time, and advance the patch at its own CFL and thermal limits. At synchronization the integrated fine fluxes, including heat, replace both coarse interface fluxes. Faces move throughout. The coarse step is at most `--ratio` (default 16) times the proposed fine step. All methods enforce the 5% thermal limit. The default CFL is 0.175.
 
-The output prefix gives two archives, e.g. `fast-start.npz` and `fast.npz`, because refinement changes the array size. Both include the switch time. Each starts its own cumulative budgets and timer. Add the final values from each to obtain whole-run totals. For local steps, `steps` counts synchronizations and `substeps` counts accepted fine steps. Use `studies.field_length.luminosities` on the second archive for the two spatial cooling rates.
+Both SDIRK2 and [RKL2](https://arxiv.org/abs/1702.05487) accept a scalar or a JAX function of temperature, velocity and radius. RKL2 predicts the midpoint with a half super-step, then recomputes the conductances and stage count for a full step from the initial state. A constant coefficient skips the predictor. The contact mesh requires positive conductivity at the cold edge. For example, from Python use
+
+```python
+from studies.shell_formation import rkl2, run
+
+def kappa(T, v, r):
+    return 1.e-5*(1 + 2*T/(.05+T))
+
+start, collapse, final = run('slow', 'shell', rkl2, 16, .175, kappa)
+```
+
+The three mesh sizes produce `fast-start.npz`, `fast-collapse.npz` and `fast.npz` for the fast case. Adjacent stages share the switch time. Each starts its own cumulative budgets and timer. Sum the three final values for whole-run totals. For local steps, `steps` counts synchronizations and `substeps` counts accepted fine steps. Use `studies.field_length.luminosities` on the final archive. To compare different cadences, sum the actual energy lost over each common time bin and divide by its duration.
+
+Sharp luminosity spikes can occur as individual cells reach the cooling cutoff at the back of the forward shock. Use `--shock 8` to double the post-collapse shock resolution at fixed contact spacing. Check convergence of both the light curve and its mean. The time at which the swept gas cools can shift when changing resolution. Compare individual late pulses using the same restart state.

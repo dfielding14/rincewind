@@ -30,9 +30,42 @@ def fronts(q, cutoff):
     return np.where(hot, index, -1).max(-1), np.where(rho > 1.1, index, -1).max(-1)
 
 
+def subdivide(y, band, children):
+    """Add equally spaced faces inside the selected parent cells."""
+    extra = np.linspace(band[:-1], band[1:], children, endpoint=False)[1:]
+    return np.sort(np.r_[y, extra.ravel()])
+
+
+def remap(data, frame, y):
+    x, U = data['edges'][frame], data['U'][frame]
+    # Every child inherits its parent's conserved densities.
+    parent = np.searchsorted(x, .5*(y[1:]+y[:-1]))-1
+    volume = volumes(jnp.asarray(y))
+    initial = U[parent]*(volume/volumes(jnp.asarray(x))[parent])[:, None]
+    np.testing.assert_allclose(initial.sum(0), U.sum(0), rtol=1.e-12)
+    source = jnp.where(y[1:] <= data['rsrc'], volume, 0.)
+    src = (source/source.sum())[:, None]*data['source']
+    return initial, src
+
+
+def analytic_grid(data, frame, y):
+    x = data['edges'][frame]
+    n = len(x)-1
+    mdot, _, power = data['injection']
+    coeff, eta = contact_law(power, 1., 0.)
+    radius = data['analytic'][frame]
+    shape = (np.asarray(mesh(n, x[0], data['rsrc'], x[-1], x[-1]))-x)/(x[-1]-radius)
+    shape = jnp.asarray(np.interp(y, x, shape))
+
+    def grid(t):
+        return y+shape*(coeff*t**eta-radius), shape*(coeff*eta*t**(eta-1))
+
+    return grid, np.sqrt(2*power/mdot)
+
+
 def run(data, frame, cells, times, shock=1):
     """Restart the standard uniform test. Zero cells gives its unrefined control."""
-    x, q, U = (data[key][frame] for key in ('edges', 'q', 'U'))
+    x, q = data['edges'][frame], data['q'][frame]
     n = len(q)
     cooling = Cooling(*data['cooling'].T)
     kappa = float(data['conductivity'])
@@ -51,9 +84,7 @@ def run(data, frame, cells, times, shock=1):
         y, k = split(x, i, length/cells, .15/np.sqrt(max(cells, 1.)))
     if shock > 1:
         # Vary the forward-shock grid independently of the contact.
-        band = x[front-8:front+4]
-        extra = np.linspace(band[:-1], band[1:], shock, endpoint=False)[1:]
-        y = np.sort(np.r_[y, extra.ravel()])
+        y = subdivide(y, x[front-8:front+4], shock)
 
     # Translate the fine core, tapering the velocity correction to zero in the wings.
     weight = jnp.asarray(np.interp(y, [x[i-26], x[i-1], x[i+1], x[i+8]], [0., 1., 1., 0.]))
@@ -71,23 +102,9 @@ def run(data, frame, cells, times, shock=1):
         correction = .02*(target-edges[k])/(edges[k+1]-edges[k])
         return weight*jnp.where(j >= 0, jnp.clip(correction, -.08, .08), jnp.nan)
 
-    # Every child inherits its parent's conserved densities. No further remaps.
-    parent = np.searchsorted(x, .5*(y[1:]+y[:-1]))-1
-    volume = volumes(jnp.asarray(y))
-    initial = U[parent]*(volume/volumes(jnp.asarray(x))[parent])[:, None]
-    np.testing.assert_allclose(initial.sum(0), U.sum(0), rtol=1.e-12)
-    source = jnp.where(y[1:] <= data['rsrc'], volume, 0.)
-    src = (source/source.sum())[:, None]*data['source']
-    mdot, _, power = data['injection']
-    coeff, eta = contact_law(power, 1., 0.)
-    radius = data['analytic'][frame]
-    shape = (np.asarray(mesh(n, x[0], data['rsrc'], x[-1], x[-1]))-x)/(x[-1]-radius)
-    shape = jnp.asarray(np.interp(y, x, shape))
-
-    def grid(t):
-        return y+shape*(coeff*t**eta-radius), shape*(coeff*eta*t**(eta-1))
-
-    result = evolve(times, initial, src, grid, np.sqrt(2*power/mdot), 0., None, cooling, kappa, float(data['cfl']), drift)
+    initial, src = remap(data, frame, y)
+    grid, vmax = analytic_grid(data, frame, y)
+    result = evolve(times, initial, src, grid, vmax, 0., None, cooling, kappa, float(data['cfl']), drift)
     return dict(**result, k=k, length=length, cells=cells, cutoff=cutoff, kappa=kappa, n=n, shock=shock)
 
 

@@ -92,19 +92,23 @@ def cooling_flow(rin, rout, vc, mdot, cooling):
     return profile, density_scale
 
 
+def conductance(t, velocity, edges, centers, conductivity):
+    """Spherical face conductances with the two half-cell resistances in series."""
+    r = edges[1:-1]
+    k = conductivity(t, velocity, centers) if callable(conductivity) else conductivity
+    k = jnp.broadcast_to(jnp.asarray(k, dtype=t.dtype), t.shape)
+    safe = jnp.where(k > 0., k, 1.)
+    resistance = (r-centers[:-1])/safe[:-1] + (centers[1:]-r)/safe[1:]
+    link = jnp.where((k[:-1] > 0) & (k[1:] > 0), 4*jnp.pi*r**2/resistance, 0.)
+    return jnp.where(jnp.all(jnp.isfinite(k) & (k >= 0)), link, jnp.nan)
+
+
 def conduct(t, velocity, mass, edges, centers, dt, conductivity):
     """SDIRK2 heat transport with insulated boundaries and midpoint conductivity."""
-    r = edges[1:-1]
     cv = mass/(GAMMA-1)
 
     def links(temp, h):
-        k = conductivity(temp, velocity, centers) if callable(conductivity) else conductivity
-        k = jnp.broadcast_to(jnp.asarray(k, dtype=t.dtype), t.shape)
-        # Shell halves act as thermal resistances in series.
-        safe = jnp.where(k > 0., k, 1.)
-        resistance = (r-centers[:-1])/safe[:-1] + (centers[1:]-r)/safe[1:]
-        link = jnp.where((k[:-1] > 0) & (k[1:] > 0), h*4*jnp.pi*r**2/resistance, 0.)
-        return jnp.where(jnp.all(jnp.isfinite(k) & (k >= 0)), link, jnp.nan)
+        return h*conductance(temp, velocity, edges, centers, conductivity)
 
     def solve(temp, link):
         left, right = jnp.pad(link, (1, 0)), jnp.pad(link, (0, 1))

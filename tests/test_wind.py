@@ -7,6 +7,7 @@ from movingmesh.physics import GAMMA, Cooling, conduct, cooling_flow, potential
 from movingmesh.radial import centers, primitives, rate, reconstruct, volumes
 from movingmesh.riemann import conserved
 from movingmesh.wind import contact_law, hydro_step, mesh, simulate
+from studies.shell_formation import rkl2
 
 
 def test_cooling_crosses_breaks_and_stops_at_cutoff():
@@ -156,14 +157,15 @@ def test_invalid_inputs(options):
         simulate(**options)
 
 
-def test_nonlinear_conduction_order():
+@pytest.mark.parametrize('diffusion', [conduct, rkl2])
+def test_nonlinear_conduction_order(diffusion):
     x = jnp.array([.2, .4, .7, 1.])
     r, mass = centers(x), volumes(x)
     initial = jnp.array([2., 1.5, 1.])
 
     @jax.jit
     def step(t, h):
-        return conduct(t, t*0, mass, x, r, h, lambda temp, v, radius: temp**2)
+        return diffusion(t, t*0, mass, x, r, h, lambda temp, v, radius: temp**2)
 
     def solve(n):
         t = initial
