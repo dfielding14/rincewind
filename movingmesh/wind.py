@@ -1,4 +1,4 @@
-"""A continuously driven spherical wind bubble on an analytically moving mesh."""
+"""A continuously driven spherical wind bubble on a moving mesh."""
 
 import argparse
 from contextlib import nullcontext
@@ -11,7 +11,7 @@ import numpy as np
 
 from .advance import State, timestepper
 from .history import BATCH, COLUMNS, history_file, tracer_contact
-from .mesh import mesh, refine_shell
+from .mesh import mesh, refine_shell, redistribute
 from .physics import GAMMA, Cooling, cooling_flow, potential
 from .radial import centers, primitives, volumes
 from .riemann import conserved
@@ -26,7 +26,8 @@ def contact_law(power, density_scale, omega):
 
 def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None, refine_from=None):
+             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None, refine_from=None,
+             field_cells=0., cooling_cells=16.):
     """Return snapshots and integrated source, boundary, force and cooling budgets."""
     t0 = 0.
     if refine_from is not None:
@@ -52,6 +53,10 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         raise ValueError("Check radii, atmosphere, resolution, end time and CFL")
     if not callable(conductivity) and not 0 <= conductivity < np.inf:
         raise ValueError("Conductivity must be nonnegative and finite")
+    if not (0 <= field_cells < np.inf and 0 < cooling_cells < np.inf):
+        raise ValueError("Use nonnegative field_cells and positive cooling_cells")
+    if field_cells and (refine_from is not None or cooling is None or conductivity == 0):
+        raise ValueError("On-the-fly refinement needs a fresh launch with cooling and conduction")
     if inflow:
         ambient, density_scale = cooling_flow(rin, rout, vc, inflow, cooling)
         reservoir = ambient(np.asarray(rout))
@@ -75,7 +80,6 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         # The early similarity solution starts at zero with infinite speed.
         guard = rsrc + min(rsrc, .1*(rout-rsrc))
         x0 = mesh(n, rin, rsrc, rout, guard)
-        shape = (mesh(n, rin, rsrc, rout, rout) - x0)/(rout-guard)
         r = centers(x0)
         q0 = ambient(np.asarray(r)) if inflow else np.tile([rho0, 0., p0], (n, 1))
         phi = potential(r, vc, rout)
@@ -84,17 +88,24 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         U0 = volumes(x0)[:, None]*jnp.column_stack((gas, jnp.zeros(n)))
         start = (guard/coeff)**(1/eta)
 
-        def motion(t, x, q):
-            speed = shape*jnp.where(t < start, 0., eta*coeff*jnp.maximum(t, start)**(eta-1))
+        def analytic(t):
+            speed = jnp.where(t < start, 0., eta*coeff*jnp.maximum(t, start)**(eta-1))
+            return jnp.maximum(guard, coeff*t**eta), speed
 
-            def move(dt):
-                return x0 + shape*(jnp.maximum(guard, coeff*(t+dt)**eta)-guard)
-            return speed, jnp.where(t < start, start-t, jnp.inf), move
+        if field_cells:
+            motion = redistribute(x0, rsrc, analytic, cooling, conductivity, reference, field_cells, cooling_cells)
+        else:
+            shape = (mesh(n, rin, rsrc, rout, rout) - x0)/(rout-guard)
+
+            def motion(t, x, q):
+                def move(dt):
+                    return x0 + shape*(analytic(t+dt)[0]-guard)
+                return shape*analytic(t)[1], jnp.where(t < start, start-t, jnp.inf), move
 
     times = np.linspace(t0, end, frames+1)
     n = len(U0)
-    # Leave room in the compiled patch for the split cells plus their neighbors.
-    width = n//3
+    # Redistribution brings more of the mesh into the subcycled shell.
+    width = n//2 if field_cells else n//3
     if refine_from is not None:
         old_n = len(data["q"][-1])
         width = max(width, n-old_n+old_n//8)
@@ -115,7 +126,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         snapshots.append((edges, q, U, rad, out, force, steps, fine, retries, tracer_contact(edges, q[:, 3])))
     result = snapshot_data(times, snapshots, src, cfl, seconds, peaks)
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
-    return dict(analytic=coeff*times**eta, inflow=inflow, rho0=rho0, injection=np.array([mdot, pdot, power]),
+    return dict(field_cells=field_cells, cooling_cells=cooling_cells, analytic=coeff*times**eta,
+                inflow=inflow, rho0=rho0, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, gamma=GAMMA,
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
@@ -178,6 +190,8 @@ if __name__ == "__main__":
     parser.add_argument("--inflow", type=float, help="Inward mass rate, zero for uniform gas")
     for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout", "end", "cfl", "conductivity"):
         parser.add_argument("--"+key, type=float)
+    parser.add_argument("--field-cells", type=float, help="Redistribute faces during launch for this many cells per cold-edge Field length (off by default)")
+    parser.add_argument("--cooling-cells", type=float, help="Postshock cooling length target with --field-cells (default 16)")
     parser.add_argument("--n", type=int, help="Number of spherical shells")
     parser.add_argument("--frames", type=int, help="Number of output intervals")
     parser.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")

@@ -1,8 +1,9 @@
-"""Initial mesh and conservative refinement of a developed cooling layer."""
+"""Graded radial mesh, continuous face motion and conservative restart refinement."""
 
 import jax.numpy as jnp
 import numpy as np
 
+from .physics import GAMMA
 from .radial import centers, volumes
 
 
@@ -67,3 +68,75 @@ def refine_shell(data, cooling, conductivity, ambient):
         return w, jnp.inf, lambda dt: edges+dt*w
 
     return jnp.asarray(y), jnp.asarray(initial), motion
+
+
+def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells, cooling_cells):
+    """Relax faces toward a graded interface and a broader postshock cooling band."""
+    n = len(x0)-1
+    k, ns = n//2, max(2, n//32)
+    index = jnp.arange(n)
+    cut = cooling.t[0]
+    rout = x0[-1]
+    # Inverse cumulative monitor. Grow from h to hs, keep a wide plateau,
+    # then stretch out to the fixed outer boundary.
+    m = jnp.arange(n-k+1)
+    nf, band = n//10, n//4
+    ramp = nf/5*jnp.minimum(m/nf, 1.)**5 + jnp.maximum(m-nf, 0.)
+    wing = (jnp.maximum(m-band, 0.)/(n-k-band))**4
+    inside = jnp.arange(k-ns, 0, -1)
+    inner = (inside/(k-ns))**6
+
+    def motion(t, x, q):
+        rho, v, p, wind = q.T
+        T = p/rho
+        r = centers(x)
+        ref = ambient(r) if callable(ambient) else ambient
+        swept = (rho > 1.1*ref) & (wind < .5) & (index > ns)
+        s = jnp.where(swept, index+1, 0).max()
+        # Lead the collapse at the density peak, then follow the inner temperature drop.
+        compression = rho/ref
+        peak = jnp.where(swept & (index < s-2), compression, 0.).argmax()
+        cold = swept & (rho > 4.1*ref) & (T < 1.5*cut)
+        i = jnp.where(cold, index, n).min()
+        formed = i < n
+        i = jnp.where(formed, i, peak)
+        frac = (T[i-1]-1.5*cut)/jnp.maximum(T[i-1]-T[i], 1.e-30)
+        target = jnp.where(formed, r[i-1]+(r[i]-r[i-1])*jnp.clip(frac, 0., 1.), r[i])
+        c = x[k]
+        base, base_speed = analytic(t)
+        speed = jnp.maximum(base_speed, jnp.sqrt(cut))
+        tc = T[i]/((GAMMA-1)*rho[i]*cooling.rate_at(T[i]))
+        active = formed | (swept[peak] & (compression[peak] > 4.1) & (tc < t))
+        error = (target-c)/(x[k+1]-c)
+        drift = v[i]+jnp.clip(.025*error, -.45*speed, .45*speed)
+        bulk = jnp.where(active, drift, base_speed+jnp.clip((base-c)*speed/.1/c, -speed, speed))
+
+        # Extrapolate the local pressure to the cooling side of the cutoff.
+        edge_p = jnp.where(formed, p[i-1], p[i])
+        kappa = conductivity(cut, v[i], target) if callable(conductivity) else conductivity
+        field = jnp.sqrt(kappa*cut**3/cooling.rate[0])/edge_p
+        coarse = jnp.minimum(.10*(c-rsrc)/(k-ns), .04*(rout-c)/(n-k))
+        approach = jnp.where(formed, 0., jnp.minimum(1., tc*2*speed/c)**3)
+        h = jnp.where(active & (kappa > 0),
+                      jnp.minimum(coarse, jnp.maximum(field/field_cells, coarse*approach)), coarse)
+
+        # Use the downstream speed in the shock frame from mass conservation.
+        j = jnp.clip(s-4, 0, n-1)
+        u = jnp.minimum(s+2, n-1)
+        relative = abs(v[j]-v[u])*rho[u]/jnp.maximum(rho[j]-rho[u], .1*rho[u])
+        length = relative*T[j]/((GAMMA-1)*rho[j]*cooling.rate_at(T[j]))
+        # Reserve space for the entire shell and a buffer ahead of the shock.
+        fit = 1.35*jnp.maximum(x[s]-c, 0.)/ramp[band]
+        hs = jnp.minimum(.04*(rout-c)/(n-k), jnp.maximum(h, jnp.maximum(fit, length/cooling_cells)))
+        right = h*m+(hs-h)*ramp
+        right += (rout-c-right[-1])*wing
+        left = h*inside+(c-rsrc-h*(k-ns))*inner
+        desired = jnp.concatenate((x[:ns], c-left, c+right))
+        # Combine motion of the central face with a bounded relaxation of the spacing.
+        scale = jnp.clip(jnp.minimum((x-rsrc)/(c-rsrc), (rout-x)/(rout-c)), 0., 1.)
+        tau = .004*c/speed
+        adjust = jnp.clip((desired-x)/tau, -1.5*speed, 1.5*speed)
+        w = jnp.where((x > rsrc) & (x < rout), scale*bulk+adjust, 0.)
+        return w, .25*tau, lambda dt: x+dt*w
+
+    return motion

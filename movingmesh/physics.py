@@ -33,9 +33,13 @@ class Cooling:
 
     def __call__(self, temperature):
         """Lambda for the steady-state calculation."""
-        i = np.clip(np.searchsorted(self.t, temperature) - 1, 0, len(self.slope) - 1)
-        rate = self.rate[i] * (np.maximum(temperature, self.t[0]) / self.t[i])**self.slope[i]
-        return np.where(temperature > self.t[0], rate, 0.)
+        return np.where(temperature > self.t[0], self.rate_at(temperature, np), 0.)
+
+    def rate_at(self, temperature, xp=jnp):
+        """Positive cooling-side rate for mesh length estimates."""
+        t, rates, slopes = map(xp.asarray, (self.t, self.rate, self.slope))
+        i = xp.clip(xp.searchsorted(t, temperature)-1, 0, len(slopes)-1)
+        return rates[i]*(xp.maximum(temperature, t[0])/t[i])**slopes[i]
 
     def cooled(self, temperature, rho, dt):
         """Integrate dT/dt = -(gamma-1) rho Lambda(T) exactly across table breaks."""
