@@ -2,13 +2,14 @@
 
 import argparse
 from pathlib import Path
+from time import perf_counter
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from .physics import GAMMA, Cooling, conduct, cooling_flow, potential
-from .radial import centers, primitives, stage, volumes
+from .radial import centers, primitives, rate, volumes
 from .riemann import conserved
 
 
@@ -38,7 +39,7 @@ def tracer_contact(x, fraction):
     return r[i] + (r[i+1]-r[i])*(fraction[i]-.5)/(fraction[i]-fraction[i+1])
 
 
-def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first):
+def thermal_step(U, x, dt, vc, cooling, conductivity, diffusion, *, cool_first):
     rho, velocity, p, _ = primitives(U, x, vc).T
     temp = p/rho
     cv = U[:, 0]/(GAMMA-1)
@@ -46,13 +47,16 @@ def thermal_step(U, x, dt, vc, cooling, conductivity, *, cool_first):
     def diffuse(t):
         if not callable(conductivity) and conductivity == 0:
             return t
-        return conduct(t, velocity, U[:, 0], x, centers(x), dt, conductivity)
+        return conduct(t, velocity, U[:, 0], x, centers(x), dt, conductivity, diffusion)
 
     before = temp if cool_first else diffuse(temp)
     cooled = before if cooling is None else cooling.cooled(before, rho, dt)
     loss = cv * (before-cooled)
     final = diffuse(cooled) if cool_first else cooled
-    return U.at[:, 2].add(cv*(final-temp)), loss.sum()
+    # Test actual split changes, including the cutoff and nonlinear heat flux.
+    heat = abs(final-cooled)/cooled if cool_first else abs(before-temp)/temp
+    change = jnp.array([jnp.max((before-cooled)/before), jnp.max(heat)])
+    return U.at[:, 2].add(cv*(final-temp)), loss.sum(), change
 
 
 def valid(q):
@@ -60,10 +64,47 @@ def valid(q):
             & jnp.all((q[:, 3] >= -1.e-10) & (q[:, 3] <= 1.+1.e-10)))
 
 
+def hydro_step(U, x, xn, dt, vc, reservoir, src, reconstruction, integrator, w0, w1):
+    """RK on shell integrals, including the same quadrature for all budgets."""
+    def rhs(state, edges, area, speed):
+        q = primitives(state, edges, vc)
+        du, flux, force = rate(q, edges, area, speed, vc, reservoir, reconstruction)
+        return dt*(du+src), dt*flux, dt*force, valid(q)
+
+    mean_area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
+    speed = (xn-x)/dt
+    if integrator == "rk2":
+        a, fa, ga, ok0 = rhs(U, x, mean_area, speed)
+        b, fb, gb, ok1 = rhs(U+a, xn, mean_area, speed)
+        return .5*(U+(U+a+b)), .5*(fa+fb), .5*(ga+gb), ok0 & ok1
+
+    # Advance enclosed volumes with the same SSPRK3 stages as the gas.
+    # The last stage supplies the exact remaining sweep to the prescribed grid.
+    area0 = 4*jnp.pi*x**2
+    x1 = x*jnp.cbrt(1+3*dt*w0/x)
+    area1 = 4*jnp.pi*x1**2
+    swept = area0*w0 + area1*w1
+    xm = x*jnp.cbrt(1+.75*dt*swept/(area0*x))
+    aream = 4*jnp.pi*xm**2
+    wm = (1.5*mean_area*speed-.25*swept)/aream
+    a, fa, ga, ok0 = rhs(U, x, area0, w0)
+    b, fb, gb, ok1 = rhs(U+a, x1, area1, w1)
+    c, fc, gc, ok2 = rhs(U+.25*(a+b), xm, aream, wm)
+    return (U+(a+b+4*c)/6, (fa+fb+4*fc)/6, (ga+gb+4*gc)/6, ok0 & ok1 & ok2)
+
+
 def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35):
+             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35,
+             reconstruction="plm", integrator="rk2", diffusion="be",
+             cool_limit=.05, conduct_limit=.05):
     """Return snapshots and integrated source, boundary, force and cooling budgets."""
+    limits = np.array([cool_limit, conduct_limit], float)
+    if not np.all((limits >= 0.) & (limits < 1.)):
+        raise ValueError("Thermal limits must be in [0, 1). Zero disables a limit")
+    limits[limits == 0.] = np.inf
+    if reconstruction not in ("plm", "ppm") or integrator not in ("rk2", "rk3") or diffusion not in ("be", "sdirk2"):
+        raise ValueError("Select plm/ppm, rk2/rk3 and be/sdirk2")
     if not (np.isfinite([mdot, pdot, power, inflow, vc, rho0, p0, rin, rsrc, rout, end, cfl]).all()
             and mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)):
         raise ValueError("Use finite inputs, positive wind mass and energy, and 0 <= pdot <= sqrt(2 mdot power)")
@@ -102,40 +143,50 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
         return x0 + shape*(jnp.maximum(guard, coeff*t**eta)-guard)
 
     def step(state, stop):
-        t, U, out, force, rad, steps, retries, fraction = state
+        t, U, out, force, rad, steps, retries, peaks, cap, fraction = state
         x = grid(t)
         q = primitives(U, x, vc)
         speed = shape * (eta*coeff*jnp.maximum(t, start)**(eta-1))
         signal = abs(q[:, 1]) + jnp.sqrt(GAMMA*q[:, 2]/q[:, 0]) + jnp.maximum(speed[1:], speed[:-1])
         dt = cfl*jnp.minimum((x[1]-x[0])/vmax, jnp.min(jnp.diff(x)/signal))
-        dt = fraction*jnp.minimum(dt, stop-t)
+        if integrator == "rk3":
+            dt = jnp.where(t < start, jnp.minimum(dt, start-t), dt)
+        dt = fraction*jnp.minimum(jnp.minimum(dt, cap), stop-t)
         xn = grid(t+dt)
-        first, loss1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, cool_first=True)
-        pred, f1, g1 = stage(first, primitives(first, x, vc), x, x, xn, dt, vc, reservoir, src)
-        qp = primitives(pred, xn, vc)
-        correct, f2, g2 = stage(pred, qp, xn, x, xn, dt, vc, reservoir, src)
-        gas = .5*(first+correct)
-        final, loss2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, cool_first=False)
-        ok = (valid(qp) & valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc))
-              & jnp.all(jnp.diff(xn) > 0.) & (t+dt > t))
-        accepted = (t+dt, final, out+.5*(f1+f2), force+.5*(g1+g2), rad+loss1+loss2, steps+1, retries, 1.)
-        rejected = (t, U, out, force, rad, steps, retries+1, fraction*.5)
+        w0 = jnp.where(t < start, 0., speed)
+        w1 = jnp.where(t < start, 0., shape*(eta*coeff*(t+dt)**(eta-1)))
+        first, loss1, change1 = thermal_step(U, x, .5*dt, vc, cooling, conductivity, diffusion, cool_first=True)
+        gas, flux, impulse, ok = hydro_step(first, x, xn, dt, vc, reservoir, src,
+                                           reconstruction, integrator, w0, w1)
+        final, loss2, change2 = thermal_step(gas, xn, .5*dt, vc, cooling, conductivity, diffusion, cool_first=False)
+        peak = jnp.maximum(change1, change2)
+        use = jnp.max(peak/limits)
+        next_cap = jnp.where(use > 0., .9*dt/use, jnp.inf)
+        ok &= ((use <= 1.) & valid(primitives(gas, xn, vc)) & valid(primitives(final, xn, vc))
+               & jnp.all(jnp.diff(xn) > 0.) & (t+dt > t))
+        accepted = (t+dt, final, out+flux, force+impulse, rad+loss1+loss2, steps+1, retries,
+                    jnp.maximum(peaks, peak), next_cap, 1.)
+        rejected = (t, U, out, force, rad, steps, retries+1, peaks, cap, fraction*.5)
         return jax.lax.cond(ok, lambda: accepted, lambda: rejected)
 
     @jax.jit
     def advance(state, stop):
-        return jax.lax.while_loop(lambda s: (s[0] < stop) & (s[-1] > 2.**-14),
+        return jax.lax.while_loop(lambda s: (s[0] < stop) & (s[-1] > 2.**-30),
                                   lambda s: step(s, stop), state)
 
     times = np.linspace(0., end, frames+1)
-    state = (0., U0, jnp.zeros(4), 0., 0., 0, 0, 1.)
+    state = (0., U0, jnp.zeros(4), 0., 0., 0, 0, jnp.zeros(2), jnp.inf, 1.)
     snapshots = []
+    seconds = 0.
     for i, stop in enumerate(times):
+        # The zero-length first call compiles the kernel outside the timed run.
+        then = perf_counter()
+        state = advance(state, stop)
+        t, U, out, force, rad, steps, retries, peaks, _, _ = jax.device_get(state)
         if i:
-            state = advance(state, stop)
-        t, U, out, force, rad, steps, retries, _ = jax.device_get(state)
+            seconds += perf_counter()-then
         if t != stop:
-            raise FloatingPointError(f"Invalid thermal, tracer or hydrodynamic state at t={t:.9g}")
+            raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={t:.9g}")
         edges = grid(t)
         q = np.asarray(primitives(U, edges, vc))
         net = U.sum(0) - np.asarray(U0).sum(0) - t*np.asarray(src).sum(0) + out
@@ -146,13 +197,20 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., vc=1., rho0=1., p0=.002
     result = dict(zip(("edges", "q", "U", "outward", "force", "radiated", "steps", "retries", "residual", "contact"),
                       map(np.asarray, zip(*snapshots))))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
-    return dict(t=times, analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
+    return dict(seconds=seconds, cfl=cfl, thermal_peak=peaks, thermal_limits=limits,
+                reconstruction=reconstruction, integrator=integrator, diffusion=diffusion,
+                t=times, analytic=coeff*times**eta, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, inflow=inflow, gamma=GAMMA,
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
+    parser.add_argument("--cool-limit", type=float, help="Fractional cooling limit per half step (0.05, zero disables)")
+    parser.add_argument("--conduct-limit", type=float, help="Fractional conduction limit per half step (0.05, zero disables)")
+    parser.add_argument("--reconstruction", choices=("plm", "ppm"))
+    parser.add_argument("--integrator", choices=("rk2", "rk3"))
+    parser.add_argument("--diffusion", choices=("be", "sdirk2"))
     parser.add_argument("--mdot", type=float, help="Mass injected per unit time")
     parser.add_argument("--pdot", type=float, help="Outward radial momentum injected per unit time")
     parser.add_argument("--power", type=float, help="Injected kinetic plus thermal power")
@@ -174,5 +232,6 @@ if __name__ == "__main__":
     result = simulate(**args, cooling=cooling)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **result)
-    print(path, "steps", result["steps"][-1], "radiated", result["radiated"][-1],
+    print(path, "steps", result["steps"][-1], "seconds", result["seconds"], "radiated", result["radiated"][-1],
+          "peak cooling and conduction changes", result["thermal_peak"],
           "max budget errors", abs(result["residual"]).max(0))

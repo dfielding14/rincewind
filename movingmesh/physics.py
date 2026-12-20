@@ -92,16 +92,29 @@ def cooling_flow(rin, rout, vc, mdot, cooling):
     return profile, density_scale
 
 
-def conduct(t, velocity, mass, edges, centers, dt, conductivity):
-    """Insulated boundaries. Implicit heat flux with frozen coefficients."""
-    k = conductivity(t, velocity, centers) if callable(conductivity) else conductivity
-    k = jnp.broadcast_to(jnp.asarray(k, dtype=t.dtype), t.shape)
+def conduct(t, velocity, mass, edges, centers, dt, conductivity, diffusion="be"):
+    """Insulated heat transport. Freeze nonlinear coefficients at start or midpoint."""
     r = edges[1:-1]
-    # Shell halves act as thermal resistances in series.
-    safe = jnp.where(k > 0., k, 1.)
-    resistance = (r - centers[:-1]) / safe[:-1] + (centers[1:] - r) / safe[1:]
-    link = jnp.where((k[:-1] > 0) & (k[1:] > 0), dt * 4 * jnp.pi * r**2 / resistance, 0.)
-    left, right = jnp.pad(link, (1, 0)), jnp.pad(link, (0, 1))
-    cv = mass / (GAMMA - 1)
-    new = jax.lax.linalg.tridiagonal_solve(-left, cv + left + right, -right, (cv*t)[:, None])[:, 0]
-    return jnp.where(jnp.all(jnp.isfinite(k) & (k >= 0)), new, jnp.nan)
+    cv = mass/(GAMMA-1)
+
+    def links(temp, h):
+        k = conductivity(temp, velocity, centers) if callable(conductivity) else conductivity
+        k = jnp.broadcast_to(jnp.asarray(k, dtype=t.dtype), t.shape)
+        # Shell halves act as thermal resistances in series.
+        safe = jnp.where(k > 0., k, 1.)
+        resistance = (r-centers[:-1])/safe[:-1] + (centers[1:]-r)/safe[1:]
+        link = jnp.where((k[:-1] > 0) & (k[1:] > 0), h*4*jnp.pi*r**2/resistance, 0.)
+        return jnp.where(jnp.all(jnp.isfinite(k) & (k >= 0)), link, jnp.nan)
+
+    def solve(temp, link):
+        left, right = jnp.pad(link, (1, 0)), jnp.pad(link, (0, 1))
+        return jax.lax.linalg.tridiagonal_solve(-left, cv+left+right, -right, (cv*temp)[:, None])[:, 0]
+
+    if diffusion == "be":
+        return solve(t, links(t, dt))
+    # A midpoint predictor keeps the two-stage SDIRK solve second order for k(T).
+    mid = solve(t, links(t, .5*dt)) if callable(conductivity) else t
+    a = 1 - np.sqrt(.5)
+    link = links(mid, a*dt)
+    first = solve(t, link)
+    return solve(t + ((1-a)/a)*(first-t), link)
