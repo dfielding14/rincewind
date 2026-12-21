@@ -14,23 +14,37 @@ from .radial import centers, primitives, rate
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction")
 
 
-def thermal_step(U, x, dt, gravity, cooling, conductivity, *, cool_first):
+def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=None):
     rho, velocity, p, _ = primitives(U, x, gravity).T
     temp = p/rho
     cv = U[:, 0]/(GAMMA-1)
 
     def diffuse(t):
-        if not callable(conductivity) and conductivity == 0:
+        if transport is None:
             return t
-        return conduct(t, velocity, U[:, 0], x, centers(x), dt, conductivity)
+        return conduct(t, rho, velocity, U[:, 0], x, centers(x), dt, transport)
 
     before = temp if cool_first else diffuse(temp)
-    cooled = before if cooling is None else cooling.cooled(before, rho, dt)
-    loss = cv * (before-cooled)
+    if thermal is None:
+        cooled = before if cooling is None else cooling.cooled(before, rho, dt)
+        loss = cv * (before-cooled)
+    else:
+        # Integrate steady advection and cooling together down to the cutoff.
+        # Hydro advances the remaining energy flux, so no heat is added overall.
+        power, weight = thermal
+        available = dt*power + cv*(before-cooling.t[0])
+        amount = dt*weight*rho*U[:, 0]
+        rate = cooling.rate[0]
+        if cooling.slope[0] != 0.:
+            # Midpoint of the net source, which vanishes in equilibrium.
+            mid = before + .5*(dt*power-amount*cooling.rate_at(before))/cv
+            rate = cooling.rate_at(mid)
+        loss = jnp.clip(available, 0., amount*rate)
+        cooled = before + (dt*power-loss)/cv
     final = diffuse(cooled) if cool_first else cooled
     # Test actual split changes, including the cutoff and nonlinear heat flux.
     heat = abs(final-cooled)/cooled if cool_first else abs(before-temp)/temp
-    change = jnp.stack(((before-cooled)/before, heat))
+    change = jnp.stack((loss/(cv*before), heat))
     return U.at[:, 2].add(cv*(final-temp)), loss, change
 
 
@@ -47,6 +61,8 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src):
     def rhs(state, edges):
         q = primitives(state, edges, gravity)
         du, flux, force = rate(q, edges, area, speed, gravity, reservoir)
+        if reservoir is not None and reservoir.thermal is not None:
+            du = du.at[:, 2].add(-reservoir.thermal[0])
         return dt*(du+src), dt*flux, dt*force, valid(q)
 
     a, fa, ga, ok0 = rhs(U, x)
@@ -54,11 +70,12 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src):
     return .5*(U+(U+a+b)), .5*(fa+fb), .5*(ga+gb), ok0 & ok1
 
 
-def split_step(U, x, xn, dt, src, cooling, conductivity, gravity, reservoir):
+def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir):
     """Cool, conduct, advance hydro, conduct, cool. Both clocks use this update."""
-    first, l1, p1 = thermal_step(U, x, .5*dt, gravity, cooling, conductivity, cool_first=True)
+    thermal = None if reservoir is None else reservoir.thermal
+    first, l1, p1 = thermal_step(U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal)
     gas, flux, force, ok = hydro_step(first, x, xn, dt, gravity, reservoir, src)
-    final, l2, p2 = thermal_step(gas, xn, .5*dt, gravity, cooling, conductivity, cool_first=False)
+    final, l2, p2 = thermal_step(gas, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal)
     ok &= valid(primitives(gas, xn, gravity)) & valid(primitives(final, xn, gravity)) & jnp.all(jnp.diff(xn) > 0.)
     loss = l1+l2
     heat = (first[:, 2]-U[:, 2]) + (final[:, 2]-gas[:, 2]) + loss
@@ -84,13 +101,13 @@ def cuts(flux, heat, lo, hi):
     return jnp.stack((flux[lo], flux[hi])).at[:, 2].add(jnp.array([left, right]))
 
 
-def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cfl, reference, width):
+def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, reference, width):
     """Choose one moving interval from the current wave and thermal limits."""
     n = len(src)
     g = 5  # Two RK2 reconstruction stencils and one conduction guard.
     size = width+2*g
     source_end = int(jnp.count_nonzero(src[:, 0]))
-    fits = n >= source_end+4*g+width
+    fits = source_end > 0 and n >= source_end+4*g+width
     index = jnp.arange(n)
 
     def step(state, stop, rows, used):
@@ -98,7 +115,8 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cf
         q = primitives(U, x, gravity)
         w, horizon, move = motion(t, x, q)
         limits = jnp.minimum(wave_limits(q, x, w, cfl), caps)
-        limits = limits.at[0].min(cfl*(x[1]-x[0])/vmax)
+        if vmax:
+            limits = limits.at[0].min(cfl*(x[1]-x[0])/vmax)
         short = limits.min()
         # Keep a radiative shell together, even if only its inner edge limits dt.
         needed = limits < 2*short
@@ -120,7 +138,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cf
 
         def single():
             final, flux, impulse, loss, _, change, ok = split_step(
-                U, x, xn, dt, src, cooling, conductivity, gravity, reservoir)
+                U, x, xn, dt, src, cooling, transport, gravity, reservoir)
             cap = .045*dt/change.max(0)
             return final, loss, flux[-1]-flux[0], impulse.sum(), change.max(1), cap, 0, 0, ok, rows
 
@@ -141,7 +159,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cf
                 merged = merged.at[2].add(merged[0]*potential(centers(xc)[a], *gravity)-core[:, 0]@phi)
             coarse = U[keep[:-1]].at[a].set(merged)
             pred, flux, impulse, loss, heat, change, good = split_step(
-                coarse, xc, xn[keep], dt, src[keep[:-1]], cooling, conductivity, gravity, reservoir)
+                coarse, xc, xn[keep], dt, src[keep[:-1]], cooling, transport, gravity, reservoir)
             outer = (index < left) | (index >= right)
             ci = index-jnp.clip(index-a, 0, width-1)
             outside = jnp.where(outer, change[:, ci], 0.)
@@ -163,7 +181,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, conductivity, cf
                 h = shrink*jnp.minimum(dt-tau, jnp.minimum(cap.min(), wave))
                 end = xf+(tau+h)*wf
                 updated, ff, dp, dl, dh, change, ok = split_step(
-                    full, start, end, h, 0., cooling, conductivity, gravity, None)
+                    full, start, end, h, 0., cooling, transport, gravity, None)
                 pk = change[:, g:-g]
                 ok &= (pk.max() <= .05) & (tau+h > tau)
                 take = (tau+h, updated[g:-g], losses+dl[g:-g], F+cuts(ff, dh, g, g+size),

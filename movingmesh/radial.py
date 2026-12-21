@@ -24,8 +24,8 @@ def primitives(U, x, gravity):
 
 
 def reconstruct(q, x, r, offset):
-    """Limit perturbations from local isothermal balance in primitive variables."""
-    dl, dr, prev, nxt = offset[:, :, None] * (q * jnp.array([1., 0., 1., 0.]))
+    """Limit primitive perturbations about the local background."""
+    dl, dr, prev, nxt = offset
     dq, dx = jnp.diff(q, axis=0), jnp.diff(r)[:, None]
     a = ((dq + prev[1:]) / dx)[:-1]
     b = ((dq - nxt[:-1]) / dx)[1:]
@@ -49,34 +49,62 @@ def rate(q, x, area, w, gravity, reservoir):
     vc, rt = gravity
     phi = potential(r, vc, rt)
     face_phi = potential(x, vc, rt)
-    # Subtract the local isothermal equilibrium when limiting in the halo.
-    dphi = jnp.stack((face_phi[:-1]-phi, face_phi[1:]-phi,
-                      jnp.r_[0., -jnp.diff(phi)], jnp.r_[jnp.diff(phi), 0.]))
-    depth = -dphi * (q[:, 0] / q[:, 2])
-    resolved = jnp.max(abs(depth), axis=0) <= 1.
-    offset = jnp.expm1(jnp.where(resolved, depth, 0.))
+    balance = None if reservoir is None else reservoir.balance
+    if balance is not None:
+        center, face = balance
+        dq = jnp.diff(center, axis=0)
+        offset = jnp.stack((face[:-1]-center, face[1:]-center,
+                            jnp.vstack((jnp.zeros(3), -dq)), jnp.vstack((dq, jnp.zeros(3)))))
+        # Scale density and pressure changes with the local state, in particular
+        # where a displaced cooling layer makes the pressure drop very steep.
+        scale = (q[:, :3]/center).at[:, 1].set(1.)
+        offset = jnp.pad(offset*scale, ((0, 0), (0, 0), (0, 1)))
+    else:
+        # Subtract the local isothermal equilibrium when limiting in the halo.
+        dphi = jnp.stack((face_phi[:-1]-phi, face_phi[1:]-phi,
+                          jnp.r_[0., -jnp.diff(phi)], jnp.r_[jnp.diff(phi), 0.]))
+        depth = -dphi * (q[:, 0] / q[:, 2])
+        resolved = jnp.max(abs(depth), axis=0) <= 1.
+        offset = jnp.expm1(jnp.where(resolved, depth, 0.))
+        offset = offset[:, :, None] * (q * jnp.array([1., 0., 1., 0.]))
     lo, hi, dp = reconstruct(q, x, r, offset)
     left = jnp.vstack((lo[0]*jnp.array([1., -1., 1., 1.]), hi))
     right = jnp.vstack((lo, hi[-1]))
+    if reservoir is not None and reservoir.inner is not None:
+        # Absorb supersonic accretion. At subsonic inflow the exterior supplies
+        # the incoming acoustic characteristic through the boundary Riemann solve.
+        sound = jnp.sqrt(GAMMA*lo[0, 2]/lo[0, 0])
+        ghost = jnp.where(lo[0, 1] < -sound, lo[0, :3], reservoir.inner)
+        left = left.at[0, :3].set(jnp.where(lo[0, 1] <= 0., ghost, left[0, :3]))
     flux = hllc(left[:, :3], right[:, :3], w, GAMMA)
     if reservoir is not None:
+        # A rarefaction at a subsonic sink must not draw gas out of the excised region.
+        if reservoir.inner is not None:
+            wall = jnp.array([0., lo[0, 2], 0.])
+            flux = flux.at[0].set(jnp.where(flux[0, 0] > 0., wall, flux[0]))
         # Prescribe inflow mass and entropy. The interior supplies the pressure.
-        rho, speed, p = reservoir
+        rho, speed, p = reservoir.outer
         pressure = hi[-1, 2]
         density = rho * (pressure/p)**(1/GAMMA)
         mass = rho * speed
         v = mass/density
         energy = mass * (.5*v*v + GAMMA/(GAMMA-1)*pressure/density)
-        flux = flux.at[-1].set(jnp.array([mass, mass*v+pressure, energy]))
+        incoming = jnp.array([mass, mass*v+pressure, energy])
+        flux = flux.at[-1].set(jnp.where(hi[-1, 1] < 0., incoming, flux[-1]))
         right = right.at[-1, 3].set(0.)
     flux = flux.at[:, 2].add(flux[:, 0] * face_phi)
     fraction = jnp.where(flux[:, 0] >= 0., left[:, 3], right[:, 3])
     F = area[:, None] * jnp.column_stack((flux, flux[:, 0]*fraction))
-    # Integral of 8 pi r P - 4 pi r rho vc^2. Use the direct force for cold,
-    # unresolved scale heights and the equilibrium pressure difference elsewhere.
+    # Integral of 8 pi r P - 4 pi r rho vc^2. For steady accretion the
+    # reference force is the jump in ram plus thermal momentum flux.
     moment = 2 * volumes(x) - r * jnp.diff(4 * jnp.pi * x**2)
-    force = area[1:] * (q[:, 2]+offset[1]*q[:, 2]) - area[:-1] * (q[:, 2]+offset[0]*q[:, 2])
+    if balance is not None:
+        rho, speed, pressure = face.T
+        force = jnp.diff(area*(rho*speed**2+pressure))
+        force += jnp.diff(area)*((q[:, 2]-center[:, 2])-.5*vc**2*(q[:, 0]-center[:, 0]))
+    else:
+        force = area[1:] * (q[:, 2]+offset[1, :, 2]) - area[:-1] * (q[:, 2]+offset[0, :, 2])
+        force -= jnp.where(resolved, 0., .5*vc**2*q[:, 0]*jnp.diff(area))
     force += moment * dp
-    force -= jnp.where(resolved, 0., .5*vc**2*q[:, 0]*jnp.diff(area))
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)
     return rhs, F, force

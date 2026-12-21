@@ -1,5 +1,7 @@
 """Spherical atmosphere and thermal sources. T = P/rho in code units."""
 
+from typing import Callable, NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -101,31 +103,73 @@ def cooling_flow(rin, rout, vc, mdot, cooling):
     return profile, density_scale
 
 
-def conductance(t, velocity, edges, centers, conductivity):
-    """Spherical face conductances with the two half-cell resistances in series."""
+class Transport(NamedTuple):
+    conductivity: float | Callable = 0.
+    diffusivity: float = 0.
+    spitzer: float = 0.
+    saturation: float = 0.
+
+    def background(self, t, rho, v, r):
+        k = self.conductivity(t, v, r) if callable(self.conductivity) else self.conductivity
+        if not self.diffusivity:
+            return k
+        return jnp.where(k >= 0, k + GAMMA/(GAMMA-1)*rho*self.diffusivity, jnp.nan)
+
+    def limit(self, rho, t):
+        return 5*self.saturation*rho*t**1.5
+
+
+def conductance(t, rho, velocity, edges, centers, transport):
+    """Face powers per temperature difference. Only the Spitzer channel saturates."""
     r = edges[1:-1]
-    k = conductivity(t, velocity, centers) if callable(conductivity) else conductivity
+    area = 4*jnp.pi*r**2
+    k = transport.background(t, rho, velocity, centers)
     k = jnp.broadcast_to(jnp.asarray(k, dtype=t.dtype), t.shape)
     safe = jnp.where(k > 0., k, 1.)
     resistance = (r-centers[:-1])/safe[:-1] + (centers[1:]-r)/safe[1:]
-    link = jnp.where((k[:-1] > 0) & (k[1:] > 0), 4*jnp.pi*r**2/resistance, 0.)
-    return jnp.where(jnp.all(jnp.isfinite(k) & (k >= 0)), link, jnp.nan)
+    link = jnp.where((k[:-1] > 0) & (k[1:] > 0), area/resistance, 0.)
+    link = jnp.where(jnp.all(jnp.isfinite(k) & (k >= 0)), link, jnp.nan)
+    if not transport.spitzer:
+        return link, 0., 0.
+
+    # Integrate kappa(T) dT across a steep front, including the equal-T limit.
+    jump = jnp.diff(t)
+    mean = .5*(t[1:]+t[:-1])
+    flat = abs(jump) < 1.e-6*mean
+    slope = jnp.diff(t**3.5)/(3.5*jnp.where(flat, 1., jump))
+    slope = jnp.where(flat, mean**2.5, slope)
+    sp = area*transport.spitzer*slope/jnp.diff(centers)
+    cap = 0.
+    if transport.saturation:
+        # The hotter cell supplies the heat carriers.
+        sat = transport.limit(rho, t)
+        cap = area*jnp.where(jump > 0, sat[1:], sat[:-1])
+        sp /= 1 + sp*abs(jump)/cap
+    return link+sp, sp, cap
 
 
-def conduct(t, velocity, mass, edges, centers, dt, conductivity):
+def conduct(t, rho, velocity, mass, edges, centers, dt, transport):
     """SDIRK2 heat transport with insulated boundaries and midpoint conductivity."""
     cv = mass/(GAMMA-1)
 
-    def links(temp, h):
-        return h*conductance(temp, velocity, edges, centers, conductivity)
+    def links(temp):
+        return conductance(temp, rho, velocity, edges, centers, transport)
 
     def solve(temp, link):
         left, right = jnp.pad(link, (1, 0)), jnp.pad(link, (0, 1))
         return jax.lax.linalg.tridiagonal_solve(-left, cv+left+right, -right, (cv*temp)[:, None])[:, 0]
 
-    # A midpoint predictor keeps the two-stage SDIRK solve second order for k(T).
-    mid = solve(t, links(t, .5*dt)) if callable(conductivity) else t
+    mid = t
+    if transport.spitzer or callable(transport.conductivity):
+        mid = solve(t, .5*dt*links(t)[0])
     a = 1 - np.sqrt(.5)
-    link = links(mid, a*dt)
+    total, sp, cap = links(mid)
+    link = a*dt*total
     first = solve(t, link)
-    return solve(t + ((1-a)/a)*(first-t), link)
+    final = solve(t + ((1-a)/a)*(first-t), link)
+    if transport.saturation:
+        # The SDIRK stage-averaged gradient can exceed the predictor's gradient.
+        power = sp*jnp.diff((1-a)*first + a*final)
+        excess = power-jnp.clip(power, -cap, cap)
+        final -= dt*jnp.diff(jnp.pad(excess, (1, 1)))/cv
+    return final

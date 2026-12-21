@@ -1,22 +1,65 @@
 """Graded radial mesh and continuous tracking of the radiative shell."""
 
 import jax.numpy as jnp
+import numpy as np
+from scipy.optimize import brentq
 
 from .physics import GAMMA
 from .radial import centers
 
 
-def mesh(n, rin, rsrc, rout, radius):
+def mesh(n, rin, rsrc, rout, radius, *, sonic=False, source_extra=0):
     """Grade both sides of the analytic contact, keeping the source fixed."""
-    ns, k = max(2, n//32), n//2
+    ns, k = (n//4 + source_extra if sonic else max(2, n//32)), n//2
     u = jnp.linspace(1., 0., k-ns+1)[:-1]
     v = jnp.linspace(0., 1., n-k+1)[:-1]
     # Use 10% of the mean width on the wind side, 4% on the longer outer side.
     inner = u*(.10 + .90*u**3)
     outer = v*(.04 + .96*v**3)
-    return jnp.concatenate((jnp.linspace(rin, rsrc, ns+1)[:-1],
+    source = jnp.geomspace if sonic else jnp.linspace
+    return jnp.concatenate((source(rin, rsrc, ns+1)[:-1],
                             rsrc + (radius-rsrc)*(1-inner),
                             radius + (rout-radius)*outer, jnp.array([rout])))
+
+
+def inflow_focus(profile, rin, rout, cooling, cells):
+    """Add a fixed radial concentration where the undisturbed inflow first cools."""
+    cut = cooling.t[0]
+
+    def crossing(r):
+        rho, _, p = profile(r)
+        return p/rho - (1+1.e-8)*cut
+
+    if crossing(rin) > 0:
+        return None, None
+    rc = brentq(crossing, rin, rout)
+    rho, v, _ = profile(rc)
+    length = abs(v)*cut/((GAMMA-1)*rho*cooling.rate[0])
+
+    # Cover the displaced front as well as its initial position. Taper both wings.
+    h = length/(rc*cells)
+    lo, hi = np.log([.94, 1.22])
+    wing = np.geomspace(1.e-5, .5, 32)
+    y = np.r_[lo-wing[::-1], lo, hi, hi+wing]
+    density = 1/(h+.15*np.maximum(0., np.maximum(lo-y, y-hi)))
+    count = np.r_[0., np.cumsum(np.diff(y)*.5*(density[1:]+density[:-1]))]
+    knots, count = jnp.asarray(rc*np.exp(y)), jnp.asarray(count)
+
+    def focus(x, start=0, fraction_limit=.6):
+        # Integrate both monitors on their union so a coarse cell can span the front.
+        index = jnp.arange(len(x), dtype=float)
+        radii = jnp.sort(jnp.concatenate((x, knots)))
+        base = jnp.interp(radii, x, index)
+        first = jnp.interp(x[start], knots, count)
+        extra = jnp.interp(radii, knots, count) - first
+        total = jnp.interp(x[-1], knots, count) - first
+        budget = index[-1]-start
+        fraction = jnp.minimum(fraction_limit, total/jnp.maximum(budget, 1.))
+        target = start + (1-fraction)*(base-start) + fraction*budget*extra/jnp.maximum(total, 1.e-30)
+        result = jnp.interp(index, target, radii)
+        return jnp.where((index > start) & (index < index[-1]) & (total > 0), result, x)
+
+    return rc, focus
 
 
 def shell_bounds(q, rho0, cutoff, start=0):
@@ -33,10 +76,10 @@ def shell_bounds(q, rho0, cutoff, start=0):
     return swept, a, jnp.where(cold[peak], b, 0), shock
 
 
-def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells, cooling_cells):
+def redistribute(x0, rsrc, analytic, cooling, transport, ambient, field_cells, cooling_cells, focus=None):
     """Track the two temperature crossings on opposite sides of the cold shell."""
     n = len(x0)-1
-    k, ns = n//2, max(2, n//32)
+    k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
     index = jnp.arange(n)
     cut = cooling.t[0]
     rout = x0[-1]
@@ -78,7 +121,13 @@ def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells
 
         # Extrapolate the local pressure to the cooling side of the cutoff.
         edge_p = jnp.where(formed, p[i-1], p[i])
-        kappa = conductivity(cut, v[i], target) if callable(conductivity) else conductivity
+        edge_rho = edge_p/cut
+        kappa = transport.background(cut, edge_rho, v[i], target)
+        sp = transport.spitzer*cut**2.5
+        if transport.saturation:
+            grad = abs((T[i-1]-T[i])/(r[i]-r[i-1]))
+            sp /= 1 + sp*grad/transport.limit(edge_rho, cut)
+        kappa += sp
         field = jnp.sqrt(kappa*cut**3/cooling.rate[0])/edge_p
         coarse = jnp.minimum(.10*(c-rsrc)/(k-ns), .04*(rout-c)/(n-k))
         approach = jnp.where(formed, 0., jnp.minimum(1., tc*2*speed/c)**3)
@@ -124,6 +173,10 @@ def redistribute(x0, rsrc, analytic, cooling, conductivity, ambient, field_cells
         bridge = bridge_h*m[:gap]+(d-c-gap*bridge_h)*blend
         resolved = jnp.concatenate((c+bridge, d+y))
         desired = jnp.concatenate((x[:ns], c-left, jnp.where(formed, resolved, c+right)))
+        if focus is not None:
+            # Keep both shell trackers and the postshock cooling cells untouched.
+            start = jnp.where(formed, jnp.maximum(k+gap, s+2), k)
+            desired = focus(desired, jnp.minimum(start, n))
         scale = jnp.clip(jnp.minimum((x-rsrc)/(c-rsrc), (rout-x)/(rout-c)), 0., 1.)
         track = jnp.clip(jnp.minimum((x-c)/(d-c), (rout-x)/(rout-d)), 0., 1.)
         relax = jnp.where(formed & (x > c), tau/8, tau)
