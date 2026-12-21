@@ -1,0 +1,398 @@
+% Build with latexmk -pdf -outdir=build wind.tex. The AAS class and bibliography style are local.
+% This draft specifies the proposed experiment. No survey results are assumed.
+% Add the author block, abstract, and introduction when drafting the full Letter.
+\documentclass[twocolumn,amsmath]{aastex702}
+\journalinfo{Draft for The Astrophysical Journal Letters}
+\shorttitle{Galactic Winds in Cooling Flows}
+\shortauthors{Galactic Winds in Cooling Flows}
+\hypersetup{linkcolor=black,citecolor=blue!45!black,urlcolor=blue!45!black}
+
+\newcommand{\vc}{v_{\rm circ}}
+\newcommand{\rs}{R_\star}
+\newcommand{\rt}{R_{\rm t}}
+\newcommand{\rf}{R_{\rm fs}}
+\newcommand{\vf}{V_{\rm fs}}
+\newcommand{\mf}{\mathcal{M}_{\rm fs}}
+\newcommand{\cf}{\dot M_{\rm cf}}
+\newcommand{\mw}{\dot M_{\rm w}}
+\newcommand{\ew}{\dot E_{\rm w}}
+\newcommand{\vw}{v_{\rm w}}
+\newcommand{\tc}{t_{\rm cool}}
+\newcommand{\cut}{T_{\rm cut}}
+\newcommand{\loss}{\mathcal{L}}
+
+\begin{document}
+\title{The Fate of Gas Swept Up by Galactic Winds in Cooling Flows}
+
+\section{Methods}\label{sec:methods}
+
+A wind can increase the mass of cold gas in the halo even if it heats every parcel it sweeps up.
+Consider gas that has already cooled and is about to accrete onto the galaxy.
+The wind shocks the gas and carries it back out into the halo, where it cools a second time.
+Without the wind the same gas would by then be in the galaxy.
+How much of a cold shell forms this way?
+How much is wind ejecta?
+Of the halo gas cooling for the first time, how much would have cooled anyway?
+
+To distinguish these possibilities we will follow the same inflowing gas in pairs of spherically symmetric calculations.
+In one, a starburst drives a wind into a cooling flow.
+In the other, we allow the flow to accrete without a wind.
+
+\subsection{The cooling flow}\label{sec:flow}
+
+We approximate the halo by a singular isothermal sphere with circular velocity $\vc$, truncated at $\rt=100\rs$, where $\rs$ is the starburst radius.
+Setting $\Phi(\infty)=0$ gives
+\begin{equation}
+ \Phi(r)=\vc^2\begin{cases}
+  \ln(r/\rt)-1, & r\leq\rt,\\
+  -\rt/r, & r>\rt .
+ \end{cases}
+ \label{eq:potential}
+\end{equation}
+The gas has $\gamma=5/3$ and $P=\rho\mathcal R T$, with $\mathcal R=k_{\rm B}/(\mu m_{\rm p})$ constant.
+We write the radiative loss per unit volume as $\loss=\rho^2\Lambda(T)$, absorbing the conversion from mass to number density into $\Lambda$.
+Above $\cut=10^{-1.5}T_{\rm vir}$ we take
+\begin{equation}
+ \Lambda(T)=\Lambda_0(T/T_{\rm vir})^\alpha,\qquad
+ T_{\rm vir}=\frac{\vc^2}{2\mathcal R}.
+ \label{eq:cooling}
+\end{equation}
+We compare $\alpha=-2/3$, 0, and $1/2$ at fixed $\Lambda_0$ and $\cut$.
+Radiative losses cease at $\cut$, but expanding gas can cool below it.
+For the parcel comparison we define cold gas by $T<1.5\cut$.
+
+Let $u=-v_r>0$ be the inflow speed and $K=P/\rho^\gamma$.
+In the absence of conduction, the hot branch of the steady flow satisfies
+\begin{align}
+ \cf &= 4\pi r^2\rho u,\qquad
+ u\frac{du}{dr}=-\frac{1}{\rho}\frac{dP}{dr}-\frac{d\Phi}{dr}, \nonumber\\
+ u\frac{d\ln K}{dr} &= \frac{1}{\tc},\qquad
+ \tc\equiv\frac{P}{(\gamma-1)\loss}.
+ \label{eq:flow}
+\end{align}
+Following \citet{Stern19}, we select the solution that passes smoothly through $u=c_s=(\gamma P/\rho)^{1/2}$ at $R_{\rm sonic}$.
+We impose marginal binding at the finite outer boundary by setting $u^2/2+c_s^2/(\gamma-1)+\Phi=0$ at $\rt$.
+Where the inflow reaches $\cut$, we continue the initial solution isothermally, balancing compressional heating by radiation.
+
+For each cooling law and potential, specifying $S\equiv R_{\rm sonic}/\rs$ on this branch fixes $\cf$.
+We take $S=0.1$, 1, and 10.
+For $S=0.1$ the entire inflow outside the starburst is subsonic.
+For $S=10$ the wind encounters supersonic gas that has already cooled.
+In this case the inflow reaches $1.5\cut$ at $3.75$, $2.33$, and $1.27\rs$ for $\alpha=-2/3$, 0, and $1/2$, respectively.
+Thus varying the cooling law changes how much cold gas the wind encounters even before it drives a shock into the hot halo.
+
+We initialize both members of each pair from the same nonconducting solution, sampled on their respective grids.
+We switch on any heat transport in both calculations at $t=0$.
+The control thus includes the response of the inflow to conduction.
+The inner boundary at $r_{\rm in}=0.05\rs$ absorbs accreting gas and supplies none.
+There we extrapolate supersonic inflow and solve a Riemann problem against the initial state for subsonic inflow.
+At $\rt$ we prescribe the entropy and mass flux of incoming gas at the interior pressure and extrapolate outgoing gas.
+The conductive flux vanishes at both boundaries.
+
+\subsection{The wind and heat flux}\label{sec:wind}
+
+We inject mass, radial momentum, and mechanical energy uniformly per unit volume between $r_{\rm in}$ and $\rs$ at constant rates $\mw$, $\dot p_{\rm dir}$, and $\ew$.
+We specify the wind by
+\begin{equation}
+ \mathcal E=\frac{\ew}{\cf\vc^2},\quad
+ \mathcal V=\frac{\vw}{\vc},\quad
+ \vw=\left(\frac{2\ew}{\mw}\right)^{1/2}.
+ \label{eq:wind}
+\end{equation}
+Here $\vw$ is the terminal speed if the wind escapes adiabatically in the absence of gravity.
+At fixed $\mathcal E$ and $\mathcal V$, both $\ew$ and $\mw$ scale with the accretion rate of the corresponding steady solution.
+We plan to vary $\mathcal E$ over $\{0.1,0.3,1,3,10,30\}$ and $\mathcal V$ over $\{2,4,8\}$.
+We inject the energy as heat in our fiducial winds \citep{Chevalier85}.
+Giving the injected mass a radial speed $f_p\vw$ instead supplies $\dot p_{\rm dir}=f_p\mw\vw$ and leaves $(1-f_p^2)\ew$ as heat before the ejecta mix with the resident gas.
+
+% D follows the normalization of El-Badry et al., equation (21).
+Spherical symmetry suppresses the instabilities that mix wind and halo gas across the contact discontinuity.
+Following \citet{ElBadry19}, we approximate the associated heat transport with a constant diffusivity $D$, corresponding to a conductivity $\rho\mathcal R D$.
+This prescription diffuses heat without explicitly diffusing the wind mass fraction $X_{\rm w}$.
+We allow a constant conductivity $\kappa_0$ and electron conduction with $\kappa_{\rm Sp}\propto T^{5/2}$.
+The radial heat flux is
+\begin{equation}
+ q=-(\kappa_0+\rho\mathcal R D)T'
+ -\frac{\kappa_{\rm Sp}T'}{1+\kappa_{\rm Sp}|T'|/q_{\rm sat}},
+ \label{eq:heat}
+\end{equation}
+where $T'=dT/dr$.
+We add the fluxes, whereas \citet{ElBadry19} adopted the larger conductivity.
+Only the electron flux saturates, with $q_{\rm sat}=5\phi\rho(P/\rho)^{3/2}$ and $\phi=0.3$ \citep{Cowie77}.
+Taking $q_{\rm sat}\to\infty$ recovers classical conduction.
+Our proposed reference calculation has $D=10^{-3}\rs\vc$ and $\kappa_0=\kappa_{\rm Sp}=0$.
+We will vary $D$ and the normalization of $\kappa_{\rm Sp}$ independently.
+
+\subsection{Numerical method}\label{sec:numerics}
+
+\textsc{Rincewind} evolves mass, radial momentum, gas plus gravitational potential energy, and wind mass in spherical shells.
+The total energy source includes the potential energy of the injected mass.
+We use piecewise linear reconstruction and solve the Riemann problem in the frame of each face with HLLC \citep{Toro94}, reverting to HLLE for an unphysical intermediate state.
+We advance the gas and wind sources with a second-order Runge--Kutta scheme.
+In cold supersonic inflow, a small error in the gravitational work can exceed the thermal energy.
+Where the pressure scale height is unresolved we limit the excess kinetic energy gained from the gravitational momentum source to one cell's thermal energy per crossing.
+
+We cool and then conduct for half a timestep each, advance the hydrodynamics for a full step, and repeat the two thermal steps in reverse order.
+In calculations with a wind we integrate cooling exactly at fixed density on each power-law segment \citep{Townsend09}.
+We advance conduction with a two-stage, second-order diagonally implicit Runge--Kutta method.
+In each half step we limit the energy radiated to 5\% of the entering internal energy and the fractional temperature change due to conduction to 5\%.
+When a narrow region outside the source requires much shorter steps than its surroundings, we subcycle it and use its time-integrated hydrodynamic and conductive fluxes to update its neighbors.
+
+Faces in the injection region stay fixed.
+Outside $\rs$ the mesh initially follows the outermost radius at which $X_{\rm w}$ falls through $1/2$, our measure of the contact radius.
+A dense shell can form well away from this surface.
+With thermal refinement enabled, the mesh concentrates cells near the peak compression as the gas cools and then follows the two edges of the cold layer at $T=1.5\cut$.
+We set the target spacing using the Field length $(\kappa T/\loss)^{1/2}$ \citep{Field65} evaluated just above $\cut$ at the local pressure, with $\kappa$ the effective conductivity.
+Behind the shock we also use the local distance gas travels in a cooling time in the shock frame.
+The number of faces is fixed, so we will measure how many cells actually span each length.
+
+The controls use a fixed grid and a single timestep for all cells.
+To preserve steady accretion without conduction, we reconstruct departures from the initial solution and balance radiation against the advected power, $\cf$ times the outward Bernoulli difference across each cell.
+For $\alpha\ne0$ we evaluate the net thermal source at the midpoint of the cooling step.
+We will check the effect of this difference in discretization by reducing the wind power toward zero with the wind solver.
+
+\subsection{Which gas cools?}\label{sec:parcels}
+
+% Proposed parcel measurement. The current cold-shell delimiter alone cannot
+% identify the forward shock in all regimes. Match parcels by ambient mass.
+We will distinguish wind ejecta, ambient gas that spends time inside $\rs$, and gas swept up entirely outside the source.
+To match inflowing parcels between calculations we use the ambient mass coordinate
+\begin{equation}
+ m_{\rm a}(r,t)=M_{\rm a,acc}(t)+
+ \int_{r_{\rm in}}^r 4\pi r'^2\rho(1-X_{\rm w})\,dr'.
+ \label{eq:mass}
+\end{equation}
+Here $M_{\rm a,acc}$ is the ambient mass lost through the inner boundary.
+In spherical symmetry $m_{\rm a}$ follows a parcel as long as ambient shells retain their order.
+For gas supplied at $\rt$ we will match by entry time.
+We will check the effects of numerical mixing by comparing these labels with advected tracers.
+
+The mesh locates compressed gas by its density, but a density enhancement can outlive a shock.
+We will identify the forward shock by a compressive jump in pressure and velocity with supersonic upstream motion in the shock frame.
+For each parcel we will record the time, radius and upstream state at first shock passage.
+The temperature history in both calculations must start at initialization or entry through $\rt$.
+A parcel can cool, reheat at the shock, and cool again.
+We will record each crossing of $1.5\cut$ and whether the parcel stays in the halo, accretes, or leaves through $\rt$.
+
+Consider parcels first shocked in a narrow range of radii.
+By time $t$ some may have cooled only in the wind calculation and others only in the control.
+We will measure both masses since they can cancel in the difference.
+For gas that cools in both we will compare the times of first cooling.
+Separately, we will measure how much cold gas remains in the halo.
+The cold mass in the simulation history counts only ambient mass in compressed cells with $X_{\rm w}<1/2$, $\rho>4.1\rho_{\rm initial}(r)$, and $T<1.2\cut$.
+
+Expansion alone can carry gas through the temperature threshold.
+We therefore compare the energy radiated over the whole domain with and without a wind.
+We will also measure losses near the contact and behind the shock, combining them where the emitting layers overlap.
+By varying the resolution of the initial cooling front and the shocked layer separately, we will test convergence of the onset of shell cooling, the shell composition, and the accumulated losses.
+
+\section{Theoretical Expectations}\label{sec:theory}
+
+\subsection{Will the swept-up gas cool?}\label{sec:shock}
+
+In the static halos modeled by \citet{Lochhaas18}, the swept-up gas cooled early in the evolution of every bubble.
+They assumed pressure balance across the contact and took the forward shock to move at the speed of the contact.
+In a cooling flow even the unshocked hot gas is losing entropy.
+Does the shock hasten its cooling?
+
+Let $\rf$ and $\vf=\dot\rf$ be the radius and speed of the forward shock.
+We use the subscripts $\rm pre$ and $\rm post$ for the state of a parcel immediately before and after shock passage.
+The upstream Mach number in the shock frame is $\mf=(\vf+u)/c_{s,\rm pre}$.
+Neglecting conduction and radiation across the jump gives
+\begin{equation}
+ C\equiv\frac{\rho_{\rm post}}{\rho_{\rm pre}}=\frac{4\mf^2}{\mf^2+3},\quad
+ p\equiv\frac{P_{\rm post}}{P_{\rm pre}}=\frac{5\mf^2-1}{4}.
+ \label{eq:jump}
+\end{equation}
+Compression increases the loss rate per unit volume by $C^2$ at fixed temperature.
+The temperature rises by $p/C$, changing the cooling function by $(p/C)^\alpha$, while the thermal energy density increases by $p$.
+If both temperatures exceed $\cut$, the cooling time therefore changes by a factor
+\begin{align}
+ J\equiv\frac{t_{\rm cool,post}}{t_{\rm cool,pre}}
+ &=p^{1-\alpha}C^{\alpha-2} \nonumber\\
+ &=\left(\frac{K_{\rm post}}{K_{\rm pre}}\right)^{1-\alpha}
+ C^{-(1+2\alpha)/3}.
+ \label{eq:ratio}
+\end{align}
+
+Both the density and the entropy increase across the shock.
+For $\alpha\leq-1/2$ the two factors in the second line of Equation~\eqref{eq:ratio} thus give $J>1$ for every shock.
+For $\alpha>-1/2$, adiabatic compression alone shortens the cooling time.
+For $-1/2<\alpha<1$, the entropy increase reverses this trend in sufficiently strong shocks.
+For $\alpha=0$ the shock shortens the cooling time for $1<\mf<2.38$, whereas for $\alpha=1/2$ it does so up to $\mf=6.46$.
+At Mach 3 the three slopes $(-2/3,0,1/2)$ give $J=(2.91,1.22,0.64)$.
+For $\alpha\geq1$ even the temperature rise cannot lengthen the cooling time, since $J=(p/C)^{1-\alpha}/C$.
+
+How long is the postshock cooling time compared to the expansion time?
+For $\vf>0$ their ratio is
+\begin{equation}
+ \chi_{\rm fs}\equiv\frac{t_{\rm cool,post}}{\rf/\vf}
+ =J\,\frac{t_{\rm cool,pre}}{\rf/\vf}.
+ \label{eq:chi}
+\end{equation}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/shock-regimes.pdf}
+\caption{Cooling immediately behind an outward moving shock in a steady, nonconducting inflow.
+Columns vary the sonic radius and rows vary the cooling law at fixed $\Lambda(T_{\rm vir})$.
+We vary $\rf$ and $\vf$ independently.
+The dots give $\chi_{\rm fs}$ at $\rf=5\rs$ and $\vf=\vc$.
+The postshock cooling time is shorter than the expansion time in teal and longer in orange.
+The brown dashed curve marks $J=1$.
+Where present, shocks below it shorten the cooling time and those above it lengthen it.
+Gray marks $\mf\leq1$ and purple marks inflowing gas already colder than $1.5\cut$.
+Compare the dots in the middle row.
+Only the shock on the right lengthens the cooling time, yet it has the shortest postshock cooling time.}
+\label{fig:shock}
+\end{figure*}
+
+The dots in the middle row of Figure~\ref{fig:shock} have the same expansion time, $5\rs/\vc$.
+From left to right the upstream cooling time decreases by a factor of 17.
+At $S=0.1$ the shock shortens the cooling time, but it still exceeds seven expansion times.
+At $S=10$ the shock lengthens the cooling time by 19\%, from $0.45$ to $0.53$ expansion times.
+Reading down the right column, the shock changes from lengthening the cooling time by a factor of $3.64$ to shortening it by $37\%$.
+Over the same range $\chi_{\rm fs}$ falls from $1.03$ to $0.33$.
+The upstream cooling time itself nearly doubles.
+
+The long cooling time in the left column follows from the slow inflow.
+Well inside $\rt$ the subsonic solution has nearly constant temperature and $\rho_{\rm pre}\propto r^{-3/2}$ \citep{Stern19}.
+Thus $K\propto r$ and Equation~\eqref{eq:flow} gives $t_{\rm cool,pre}\simeq\rf/u$.
+Even a weak shock in gas with $u\ll c_{s,\rm pre}$ has $\chi_{\rm fs}\simeq J\vf/u\gg1$.
+
+Does deceleration make newly swept-up gas more likely to cool?
+For $\vf\gg c_{s,\rm pre},u$, $T_{\rm post}\propto\vf^2$ and $\rho_{\rm post}\simeq4\rho_{\rm pre}$.
+In this atmosphere $\chi_{\rm fs}\propto\rf^{1/2}\vf^{3-2\alpha}$.
+If the bubble retains a fixed fraction of the wind energy and gravity and ambient pressure are negligible, $\rho_{\rm pre}\rf^3\vf^2\propto\ew t$ \citep{Koo92}.
+It follows that
+\begin{equation}
+ \rf\propto t^{6/7},\qquad \vf\propto\rf^{-1/6},\qquad
+ \chi_{\rm fs}\propto\rf^{\alpha/3}.
+ \label{eq:scaling}
+\end{equation}
+For $\alpha=0$ the cooling and expansion times both grow as $\rf^{7/6}$.
+For $\alpha=-2/3$ the ratio falls as $\rf^{-2/9}$, whereas for $\alpha=1/2$ it rises as $\rf^{1/6}$.
+Thus for $\alpha=1/2$ the shock can shorten the cooling time of each parcel even as newly swept-up gas takes progressively longer to cool relative to the expansion time.
+
+Neither $J$ nor $\chi_{\rm fs}$ tells us when a parcel first becomes cold.
+Between shocks the radiative contribution to its entropy loss above $\cut$ is
+\begin{equation}
+ \left.\frac{D\ln K}{Dt}\right|_{\rm rad}
+ =-\frac{(\gamma-1)\Lambda_0}{(\mathcal R T_{\rm vir})^\alpha}
+ K^{-(2-\alpha)/\gamma}P^{(1+2\alpha)/5}.
+ \label{eq:entropy}
+\end{equation}
+This follows by substituting $\rho=(P/K)^{1/\gamma}$ in $-1/\tc$.
+At fixed $K$, increasing the pressure tenfold multiplies the loss rate by $0.86$, $1.58$, and $2.51$ for the three slopes.
+For $\alpha=-2/3$ the compressed gas thus loses entropy slightly more slowly.
+Near stall, $\rf/\vf$ diverges.
+We will follow each parcel from shock passage, comparing its integrated radiative entropy loss and temperature with those of its counterpart in the control (Section~\ref{sec:parcels}).
+
+\subsection{How much power leaves the starburst?}\label{sec:launch}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/wind-regimes.pdf}
+\caption{Cooling at launch and confinement by the inflow.
+The rows and columns correspond to those in Figure~\ref{fig:shock}.
+Circles mark proposed winds.
+Above the red curve the adiabatic source model gives $\chi_\star<1$.
+The dotted line marks the test-particle escape speed at $\rs$.
+The horizontal lines compare the growth of the bubble pressure force $F_b$ with that of the shell weight $F_{\rm g}$ at fixed radius, assuming $\dot M_{\rm sh}=\cf$.
+Let $f_b$ be the fraction of injected power the bubble retains as heat at fixed radius. The two forces grow equally fast on the solid line for $f_b=1$ and on the dashed line for $f_b=0.1$.
+In the blue-gray band the weight grows faster even for $f_b=1$.
+These estimates assume a pressure-supported bubble and steady exterior stresses (Section~\ref{sec:drive}).}
+\label{fig:wind}
+\end{figure*}
+
+A wind can radiate much of its energy before reaching the halo \citep{Lochhaas21}.
+To estimate when these losses matter, consider the adiabatic, thermally driven wind of \citet{Chevalier85} in the absence of gravity.
+At $\rs$ the wind is sonic, with $v_\star=c_{s,\star}=\vw/2$, $\rho_\star=\mw/(4\pi\rs^2v_\star)$ and $T_\star=\vw^2/(4\gamma\mathcal R)$.
+For $T_\star>\cut$ this gives
+\begin{align}
+ \chi_\star\equiv\frac{t_{\rm cool,\star}}{\rs/v_\star}
+ &=\frac{\pi\rs\vw^6}{8\gamma(\gamma-1)\ew\Lambda(T_\star)}
+ \nonumber\\
+ &\propto \frac{\rs\vw^{6-2\alpha}}{\ew},
+ \label{eq:sourcecool}
+\end{align}
+where the scaling holds at fixed $\Lambda_0$ and $T_{\rm vir}$.
+Doubling $\vw$ at fixed power reduces $\mw$ by a factor of four and $\rho_\star$ by a factor of eight.
+The temperature rises by a factor of four while the flow time halves.
+Together these changes multiply $\chi_\star$ by $64/4^\alpha$.
+
+Consider the two winds with $\mathcal E=30$ and $\mathcal V=4$ and 8 in the right column of Figure~\ref{fig:wind}.
+Both nominal speeds exceed $v_{\rm esc}(\rs)=3.35\vc$.
+Reading down the column gives $\chi_\star=(1.52,0.52,0.23)$ for the slower wind and $(245,33,7.5)$ for the faster wind.
+We thus expect cooling at launch to be slow for all three slopes at $\mathcal V=8$.
+At $\mathcal V=4$, changing the slope can affect the power supplied to the bubble as well as the cooling of the swept-up gas.
+
+Even for $\chi_\star\gg1$, gas injected into an accretion flow can fall through the inner boundary.
+We will measure how much wind material accretes at $r_{\rm in}$ and the signed fluxes of gas mass, wind mass, and energy at $\rs$.
+The energy flux includes kinetic energy, enthalpy, potential energy, and conducted heat.
+Gas that crosses $\rs$ can return.
+The escape speed in Figure~\ref{fig:wind} refers to a freely moving particle, and our grid ends at $\rt$.
+
+\subsection{Can the inflow confine the wind?}\label{sec:drive}
+
+The contact can turn around while the forward shock continues to move out.
+A stationary shock requires $u>c_{s,\rm pre}$, whereas the contact can be at rest in either a subsonic or a supersonic inflow.
+What reverses the motion of the swept-up gas?
+
+Consider a shell between fixed radii $a$ and $b$ outside the source and inside $\rt$.
+Its radial momentum $\Pi=\int_a^b4\pi r^2\rho v_r\,dr$ obeys
+\begin{align}
+ \frac{d\Pi}{dt} &= F(a)-F(b)
+ + \int_a^b 4\pi r(2P-\rho\vc^2)\,dr,\nonumber\\
+ F(r)&=4\pi r^2(P+\rho v_r^2).
+ \label{eq:momentum}
+\end{align}
+The $2P$ term cancels the difference of the two pressure forces for spatially uniform $P$.
+We will use Equation~\eqref{eq:momentum} to compare the momentum carried through the boundaries, the pressure force, and gravity through turnaround.
+
+Consider next a thin shell of mass $M_{\rm sh}$ instantaneously at rest at radius $R$.
+Its weight is $F_{\rm g}=M_{\rm sh}\vc^2/R$.
+If the shell directly intercepts the inflow, the exterior force is $F_{\rm ext}=4\pi R^2(P_{\rm pre}+\rho_{\rm pre}u^2)$.
+If hot shocked gas separates the shell from the forward shock, we must instead evaluate the stress at the shell.
+If the shocked wind supports the shell by thermal pressure $P_b$ \citep{Weaver77}, its force is $F_b=4\pi R^2 P_b$.
+Neglecting recoil from mass exchange, the shell then obeys
+\begin{equation}
+ M_{\rm sh}\ddot R=F_b-F_{\rm ext}-F_{\rm g}
+ \quad(\dot R=0).
+ \label{eq:force}
+\end{equation}
+An inward net force at maximum radius starts the shell falling back.
+If the wind strikes the shell directly, its ram pressure also contributes to the outward force.
+
+Now suppose the forces balance.
+Can the bubble pressure keep up as the shell gains mass?
+For a bubble filled with shocked wind at nearly uniform pressure, $E_b=2\pi R^3P_b$ and $F_b=2E_b/R$.
+Let $L_b=f_b\ew$ be the net rate at which the wind adds thermal energy to the bubble after radiative losses and energy exchange across the contact.
+At fixed radius the bubble does no work on the shell, so $\dot E_b=L_b$ in this model.
+If the exterior stresses are steady,
+\begin{equation}
+ \left.\frac{\partial(F_b-F_{\rm ext}-F_{\rm g})}{\partial t}\right|_R
+ =\frac{2L_b-\dot M_{\rm sh}\vc^2}{R}.
+ \label{eq:balance}
+\end{equation}
+Thus the pressure force grows faster than the weight if
+\begin{equation}
+ f_b\mathcal E>\frac{1}{2}\frac{\dot M_{\rm sh}}{\cf}.
+ \label{eq:growth}
+\end{equation}
+The horizontal lines in Figure~\ref{fig:wind} assume the shell retains all the accreting gas and gains no wind mass.
+Equation~\eqref{eq:growth} predicts the initial departure from balance in this limit.
+A shell already subject to an inward force can fall back even while that force weakens.
+
+Wind material that cools into the shell adds to its weight.
+The ratio $\mw/\cf=2\mathcal E/\mathcal V^2$ is five for $\mathcal E=10$ and $\mathcal V=2$.
+Retaining even a fifth of this wind adds as much mass as retaining the entire inflow.
+Conversely, conduction can evaporate shell material.
+Heat radiated at the interface reduces $L_b$, whereas heat used to evaporate gas can return to the bubble as enthalpy \citep{ElBadry19}.
+Increasing $D$ can favor expansion if the decrease in $\dot M_{\rm sh}\vc^2/2$ exceeds the decrease in $L_b$ near force balance.
+To test this possibility we will measure mass exchange and the energy fluxes through the moving boundaries of the shocked wind, including pressure work.
+The excess luminosity of the whole domain alone cannot determine $f_b$.
+
+\bibliography{references}
+\bibliographystyle{aasjournalv7}
+\end{document}
