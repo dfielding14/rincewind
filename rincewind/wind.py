@@ -13,6 +13,7 @@ from .advance import State, timestepper
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
 from .mesh import grid, redistribute, stationary, tracer_contact
+from .parcels import parcel_data, tracker
 from .physics import GAMMA, Cooling, Transport, potential
 from .radial import centers, primitives, volumes
 from .riemann import conserved
@@ -61,12 +62,13 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
-             field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None):
+             field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None, parcel_edges=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
+    Optional parcel_edges are bins in cumulative ambient mass, in code units.
     """
     off = mdot == pdot == power == 0
     if not (np.isfinite([mdot, pdot, power]).all()
@@ -114,14 +116,22 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus)
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
-    step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width)
+    observe = None
+    if parcel_edges is not None:
+        initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling)
+        state = state._replace(track=initial)
+    step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe)
     times = np.linspace(0., end, frames+1)
-    snapshots = []
-    for state, seconds in integrate(times, state, step, history):
+    snapshots, samples, crossings = [], [], []
+    for state, seconds in integrate(times, state, step, history, crossings):
         _, edges, U, rad, out, force, steps, fine, retries, peaks, *_ = state
         q = np.asarray(primitives(jnp.asarray(U), edges, gravity))
         snapshots.append((edges, q, U, rad, out, force, steps, fine, retries, tracer_contact(edges, q[:, 3])))
+        if observe:
+            samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
     result = snapshot_data(times, snapshots, src, cfl, seconds, peaks)
+    if observe:
+        result.update(parcel_data(parcel_edges, samples, state.track, crossings))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
     coeff, eta = contact_law(power, density_scale, omega)
     return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
@@ -132,13 +142,16 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def integrate(times, state, step, history):
+def integrate(times, state, step, history, crossings):
     """Run compiled batches between snapshots. Only the accepted prefix is durable."""
     @jax.jit
     def advance(state, stop, rows):
         def more(carry):
             s, _, used = carry
-            return (s.t < stop) & (s.fraction > 2.**-24) & (used < BATCH)
+            running = (s.t < stop) & (s.fraction > 2.**-24) & (used < BATCH)
+            if s.track is not None:
+                running &= ~jnp.any(s.track["crossing"])
+            return running
 
         return jax.lax.while_loop(more, lambda c: step(c[0], stop, c[1], c[2]), (state, rows, 0))
 
@@ -159,6 +172,15 @@ def integrate(times, state, step, history):
                     stream.write(np.asarray(rows, dtype="<f8")[:used].tobytes())
                     stream.flush()
                 state = updated
+                if state.track is not None:
+                    # Drain sparse parcel events without changing the target
+                    # time or shortening the next hydrodynamic step.
+                    direction = np.asarray(state.track["crossing"])
+                    ids = np.flatnonzero(direction)
+                    if len(ids):
+                        crossings.append(np.column_stack((np.full(len(ids), float(state.t)), ids, direction[ids])))
+                        state.track["crossing"] = jnp.zeros_like(state.track["crossing"])
+                        continue
                 if stream is None or used < BATCH:
                     break
             host = jax.device_get(state)

@@ -8,8 +8,9 @@ import numpy as np
 
 from rincewind.bubble import bubble
 from rincewind.history import read_history
-from rincewind.physics import Transport, conduct, conductance
+from rincewind.physics import Cooling, Transport, conduct, conductance
 from rincewind.radial import centers, volumes
+from rincewind.shock import find_shock
 from rincewind.wind import simulate
 
 
@@ -32,11 +33,25 @@ def check_transport():
     np.testing.assert_allclose(m@after, m@t, rtol=1.e-13)
 
 
+def check_shock():
+    # Mach 3 in a gas falling inward at 0.5, with upstream sound speed 1.
+    x = np.linspace(.1, 6.5, 65)
+    q = np.tile([1., -.5, .6, 0.], (64, 1))
+    q[:30] = [3., 1.5, 6.6, 0.]
+    cooling = Cooling.power_law(1., 0., .01)
+    shock = find_shock(x, q, 1., cooling)
+    np.testing.assert_allclose([shock.radius, shock.speed, shock.mach, shock.J, shock.chi],
+                               [3.1, 2.5, 3., 11./9, 1.1*2.5/3.1])
+    q[:30, 1:3] = [-.5, .6]  # An isobaric contact has no shock.
+    assert np.isnan(find_shock(x, q, 1., cooling).radius)
+
+
 def check_uniform():
     with TemporaryDirectory() as directory:
         path = Path(directory)/"wind.hst"
         run = simulate(n=128, cfl=.175, field_cells=1, cooling_cells=4,
-                       end=.7, frames=700, history=path, conductivity=1.e-5)
+                       end=.7, frames=700, history=path, conductivity=1.e-5,
+                       parcel_edges=np.linspace(0., 1., 101))
         history = read_history(path)
         steps = history[history["level"] == 0]  # Includes all fine-step losses.
         del history
@@ -47,6 +62,9 @@ def check_uniform():
     np.testing.assert_allclose(power, [.14261, .30787], rtol=.02)
     np.testing.assert_allclose(steps["dE_rad"].sum(), run["radiated"][-1], rtol=1.e-10)
     assert run["thermal_peak"].max() <= .05 and abs(run["residual"]).max() < 1.e-9
+    np.testing.assert_allclose(run["parcel_r"][0]**3, .01**3 + 3*(np.arange(100)+.5)*.01/(4*np.pi))
+    assert np.isnan(run["shock_radius"][0]) and run["shock_radius"][-1] > run["contact"][-1]
+    assert np.any(run["parcel_t_post"] > run["parcel_t_shock"])
 
 
 def check_fallback():
@@ -64,5 +82,6 @@ def check_fallback():
 
 if __name__ == "__main__":
     check_transport()
+    check_shock()
     check_uniform()
     check_fallback()

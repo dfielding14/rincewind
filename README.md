@@ -4,6 +4,8 @@ Rincewind follows a galactic wind as it sweeps up the surrounding gas. Does the 
 
 The code solves the one-dimensional equations of spherical hydrodynamics on a moving mesh in double-precision JAX. The mesh follows the contact between the shocked wind and the swept-up gas. The solver uses piecewise linear reconstruction, moving-face HLLC fluxes with an HLLE fallback, RK2 hydrodynamics, exact piecewise cooling, and SDIRK2 conduction. Both ambient models use adaptive two-level timesteps.
 
+The [ApJL draft and figure scripts](paper/) compare three cooling laws and show how to estimate cooling at launch, cooling behind the forward shock, and the forces on the swept-up shell.
+
 Rincewind grew out of the [spherical wind solver in MMMHD](https://github.com/dfielding14/mmmhd/tree/wind-1d).
 
 For a first reading, start with [the wind rates](rincewind/bubble.py) and [the initial state](rincewind/wind.py). One step in [advance.py](rincewind/advance.py) combines [mesh motion](rincewind/mesh.py), [radial fluxes and gravity](rincewind/radial.py), and [cooling and conduction](rincewind/physics.py).
@@ -42,6 +44,28 @@ uv pip install -e .
 ```
 
 Use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256 shells, $0.01\le r\le 3$, $t_{\rm end}=1$ and 50 output intervals. Choose a domain large enough to contain the forward shock. Both commands write snapshots and a per-step history.
+
+### Before a long GPU run
+
+Install the [JAX build for the compute node](https://docs.jax.dev/en/latest/installation.html) in the same environment. Run this short launch test **on the allocated node** to check device selection, double precision, conduction and parcel tracking.
+
+```sh
+.venv/bin/python - <<'PY'
+import jax
+import numpy as np
+from rincewind.bubble import bubble
+
+print(jax.devices())
+if jax.default_backend() != "gpu" or not jax.config.jax_enable_x64:
+    raise SystemExit("Expected a GPU with JAX double precision enabled")
+run = bubble(10., 30., 8., alpha=0., n=2048, end=.01, frames=4,
+             diffusivity=5e-5, inflow_cells=8, field_cells=8, cooling_cells=64,
+             parcel_edges=np.linspace(0., 12., 1201))
+print(run["q"].dtype, run["steps"][-1], run["seconds"], abs(run["residual"]).max(axis=0))
+PY
+```
+
+Time a run through shell formation before estimating the cost of a survey. The launch test alone skips the expensive radiative phase. The solver holds snapshots in host memory and writes the archive when the run finishes. At high resolution, start with modest `frames`. Reducing the snapshot count preserves the checks for parcel events at every mesh synchronization.
 
 ## Dimensionless winds
 
@@ -84,6 +108,38 @@ excess_radiation, ambient_momentum_change = compare(wind, control)
 ```
 
 `compare` subtracts the control's cumulative radiation and the change in its radial momentum. The wind run counts only the ambient mass in each cell, $p_{\rm amb}=\sum_i (m_i-m_{\rm w,i})v_i$. This measures momentum still on the grid. Gravity, pressure forces and gas crossing the boundaries all contribute to its evolution. Excess radiation can exceed the injected energy if the wind changes how much gravitational energy the inflow releases.
+
+### Following the same gas with and without a wind
+
+Use `--parcels 1200 12` to sample 1,200 equal ambient masses out to $12M_0$, where $M_0=\dot M_{\rm cf}R_\star/v_{\rm circ}$. Each label is the midpoint of a mass interval. [The tracker](rincewind/parcels.py) finds its radius by summing the ambient mass inward of each face and adding the ambient mass already accreted. Wind injection therefore leaves the labels unchanged. This relies on spherical shells retaining their order. Check entry times before matching gas supplied at the outer boundary.
+
+To reproduce the three pairs, run this from the repository root. The plotting script needs Matplotlib, `dbfplot` and LaTeX.
+
+```sh
+.venv/bin/python - <<'PY'
+from pathlib import Path
+import numpy as np
+from rincewind.bubble import bubble
+
+folder = Path("output/parcels")
+folder.mkdir(parents=True, exist_ok=True)
+for tag, alpha in [("m23", -2/3), ("flat", 0.), ("p12", .5)]:
+    for name, power in [("wind", 30.), ("control", 0.)]:
+        run = bubble(10., power, 8., alpha=alpha, n=256, end=3., frames=240,
+                     diffusivity=5e-5, inflow_cells=1, field_cells=1, cooling_cells=8,
+                     parcel_edges=np.linspace(0., 12., 1201))
+        np.savez_compressed(folder/f"{tag}-{name}.npz", **run)
+PY
+.venv/bin/python examples/parcel_plots.py
+```
+
+`bubble` takes mass edges in units of $M_0$. The archive and the lower-level `simulate` use code masses. [The plots](examples/parcel_plots.py) show matched temperatures, first cooling within $0.75R_\star/v_{\rm circ}$ of shock passage, and the masses that cool or delay accretion. The last comparison counts a parcel as delayed if it has accreted in the control and remains outside the wind source.
+
+View the 256-cell examples for [parcel temperatures](examples/parcel_histories.png), [cooling versus $\chi_{\rm fs}$](examples/parcel_efficiency.png) and [the fate of swept gas](examples/parcel_fates.png). These are pilot calculations. Check for gaps in the shock passage times across adjacent mass labels and compare the jump speed with the motion of the front as resolution increases.
+
+* At every accepted mesh synchronization we check for shock passage and crossings of $1.5T_{\rm cut}$. A heating and cooling cycle within a single synchronization can be missed. `crossing_time`, `crossing_parcel` and `crossing_direction` give time, zero-based parcel index and sign ($+1$ heating, $-1$ cooling). `parcel_t_cold` includes gas already cold at entry. `parcel_t_post` records the first downward crossing after the shock. Missing times are NaN.
+* [The shock finder](rincewind/shock.py) looks for persistent compression in ambient gas with a pressure jump and supersonic upstream flow in the shock frame. It infers speed from mass conservation. Use `shock_radius` for this front. The history file retains its density proxy. `parcel_shock_*` stores conditions at first passage. `T_post` samples the downstream gas, while $J=t_{\rm cool,post}/t_{\rm cool,pre}$ and $\chi_{\rm fs}=t_{\rm cool,post}V_{\rm fs}/R_{\rm fs}$ use the predicted adiabatic jump for hot upstream gas. Only outward shocks have $\chi_{\rm fs}$.
+* Snapshots give `parcel_r`, `parcel_T`, `parcel_rho` and cumulative specific radiation and entropy changes (`parcel_e_rad`, `parcel_dlnK_rad`, `parcel_dlnK_cond`). These integrals sample the cell containing the parcel at the end of each synchronization. They are estimates near steep gradients. Cooling through the temperature threshold can also result from expansion.
 
 ### Does the grid follow a stalled wind?
 

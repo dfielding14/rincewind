@@ -10,12 +10,13 @@ from .physics import Cooling
 from .wind import numerical_options, simulate
 
 
-def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, **options):
+def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, **options):
     """Specify S, wind power in units of Mdot_cf v_circ^2, and v_w/v_circ.
 
     The input fp is the fraction of wind speed supplied as direct momentum.
     Set energy to zero for a matched inflow control. Pass mesh, transport and
     output options through to simulate().
+    Give parcel_edges in units of Mdot_cf R_star / v_circ.
     """
     if not (0 <= energy < np.inf and 0 < speed < np.inf and 0 <= fp <= 1):
         raise ValueError("Require nonnegative power, positive speed and 0 <= fp <= 1")
@@ -25,6 +26,8 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, **options):
     power = energy*accretion
     mdot = 2*power/speed**2
     pdot = fp*np.sqrt(2*mdot*power)
+    if parcel_edges is not None:
+        options["parcel_edges"] = np.asarray(parcel_edges)*accretion
     run = simulate(mdot, pdot, power, sonic=sonic, vc=1., rin=rin, rsrc=1., rout=rout,
                    cooling=cooling, **options)
     return dict(energy=energy, speed=speed, fp=fp, alpha=alpha, **run)
@@ -52,9 +55,14 @@ if __name__ == "__main__":
     parser.add_argument("speed", type=float, help="Wind speed / v_circ")
     parser.add_argument("--fp", type=float, help="Fraction of wind speed directly injected (default 0)")
     parser.add_argument("--alpha", type=float, help="Cooling slope (default -2/3)")
+    parser.add_argument("--parcels", nargs=2, metavar=("COUNT", "MAX_MASS"),
+                        help="Equal mass bins from zero to MAX_MASS in units of Mdot_cf R_star/v_circ")
     numerical_options(parser)
     parser.add_argument("--out", required=True, type=Path, help="Output archive (.npz)")
     args = vars(parser.parse_args())
+    if "parcels" in args:
+        count, limit = args.pop("parcels")
+        args["parcel_edges"] = np.linspace(0., float(limit), int(count)+1)
     path = args.pop("out")
     if path.suffix != ".npz":
         path = Path(str(path)+".npz")
