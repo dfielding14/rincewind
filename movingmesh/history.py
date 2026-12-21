@@ -5,7 +5,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
-from .mesh import shell_bounds
+from .mesh import shell_bounds, tracer_contact
 from .physics import GAMMA
 from .radial import centers, primitives
 
@@ -31,15 +31,6 @@ def read_history(path):
         offset = stream.tell()
         count = (stream.seek(0, 2)-offset)//dtype.itemsize
         return np.memmap(stream, mode="r", offset=offset, dtype=dtype, shape=(count,))
-
-
-def tracer_contact(x, fraction, xp=np):
-    """Outermost downward crossing of half wind by mass."""
-    crossing = (fraction[:-1] >= .5) & (fraction[1:] < .5)
-    i = xp.where(crossing, xp.arange(len(crossing)), -1).max()
-    r = centers(x)
-    jump = xp.where(i >= 0, fraction[i]-fraction[i+1], 1.)
-    return xp.where(i >= 0, r[i]+(r[i+1]-r[i])*(fraction[i]-.5)/jump, xp.nan)
 
 
 def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0, source_end=0):

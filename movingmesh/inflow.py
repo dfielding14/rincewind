@@ -1,6 +1,7 @@
 """Steady spherical cooling inflow through a regular sonic point."""
 
 from collections import namedtuple
+from functools import lru_cache
 
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +15,7 @@ from .radial import volumes
 Reservoir = namedtuple("Reservoir", "inner outer balance thermal")
 
 
-def reservoir(profile, x, q, vc, mdot, cooling, *, stationary, absorb):
+def reservoir(profile, x, q, vc, mdot, cooling, *, stationary):
     """Open boundary states and, on a fixed grid, the steady shell integrals."""
     face = profile(np.asarray(x))
     balance = thermal = None
@@ -29,12 +30,14 @@ def reservoir(profile, x, q, vc, mdot, cooling, *, stationary, absorb):
             full = volumes(x)*q[:, 0]**2*cooling.rate_at(q[:, 2]/q[:, 0], np)
             hot = q[:, 2] > (1+1.e-12)*cooling.t[0]*q[:, 0]
             thermal = luminosity, jnp.where(hot, luminosity/full, 1.)
-    return Reservoir(face[0] if absorb else None, face[-1], balance, thermal)
+    return Reservoir(face[0], face[-1], balance, thermal)
 
 
+# The dimensionless driver uses the same solution to normalize the wind and initialize the gas.
+@lru_cache(maxsize=1)
 def sonic_flow(rin, rout, vc, sonic, cooling):
     """Shoot for zero Bernoulli parameter at rout. Return (profile, K, inward mass rate)."""
-    if not (0 < sonic < rout and vc > 0 and cooling is not None and cooling.t[0] < (g-1)*vc**2/g):
+    if not (0 < sonic < rout and 0 < vc < np.inf and cooling is not None and cooling.t[0] < (g-1)*vc**2/g):
         raise ValueError("Need 0 < sonic < rout, positive vc and a cutoff below the outer temperature")
     # x = ln(r/Rsonic), w = u^2/vcirc^2, a = cs^2/vcirc^2.
     xmin, xmax = np.log(np.array([rin, rout])/sonic)

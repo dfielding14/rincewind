@@ -12,34 +12,41 @@ from .radial import centers, primitives, rate
 
 
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction")
+Patch = namedtuple("Patch", "tau U rad flux impulse peaks caps steps retries fraction rows")
+
+# Aim below the rejection threshold so a small increase in the rate is safe.
+THERMAL_TARGET = .045
+THERMAL_LIMIT = .05
 
 
 def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=None):
+    """At fixed mass, volume and velocity the shell energy changes by cv dT."""
     rho, velocity, p, _ = primitives(U, x, gravity).T
+    mass = U[:, 0]
     temp = p/rho
-    cv = U[:, 0]/(GAMMA-1)
+    cv = mass/(GAMMA-1)
 
     def diffuse(t):
         if transport is None:
             return t
-        return conduct(t, rho, velocity, U[:, 0], x, centers(x), dt, transport)
+        return conduct(t, rho, velocity, mass, x, centers(x), dt, transport)
 
     before = temp if cool_first else diffuse(temp)
     if thermal is None:
         cooled = before if cooling is None else cooling.cooled(before, rho, dt)
         loss = cv * (before-cooled)
     else:
-        # Integrate steady advection and cooling together down to the cutoff.
-        # Hydro advances the remaining energy flux, so no heat is added overall.
+        # For steady inflow, hydro leaves the advected power here so it can
+        # balance radiation even in a shell straddling the cooling cutoff.
         power, weight = thermal
         available = dt*power + cv*(before-cooling.t[0])
-        amount = dt*weight*rho*U[:, 0]
-        rate = cooling.rate[0]
+        amount = dt*weight*rho*mass  # dt times the weighted integral of rho^2 dV
+        cooling_rate = cooling.rate[0]
         if cooling.slope[0] != 0.:
             # Midpoint of the net source, which vanishes in equilibrium.
             mid = before + .5*(dt*power-amount*cooling.rate_at(before))/cv
-            rate = cooling.rate_at(mid)
-        loss = jnp.clip(available, 0., amount*rate)
+            cooling_rate = cooling.rate_at(mid)
+        loss = jnp.clip(available, 0., amount*cooling_rate)
         cooled = before + (dt*power-loss)/cv
     final = diffuse(cooled) if cool_first else cooled
     # Test actual split changes, including the cutoff and nonlinear heat flux.
@@ -49,12 +56,13 @@ def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=N
 
 
 def valid(q):
-    return (jnp.all(jnp.isfinite(q)) & jnp.all(q[:, ::2] > 0.)
-            & jnp.all((q[:, 3] >= -1.e-10) & (q[:, 3] <= 1.+1.e-10)))
+    rho, _, p, wind = q.T
+    return (jnp.all(jnp.isfinite(q)) & jnp.all((rho > 0.) & (p > 0.))
+            & jnp.all((wind >= -1.e-10) & (wind <= 1.+1.e-10)))
 
 
 def hydro_step(U, x, xn, dt, gravity, reservoir, src):
-    """RK2 with the exact swept volume of each moving spherical face."""
+    """RK2 with mean face area chosen so area * (xn - x) is the swept volume."""
     area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
     speed = (xn-x)/dt
 
@@ -65,26 +73,30 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src):
             du = du.at[:, 2].add(-reservoir.thermal[0])
         return dt*(du+src), dt*flux, dt*force, valid(q)
 
-    a, fa, ga, ok0 = rhs(U, x)
-    b, fb, gb, ok1 = rhs(U+a, xn)
-    return .5*(U+(U+a+b)), .5*(fa+fb), .5*(ga+gb), ok0 & ok1
+    k1, flux1, impulse1, ok1 = rhs(U, x)
+    k2, flux2, impulse2, ok2 = rhs(U+k1, xn)
+    return .5*(U+(U+k1+k2)), .5*(flux1+flux2), .5*(impulse1+impulse2), ok1 & ok2
 
 
 def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir):
-    """Cool, conduct, advance hydro, conduct, cool. Both clocks use this update."""
+    """Strang splitting on both levels. Cool, conduct, advance hydro, conduct, cool."""
     thermal = None if reservoir is None else reservoir.thermal
-    first, l1, p1 = thermal_step(U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal)
-    gas, flux, force, ok = hydro_step(first, x, xn, dt, gravity, reservoir, src)
-    final, l2, p2 = thermal_step(gas, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal)
+    first, loss1, change1 = thermal_step(
+        U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal)
+    gas, flux, impulse, ok = hydro_step(first, x, xn, dt, gravity, reservoir, src)
+    final, loss2, change2 = thermal_step(
+        gas, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal)
     ok &= valid(primitives(gas, xn, gravity)) & valid(primitives(final, xn, gravity)) & jnp.all(jnp.diff(xn) > 0.)
-    loss = l1+l2
+    loss = loss1+loss2
+    # In subcycled runs, adding back radiation isolates the conducted heat.
     heat = (first[:, 2]-U[:, 2]) + (final[:, 2]-gas[:, 2]) + loss
-    return final, flux, force, loss, heat, jnp.maximum(p1, p2), ok
+    return final, flux, impulse, loss, heat, jnp.maximum(change1, change2), ok
 
 
 def wave_limits(q, x, w, cfl):
-    v = q[:, 1]
-    signal = jnp.sqrt(GAMMA*q[:, 2]/q[:, 0]) + jnp.maximum(abs(v-w[1:]), abs(v-w[:-1]))
+    """Sound crossing time including gas motion relative to both faces."""
+    rho, v, p, _ = q.T
+    signal = jnp.sqrt(GAMMA*p/rho) + jnp.maximum(abs(v-w[1:]), abs(v-w[:-1]))
     return cfl*jnp.diff(x)/signal
 
 
@@ -93,8 +105,9 @@ def span(array, start, size):
 
 
 def cuts(flux, heat, lo, hi):
-    # Both ends of a solve are insulated, so the sum of heat gains from an
-    # end to a cut is exactly the conducted energy crossing that cut.
+    """Integrated outward fluxes across the two faces bounding cells [lo, hi)."""
+    # The ends are insulated. Outward conduction cools the cells left of
+    # the inner cut and heats the cells right of the outer cut.
     i = jnp.arange(len(heat))
     left = -jnp.where(i < lo, heat, 0.).sum()
     right = jnp.where(i >= hi, heat, 0.).sum()
@@ -102,19 +115,19 @@ def cuts(flux, heat, lo, hi):
 
 
 def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, reference, width):
-    """Choose one moving interval from the current wave and thermal limits."""
+    """Advance to a common time, subcycling the fastest shells when they fit."""
     n = len(src)
     g = 5  # Two RK2 reconstruction stencils and one conduction guard.
-    size = width+2*g
+    size = width+2*g  # Fine cells including the overlap, excluding the guards.
     source_end = int(jnp.count_nonzero(src[:, 0]))
     fits = source_end > 0 and n >= source_end+4*g+width
     index = jnp.arange(n)
 
     def step(state, stop, rows, used):
-        t, x, U, rad, out, force, count, fine, retries, peaks, caps, fraction = state
+        t, x, U = state.t, state.x, state.U
         q = primitives(U, x, gravity)
         w, horizon, move = motion(t, x, q)
-        limits = jnp.minimum(wave_limits(q, x, w, cfl), caps)
+        limits = jnp.minimum(wave_limits(q, x, w, cfl), state.caps)
         if vmax:
             limits = limits.at[0].min(cfl*(x[1]-x[0])/vmax)
         short = limits.min()
@@ -127,93 +140,103 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             needed |= (outer_edge > inner) & (swept | contact)
         first = jnp.where(needed, index, n).min()
         last = jnp.where(needed, index, -1).max()
+        # Center [a, b) on the fast cells, leaving room on each side for
+        # g overlap cells and g guard cells outside the wind source.
         a = jnp.clip((first+last+1-width)//2, source_end+2*g, n-width-2*g)
         b = a+width
-        slow = jnp.where((index < a) | (index >= b), limits, jnp.inf).min()
+        exterior_dt = jnp.where((index < a) | (index >= b), limits, jnp.inf).min()
         remaining = jnp.minimum(stop-t, horizon)
-        large = jnp.minimum(remaining, jnp.minimum(slow, 16*short))
-        local = fits & (first >= a) & (last < b) & (large >= 3*short) & (fraction == 1.)
-        dt = jnp.where(local, large, fraction*jnp.minimum(remaining, short))
+        # The exterior step must span 3 to 16 initial short timesteps.
+        large = jnp.minimum(remaining, jnp.minimum(exterior_dt, 16*short))
+        local = fits & (first >= a) & (last < b) & (large >= 3*short) & (state.fraction == 1.)
+        dt = jnp.where(local, large, state.fraction*jnp.minimum(remaining, short))
         xn = move(dt)
 
         def single():
             final, flux, impulse, loss, _, change, ok = split_step(
                 U, x, xn, dt, src, cooling, transport, gravity, reservoir)
-            cap = .045*dt/change.max(0)
+            cap = THERMAL_TARGET*dt/change.max(0)
             return final, loss, flux[-1]-flux[0], impulse.sum(), change.max(1), cap, 0, 0, ok, rows
 
         def subcycle():
-            # Collapse the interior in the predictor only. The cuts lie in
-            # unchanged overlap cells on either side of the collapsed cell.
+            # The predictor merges [a, b) into one shell. The fine solve
+            # replaces [left, right), including the overlap on both sides.
             left, right = a-g, b+g
-            cut = left+2*g+1
-            # Map coarse faces to the full grid, then full cells back to the predictor.
-            keep = jnp.arange(n-width+2)
-            keep += jnp.where(keep > a, width-1, 0)
-            xc = x[keep]
+            coarse_right = right-(width-1)
+            full_face = jnp.arange(n-width+2)
+            full_face += jnp.where(full_face > a, width-1, 0)
+            coarse_cell = index-jnp.clip(index-a, 0, width-1)
+            xc = x[full_face]
             core = span(U, a, width)
             merged = core.sum(0)
             if gravity[0]:
                 # Preserve gas energy in the proxy cell despite its different potential.
                 phi = potential(span(centers(x), a, width), *gravity)
                 merged = merged.at[2].add(merged[0]*potential(centers(xc)[a], *gravity)-core[:, 0]@phi)
-            coarse = U[keep[:-1]].at[a].set(merged)
+            coarse = U[full_face[:-1]].at[a].set(merged)
             pred, flux, impulse, loss, heat, change, good = split_step(
-                coarse, xc, xn[keep], dt, src[keep[:-1]], cooling, transport, gravity, reservoir)
+                coarse, xc, xn[full_face], dt, src[full_face[:-1]], cooling, transport, gravity, reservoir)
             outer = (index < left) | (index >= right)
-            ci = index-jnp.clip(index-a, 0, width-1)
-            outside = jnp.where(outer, change[:, ci], 0.)
-            pc = outside.max(1)
-            good &= pc.max() <= .05
-            coarse_flux = cuts(flux, heat, left, cut)
+            outer_change = jnp.where(outer, change[:, coarse_cell], 0.)
+            outer_peak = outer_change.max(1)
+            good &= outer_peak.max() <= THERMAL_LIMIT
+            coarse_flux = cuts(flux, heat, left, coarse_right)
 
-            guards = jnp.stack([left-g+jnp.arange(g), cut+jnp.arange(g)])
+            # Interpolate guard states and face positions along the same
+            # trajectory as the predictor, from tau = 0 to tau = dt.
+            guards = jnp.stack([left-g+jnp.arange(g), coarse_right+jnp.arange(g)])
             old, new = coarse[guards], pred[guards]
             xf = span(x, left-g, size+2*g+1)
             wf = (span(xn, left-g, size+2*g+1)-xf)/dt
 
             def substep(s):
-                tau, u, losses, F, push, peak, cap, steps, rejected, shrink, buf = s
-                ghost = old+(tau/dt)*(new-old)
-                full = jnp.concatenate((ghost[0], u, ghost[1]))
-                start = xf+tau*wf
+                ghost = old+(s.tau/dt)*(new-old)
+                full = jnp.concatenate((ghost[0], s.U, ghost[1]))
+                start = xf+s.tau*wf
                 wave = wave_limits(primitives(full, start, gravity), start, wf, cfl).min()
-                h = shrink*jnp.minimum(dt-tau, jnp.minimum(cap.min(), wave))
-                end = xf+(tau+h)*wf
-                updated, ff, dp, dl, dh, change, ok = split_step(
+                h = s.fraction*jnp.minimum(dt-s.tau, jnp.minimum(s.caps.min(), wave))
+                end = xf+(s.tau+h)*wf
+                updated, flux, impulse, loss, heat, change, ok = split_step(
                     full, start, end, h, 0., cooling, transport, gravity, None)
-                pk = change[:, g:-g]
-                ok &= (pk.max() <= .05) & (tau+h > tau)
-                take = (tau+h, updated[g:-g], losses+dl[g:-g], F+cuts(ff, dh, g, g+size),
-                        push+dp[g:-g].sum(), jnp.maximum(peak, pk.max(1)), .045*h/pk.max(0),
-                        steps+1, rejected, 1.)
-                retry = (tau, u, losses, F, push, peak, cap, steps, rejected+1, shrink*.5)
+                # Discard the guards. Only accepted steps advance the history index.
+                updated, loss, change = updated[g:-g], loss[g:-g], change[:, g:-g]
+                ok &= (change.max() <= THERMAL_LIMIT) & (s.tau+h > s.tau)
+                buf = s.rows
                 if buf is not None:
-                    buf = record(buf, used+steps, t+(tau+h), h, 1, updated[g:-g], end[g:-g],
-                                 dl[g:-g], cooling, gravity, reference, left)
-                return (*jax.lax.cond(ok, lambda: take, lambda: retry), buf)
+                    buf = record(buf, used+s.steps, t+(s.tau+h), h, 1, updated, end[g:-g],
+                                 loss, cooling, gravity, reference, left)
+                take = Patch(s.tau+h, updated, s.rad+loss, s.flux+cuts(flux, heat, g, g+size),
+                             s.impulse+impulse[g:-g].sum(), jnp.maximum(s.peaks, change.max(1)),
+                             THERMAL_TARGET*h/change.max(0), s.steps+1, s.retries, 1., buf)
+                retry = s._replace(retries=s.retries+1, fraction=s.fraction*.5, rows=buf)
+                return jax.lax.cond(ok, lambda: take, lambda: retry)
 
-            patch = (0., span(U, left, size), jnp.zeros(size), jnp.zeros((2, 4)), 0., jnp.zeros(2),
-                     span(caps, left, size), 0, 0, 1., rows)
-            tau, uf, lf, Ff, df, pf, cf, steps, rejected, _, buf = jax.lax.while_loop(
-                lambda s: good & (s[0] < dt) & (s[-2] > 2.**-20), substep, patch)
+            patch = Patch(0., span(U, left, size), jnp.zeros(size), jnp.zeros((2, 4)), 0., jnp.zeros(2),
+                          span(state.caps, left, size), 0, 0, 1., rows)
+            fine = jax.lax.while_loop(
+                lambda s: good & (s.tau < dt) & (s.fraction > 2.**-20), substep, patch)
 
-            # Replace both approximate interface transports by the accepted fine integrals.
-            delta = Ff-coarse_flux
-            pred = pred.at[left-1].add(-delta[0]).at[cut].add(delta[1])
-            final = jax.lax.dynamic_update_slice_in_dim(pred[ci], uf, left, axis=0)
-            losses = jax.lax.dynamic_update_slice_in_dim(loss[ci], lf, left, axis=0)
-            cap = jax.lax.dynamic_update_slice_in_dim(.045*dt/outside.max(0), cf, left, axis=0)
-            push = jnp.where(outer, impulse[ci], 0.).sum()+df
-            ok = good & (tau == dt) & valid(primitives(final, xn, gravity))
-            return final, losses, flux[-1]-flux[0], push, jnp.maximum(pc, pf), cap, steps, rejected, ok, buf
+            # Replace the predictor flux at each cut by the fine time integral.
+            # An outward excess leaves the left neighbor and enters the right.
+            delta = fine.flux-coarse_flux
+            pred = pred.at[left-1].add(-delta[0]).at[coarse_right].add(delta[1])
+            final = jax.lax.dynamic_update_slice_in_dim(pred[coarse_cell], fine.U, left, axis=0)
+            losses = jax.lax.dynamic_update_slice_in_dim(loss[coarse_cell], fine.rad, left, axis=0)
+            cap = THERMAL_TARGET*dt/outer_change.max(0)
+            cap = jax.lax.dynamic_update_slice_in_dim(cap, fine.caps, left, axis=0)
+            push = jnp.where(outer, impulse[coarse_cell], 0.).sum()+fine.impulse
+            ok = good & (fine.tau == dt) & valid(primitives(final, xn, gravity))
+            peak = jnp.maximum(outer_peak, fine.peaks)
+            return final, losses, flux[-1]-flux[0], push, peak, cap, fine.steps, fine.retries, ok, fine.rows
 
         result = jax.lax.cond(local, subcycle, single) if fits else single()
         final, loss, flux, push, peak, cap, steps, rejected, ok, rows = result
-        ok &= (t+dt > t) & (peak.max() <= .05)
-        take = State(t+dt, xn, final, rad+loss, out+flux, force+push, count+1, fine+steps,
-                     retries+rejected, jnp.maximum(peaks, peak), cap, 1.)
-        retry = state._replace(retries=retries+rejected+1, fraction=fraction*.5)
+        ok &= (t+dt > t) & (peak.max() <= THERMAL_LIMIT)
+        take = State(t+dt, xn, final, state.rad+loss, state.out+flux, state.force+push,
+                     state.steps+1, state.substeps+steps, state.retries+rejected,
+                     jnp.maximum(state.peaks, peak), cap, 1.)
+        # A failed synchronization rolls back both levels and retries on one clock.
+        retry = state._replace(retries=state.retries+rejected+1, fraction=state.fraction*.5)
         if rows is not None:
             rows = record(rows, used+steps, t+dt, dt, 0, final, xn, loss, cooling, gravity, reference,
                           source_end=source_end)

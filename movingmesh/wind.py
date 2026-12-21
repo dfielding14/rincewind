@@ -10,10 +10,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from .advance import State, timestepper
-from .history import BATCH, COLUMNS, history_file, tracer_contact
+from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
-from .mesh import inflow_focus, mesh, redistribute
-from .physics import GAMMA, Cooling, Transport, cooling_flow, potential
+from .mesh import grid, redistribute, stationary, tracer_contact
+from .physics import GAMMA, Cooling, Transport, potential
 from .radial import centers, primitives, volumes
 from .riemann import conserved
 
@@ -25,25 +25,56 @@ def contact_law(power, density_scale, omega):
     return c**(1/(5-omega)), eta
 
 
-def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., sonic=None, vc=1., rho0=1., p0=.0025,
+def density_reference(profile, rin, rout):
+    """Tabulate undisturbed inflow density for comparison on the moving grid."""
+    density = jnp.asarray(profile(np.geomspace(rin, rout, 1025))[:, 0])
+
+    def reference(r):
+        u = jnp.log(r/rin)*(len(density)-1)/np.log(rout/rin)
+        j = jnp.clip(u.astype(int), 0, len(density)-2)
+        return density[j] + (u-j)*(density[j+1]-density[j])
+
+    return reference
+
+
+def initial_state(x, q, gravity, rsrc, mdot, pdot, power):
+    """Shell integrals of mass, momentum, total energy and wind mass."""
+    n = len(q)
+    volume = volumes(x)
+    r = centers(x)
+    phi = potential(r, *gravity)
+    gas = conserved(jnp.asarray(q), GAMMA)
+    gas = gas.at[:, 2].add(gas[:, 0]*phi)
+    U = volume[:, None]*jnp.column_stack((gas, jnp.zeros(n)))
+    state = State(0., x, U, jnp.zeros(n), jnp.zeros(4), 0., 0, 0, 0,
+                  jnp.zeros(2), jnp.full(n, jnp.inf), 1.)
+    if not mdot:
+        return state, jnp.zeros_like(U)
+
+    # Uniform volume injection. Each unit of new mass also carries local Phi.
+    weight = jnp.where(r < rsrc, volume, 0.)
+    rates = weight[:, None]/weight.sum()*jnp.array([mdot, pdot, power, mdot])
+    return state, rates.at[:, 2].add(rates[:, 0]*phi)
+
+
+def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
+    Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
     """
     off = mdot == pdot == power == 0
-    if sonic is not None and inflow:
-        raise ValueError("Specify either a sonic radius or a subsonic inflow rate")
-    if not (np.isfinite([mdot, pdot, power, inflow, vc, rho0, p0, rin, rsrc, rout, end, cfl]).all()
+    if not (np.isfinite([mdot, pdot, power]).all()
             and (off or (mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)))):
         raise ValueError("Use all-zero injection or positive wind mass and energy with 0 <= pdot <= sqrt(2 mdot power)")
-    if not (0 < rin < rsrc < rout and 0 < cfl <= .5 and end > 0
+    if not (0 < rin < rsrc < rout < np.inf and 0 < cfl <= .5 and 0 < end < np.inf
             and isinstance(n, (int, np.integer)) and n >= 16 and isinstance(frames, (int, np.integer)) and frames >= 1
-            and inflow >= 0 and rho0 > 0 and p0 > 0):
+            and 0 < rho0 < np.inf and 0 < p0 < np.inf):
         raise ValueError("Check radii, atmosphere, resolution, end time and CFL")
     if not callable(conductivity) and not 0 <= conductivity < np.inf:
         raise ValueError("Conductivity must be nonnegative and finite")
@@ -56,110 +87,35 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., sonic=None, vc=1., rho0
     transport = None
     if conductivity or diffusivity or spitzer:
         transport = Transport(conductivity, diffusivity, spitzer, saturation)
+    if fixed and field_cells:
+        raise ValueError("A stationary grid cannot track the Field length")
     if field_cells and (cooling is None or transport is None):
         raise ValueError("On-the-fly refinement needs cooling and conduction")
-    if not 0 <= inflow_cells < np.inf or (inflow_cells and sonic is None and not inflow):
+    if not 0 <= inflow_cells < np.inf or (inflow_cells and sonic is None):
         raise ValueError("inflow_cells requires a cooling flow and a nonnegative finite target")
-    if sonic is not None:
-        ambient, density_scale, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
-    elif inflow:
-        ambient, density_scale = cooling_flow(rin, rout, vc, inflow, cooling)
-    if inflow:
-        # Compare shocked gas with the initial flow at its current radius.
-        density = jnp.asarray(ambient(np.geomspace(rin, rout, 1025))[:, 0])
 
-        def reference(r):
-            u = jnp.log(r/rin)*(len(density)-1)/np.log(rout/rin)
-            j = jnp.clip(u.astype(int), 0, len(density)-2)
-            return density[j] + (u-j)*(density[j+1]-density[j])
-        omega = 1.5
+    if sonic is None:
+        profile, inflow, vc = None, 0., 0.
+        reference, density_scale, omega = rho0, rho0, 0.
     else:
-        vc, density_scale, omega = 0., rho0, 0.
-        reference = rho0
-    coeff, eta = contact_law(power, density_scale, omega)
-    if coeff*end**eta >= rout:
-        raise ValueError("Analytic contact leaves the grid. Increase rout or reduce end")
+        profile, density_scale, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
+        reference, omega = density_reference(profile, rin, rout), 1.5
 
-    # The early similarity solution starts at zero with infinite speed.
-    guard = rsrc + min(rsrc, .1*(rout-rsrc))
-    focus = rc = None
-    if inflow_cells:
-        rc, focus = inflow_focus(ambient, rin, rout, cooling, inflow_cells)
-        if rc is not None and rc > rsrc:
-            guard = min(guard, .5*(rsrc+rc))
-    # Borrow from the free wind if the transition is inside the fixed source.
-    # Coarsening the supersonic sink here can exhaust its internal energy.
-    extra = n//8 if rc is not None and rc <= rsrc and not off else 0
-
-    def graded(radius):
-        return mesh(n, rin, rsrc, rout, radius, sonic=sonic is not None, source_extra=extra)
-
-    base = jnp.geomspace(rin, rout, n+1) if off else graded(guard)
-    x0 = base
-    if focus is not None:
-        if off:
-            x0 = focus(base)
-        elif rc <= rsrc:
-            ns = int(jnp.count_nonzero(base < rsrc))
-            x0 = base.at[:ns+1].set(focus(base[:ns+1], fraction_limit=extra/ns))
-            focus = None
-        else:
-            x0 = focus(base, n//2)
-    r = centers(x0)
-    q0 = ambient(np.asarray(r)) if inflow else np.tile([rho0, 0., p0], (n, 1))
-    boundary = None
-    if inflow:
-        # Preserve the reflecting source of the original rate-selected wind example.
-        boundary = reservoir(ambient, x0, q0, vc, inflow, cooling,
-                             stationary=off, absorb=off or sonic is not None)
+    x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off)
+    r = np.asarray(centers(x))
+    q = profile(r) if profile else np.tile([rho0, 0., p0], (n, 1))
+    boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off) if profile else None
     if perturb is not None:
-        q0 = perturb(np.asarray(r), q0.copy())
-    phi = potential(r, vc, rout)
-    gas = conserved(jnp.asarray(q0), GAMMA)
-    gas = gas.at[:, 2].add(gas[:, 0]*phi)
-    U0 = volumes(x0)[:, None]*jnp.column_stack((gas, jnp.zeros(n)))
-    start = (guard/coeff)**(1/eta) if not off else np.inf
+        q = perturb(r, q.copy())
 
-    def analytic(t):
-        speed = jnp.where(t < start, 0., eta*coeff*jnp.maximum(t, start)**(eta-1))
-        return jnp.maximum(guard, coeff*t**eta), speed
-
-    if off:
-        def motion(t, x, q):
-            return jnp.zeros_like(x), jnp.inf, lambda dt: x
-    elif field_cells:
-        motion = redistribute(x0, rsrc, analytic, cooling, transport, reference, field_cells, cooling_cells, focus)
-    else:
-        shape = (graded(rout)-base)/(rout-guard)
-
-        initial = x0 if focus is None else base
-
-        def target(radius):
-            edges = initial + shape*(radius-guard)
-            return edges if focus is None else focus(edges, n//2)
-
-        def motion(t, x, q):
-            def move(dt):
-                return target(analytic(t+dt)[0])
-            radius, speed = analytic(t)
-            # Differentiate the regraded trajectory for the relative-velocity CFL.
-            w = shape*speed if focus is None else jax.jvp(target, (radius,), (speed,))[1]
-            return w, jnp.where(t < start, start-t, jnp.inf), move
-
-    times = np.linspace(0., end, frames+1)
-    # Redistribution brings more of the mesh into the subcycled shell.
-    width = n//2 if field_cells else n//3
-    if off:
-        src, vmax = jnp.zeros_like(U0), 0.
-    else:
-        weight = jnp.where(r < rsrc, volumes(x0), 0.)
-        src = weight[:, None]/weight.sum() * jnp.array([mdot, pdot, power, mdot])
-        src = src.at[:, 2].add(src[:, 0]*phi)
-        vmax = np.sqrt(2*power/mdot)
     gravity = (vc, rout)
+    state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
+    motion = stationary if off or fixed else redistribute(
+        x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus)
+    width = n//2 if field_cells else n//3
+    vmax = 0. if off else np.sqrt(2*power/mdot)
     step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width)
-    state = State(0., x0, U0, jnp.zeros(n), jnp.zeros(4), 0., 0, 0, 0,
-                  jnp.zeros(2), jnp.full(n, jnp.inf), 1.)
+    times = np.linspace(0., end, frames+1)
     snapshots = []
     for state, seconds in integrate(times, state, step, history):
         _, edges, U, rad, out, force, steps, fine, retries, peaks, *_ = state
@@ -167,7 +123,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, inflow=0., sonic=None, vc=1., rho0
         snapshots.append((edges, q, U, rad, out, force, steps, fine, retries, tracer_contact(edges, q[:, 3])))
     result = snapshot_data(times, snapshots, src, cfl, seconds, peaks)
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
-    return dict(diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
+    coeff, eta = contact_law(power, density_scale, omega)
+    return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
                 field_cells=field_cells, cooling_cells=cooling_cells, inflow_cells=inflow_cells,
                 inflow_cut=np.nan if rc is None else rc, analytic=coeff*times**eta,
                 inflow=inflow, sonic=np.nan if sonic is None else sonic, rho0=rho0, injection=np.array([mdot, pdot, power]),
@@ -225,17 +182,12 @@ def snapshot_data(times, rows, src, cfl, seconds, peaks):
     return dict(**data, t=times, seconds=seconds, cfl=cfl, thermal_peak=peaks, radiated=radiated, residual=net)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
-    parser.add_argument("--mdot", type=float, help="Mass injected per unit time")
-    parser.add_argument("--pdot", type=float, help="Outward radial momentum injected per unit time")
-    parser.add_argument("--power", type=float, help="Injected kinetic plus thermal power")
-    parser.add_argument("--inflow", type=float, help="Inward mass rate, zero for uniform gas")
-    parser.add_argument("--sonic", type=float, help="Sonic radius of the steady cooling flow")
-    parser.add_argument("--no-wind", action="store_true", help="Turn off injection and hold the grid fixed")
-    for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout", "end", "cfl", "conductivity"):
+def numerical_options(parser):
+    """Shared CLI options for the dimensional and scaled wind sources."""
+    parser.add_argument("--fixed", action="store_true", help="Use a stationary reference grid")
+    for key in ("end", "cfl", "conductivity"):
         parser.add_argument("--"+key, type=float)
-    parser.add_argument("--diffusivity", type=float, help="Constant D in kappa_mix = rho cp D")
+    parser.add_argument("--diffusivity", type=float, help="El-Badry D in kappa_mix = rho D")
     parser.add_argument("--spitzer", type=float, help="Coefficient of T^(5/2) in code units")
     parser.add_argument("--saturation", type=float, nargs="?", const=.3,
                         help="Limit only Spitzer heat flux to 5 phi rho T^(3/2), optional phi (default 0.3)")
@@ -245,6 +197,18 @@ if __name__ == "__main__":
                         help="Cells per local cooling length through the shocked layer with --field-cells (default 16)")
     parser.add_argument("--n", type=int, help="Number of spherical shells")
     parser.add_argument("--frames", type=int, help="Number of output intervals")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    parser.add_argument("--mdot", type=float, help="Mass injected per unit time")
+    parser.add_argument("--pdot", type=float, help="Outward radial momentum injected per unit time")
+    parser.add_argument("--power", type=float, help="Injected kinetic plus thermal power")
+    parser.add_argument("--sonic", type=float, help="Sonic radius of the steady cooling flow")
+    parser.add_argument("--no-wind", action="store_true", help="Turn off injection and hold the grid fixed")
+    for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout"):
+        parser.add_argument("--"+key, type=float)
+    numerical_options(parser)
     parser.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")
     parser.add_argument("--exponent", type=float, default=0.)
     parser.add_argument("--cutoff", type=float, default=.0025)

@@ -2,59 +2,96 @@
 
 The `wind-1d` branch evolves a continuously driven wind in concentric spherical shells. The same adaptive two-level scheduler handles a static medium and a gravitational cooling flow. It uses double-precision JAX, PLM, moving-face HLLC fluxes with an HLLE fallback for nonphysical star states, RK2 hydro, exact piecewise cooling and SDIRK2 conduction. The full multidimensional code lives on `main`.
 
+For a first reading, start with [the wind rates](movingmesh/bubble.py) and [the initial state](movingmesh/wind.py). One step in [advance.py](movingmesh/advance.py) combines [mesh motion](movingmesh/mesh.py), [radial fluxes and gravity](movingmesh/radial.py), and [cooling and conduction](movingmesh/physics.py).
+
 ## Formation of a radiative shell
 
-A steady wind expands into uniform gas. At $t=0.05$ the forward shock has compressed the gas to about $4.6$ times the ambient density. By $t=0.11$ the swept-up gas has cooled into a thin shell with a peak density of $266$ times ambient. The shocked wind inside stays hot and nearly uniform in pressure.
+A wind expanding into uniform gas drives a forward shock. At $t=0.05$ the peak density outside the source is $3.95\rho_0$. By $t=0.20$ the swept-up gas has radiated much of its thermal energy. The density reaches $428\rho_0$ in a thin shell surrounding the hot shocked wind.
 
 ![Density, temperature, pressure and radial velocity at six times. A close-up at the final time shows the cold shell between the hot wind and the forward shock.](examples/profiles.png)
 
-Each color on the left marks a time labeled above the corresponding density peak. The right column shows the shell at $t=0.70$ relative to the radius $R_{\rm cd}$ where half the mass comes from the wind. The shaded cold shell spans 51 of the 512 cells and just 0.30% of the forward shock radius. The temperature bump between the shell and the dashed line traces gas cooling behind the forward shock.
+Each color on the left marks a time labeled above the corresponding density peak. The right column shows the shell at $t=0.70$ relative to the radius $R_{\rm cd}$ where half the mass comes from the wind. The shaded cold shell spans 12 of the 128 cells and just 0.30% of the forward shock radius. The temperature bump between the shell and the dashed line traces gas cooling behind the forward shock.
 
 [Reproduce the figure](#resolving-a-cold-interface) with the fast-cooling run and [plotting script](examples/profiles.py). All quantities are in code units.
 
 ## A wind in a cooling flow
 
-The same wind now expands into a steady, subsonic inflow in a truncated isothermal potential. The dashed curves on the left show the initial atmosphere. The lower left panel uses a linear velocity scale near zero and a logarithmic scale at larger speeds so both infall and outflow are visible.
+The wind encounters a transonic cooling flow with $R_{\rm sonic}=10R_\star$. The initial inflow (dashed) has already cooled near the source. The wind first drives a shock through this cold gas and then into the hot halo.
 
-![Density, temperature, pressure and radial velocity at six times in a cooling flow. The final close-up shows a thin cold shell followed by a broad layer of shocked halo gas.](examples/inflow_profiles.png)
+![The expanding wind in a transonic inflow at six times, with a close-up of the contact and shocked gas.](examples/inflow_profiles.png)
 
-As the shell sweeps into less dense gas, its peak density falls from 106 at $t=0.10$ to 21 at $t=0.30$. Even then, it is 178 times the initial density at the same radius. The cold shell moves outward at $v_r=1.24$ while gas at $r=0.46$, just ahead of the forward shock, still flows inward at $v_r=-0.017$.
-
-To reproduce this example after [installation](#run-a-pair), use the [tabulated cooling curve](examples/inflow.dat) from the inflow benchmark. It has weak cooling near the initial halo temperature $T=0.06$ and strong cooling behind the shock. The conductivity is ten times that of the uniform example.
-
-```sh
-uv pip install matplotlib
-.venv/bin/python -m movingmesh.wind --n 512 --inflow .005 --vc .3 \
-    --table examples/inflow.dat --conductivity 1e-4 --cfl .175 \
-    --field-cells 4 --cooling-cells 16 --end .3 --frames 150 --out output/inflow.npz
-.venv/bin/python examples/profiles.py --inflow
-```
-
-The last command writes `output/inflow_profiles.png`.
+At $t=2.1R_\star/v_{\rm circ}$ the wind contact is at $5.02R_\star$. The cold layer around it spans 25 of 256 cells. A broad region of hot swept-up gas separates it from the forward shock near $6.8R_\star$. The existence of cold gas near the contact alone tells us little about whether newly shocked gas cools. The amount of radiation in this example is particularly sensitive to resolution.
 
 ## Run a pair
 
-From this directory with Python 3.11 or newer, install in a separate environment. These two runs share the wind, cooling curve and conductivity.
+Install with Python 3.11 or newer. These examples launch winds in uniform gas and in a cooling flow selected by its sonic radius.
 
 ```sh
 uv venv --python 3.12
 uv pip install -e .
 .venv/bin/python -m movingmesh.wind --conductivity 1e-5 --out output/uniform.npz
-.venv/bin/python -m movingmesh.wind --conductivity 1e-5 --inflow .003 --out output/flow.npz
+.venv/bin/python -m movingmesh.wind --sonic .1 --rin .05 --rsrc 1 --rout 100 --vc 1 \
+    --amplitude 1 --cutoff .0158113883008419 --mdot 1 --pdot 0 --power 10 --out output/flow.npz
 ```
 
-All quantities use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256 shells, $0.01\le r\le3$, $t_{\rm end}=1$ and 50 output intervals. Set `--rin`, `--rout`, `--n`, `--end` and `--frames` to change these. Use a domain large enough to contain the forward shock.
+Use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256 shells, $0.01\le r\le 3$, $t_{\rm end}=1$ and 50 output intervals. Choose a domain large enough to contain the forward shock. Both commands write snapshots and a per-step history.
+
+## Dimensionless winds
+
+[The dimensionless driver](movingmesh/bubble.py) runs one case at a time. Its three positional arguments are
+
+$$
+S=\frac{R_{\rm sonic}}{R_\star},\qquad
+\mathcal E=\frac{\dot E_{\rm w}}{\dot M_{\rm cf}v_{\rm circ}^2},\qquad
+\mathcal V=\frac{v_{\rm w}}{v_{\rm circ}}.
+$$
+
+We set $R_\star=v_{\rm circ}=\Lambda(T_{\rm vir})=1$, $r_{\rm in}=0.05R_\star$, $r_t=100R_\star$ and $T_{\rm vir}=v_{\rm circ}^2/2$. The gas cools with $\Lambda=(T/T_{\rm vir})^\alpha$ down to $10^{-1.5}T_{\rm vir}$. The default slope is $-2/3$. Once the steady flow fixes $\dot M_{\rm cf}$, the wind supplies
+
+$$
+\dot M_{\rm w}=\frac{2\mathcal E}{\mathcal V^2}\dot M_{\rm cf},\qquad
+\dot p_{\rm dir}=f_p\dot M_{\rm w}v_{\rm w},\qquad
+\dot E_{\rm th}=(1-f_p^2)\dot E_{\rm w}.
+$$
+
+The default $f_p=0$ injects all the power as heat. Set `--fp 1` to inject all of it as kinetic energy. To reproduce the transonic figure, use
+
+```sh
+.venv/bin/python -m movingmesh.bubble 10 30 8 --n 256 --end 2.1 --frames 80 \
+    --diffusivity 5e-5 --spitzer 2e-4 --saturation .3 --inflow-cells 1 \
+    --field-cells 2 --cooling-cells 8 --out output/inflow.npz
+uv pip install matplotlib
+.venv/bin/python examples/profiles.py --inflow
+```
+
+The driver saves one archive per invocation. Use a different `--out` for each run. For a wind-off control set $\mathcal E=0$, keeping the inflow, cooling, transport and output times the same. In Python, `bubble` accepts the numerical options of `simulate`, including `history` for a per-step file.
+
+```python
+from movingmesh.bubble import bubble, compare
+
+# A continuously driven wind that turns around and falls back.
+settings = dict(sonic=4, speed=2, fp=1, alpha=0, end=6, frames=120, n=192)
+wind = bubble(energy=10, **settings)
+control = bubble(energy=0, **settings)
+excess_radiation, ambient_momentum_change = compare(wind, control)
+```
+
+`compare` subtracts the control's cumulative radiation and the change in its radial momentum. The wind run counts only the ambient mass in each cell, $p_{\rm amb}=\sum_i (m_i-m_{\rm w,i})v_i$. This measures momentum still on the grid. Gravity, pressure forces and gas crossing the boundaries all contribute to its evolution. Excess radiation can exceed the injected energy if the wind changes how much gravitational energy the inflow releases.
+
+### Does the grid follow a stalled wind?
+
+For $\alpha=0$, $\mathcal V=2$ and no heat transport, compare a 192-cell moving mesh with a 384-cell stationary one. The table gives the first maximum of the half-wind radius in units of $R_\star$. Both winds remain on throughout the calculation.
+
+| $S$ | $\mathcal E$ | $f_p$ | $t_{\rm end}v_{\rm circ}/R_\star$ | Moving | Fixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.1 | 4 | 0 | 10 | 1.16 | 1.15 |
+| 4 | 10 | 1 | 6 | 1.70 | 1.65 |
+
+In the first case the bubble retreats into the source and emerges again. In the second, the wind contact first returns to $R_\star$ at $t v_{\rm circ}/R_\star=5.56$ and $5.33$, respectively. At turnaround the net outward ram and pressure forces are smaller than the weight of the shell. The cold shell contains both wind and halo gas. Its mass centroid and the half-wind radius need not coincide.
 
 ## Check the installation
 
-Run `.venv/bin/python examples/validate.py` to reproduce two 128-cell calculations from launch. Both use the moving mesh with two tracked edges and write temporary histories. The uniform run uses the default cooling curve. The inflow run uses a tabulated curve with weak cooling near the starting halo temperature and strong cooling in shocked gas so a cold shell forms during the test.
-
-| Ambient gas | Averaging interval | Contact power | Shock power |
-| --- | --- | ---: | ---: |
-| Uniform | $0.5<t\le0.7$ | 0.14261 | 0.30787 |
-| Inflow | $0.2<t\le0.3$ | 0.18368 | 0.26665 |
-
-The wind power is one. The example checks the measured powers against these numerical reference values to within 2% and verifies the thermal limit, conservation and integrated history. The tolerance allows for platform differences. It does not estimate the physical error.
+Run `.venv/bin/python examples/validate.py` to check heat fluxes and reproduce the uniform radiative shell from launch. Between $t=0.5$ and $0.7$ the mean contact and forward-shock powers are approximately 0.143 and 0.309 for unit injected power. The 2% tolerance checks reproducibility at 128 cells. The second check follows a continuously driven shell through turnaround and back into the source, requiring the moving face to remain within one cell of the exterior contact. Physical convergence needs a resolution study.
 
 ## Wind source
 
@@ -65,12 +102,12 @@ v_{\rm inj}=\dot p/\dot M,\qquad
 L_{\rm th}=L-\dot p^2/(2\dot M)\ge0.
 $$
 
-Set `--pdot 0` for purely thermal driving. The original uniform and rate-selected wind examples use a reflecting inner edge. Sonic-radius models and wind-off inflows allow accretion through the inner edge. The flux crossing `rsrc` emerges from the solution and can differ from the source rates because of storage, pressure forces, gravity and cooling. A passive mass fraction marks injected gas. All gas in a shell shares one temperature and one cooling law.
+Set `--pdot 0` for purely thermal driving. Uniform gas has a reflecting inner edge. Cooling flows allow accretion through the inner edge. The flux crossing `rsrc` emerges from the solution and can differ from the source rates because of storage, pressure forces, gravity and cooling. A passive mass fraction marks injected gas. All gas in a shell shares one temperature and one cooling law.
 
 ## Ambient gas
 
-* With neither inflow option the gas starts at rest with `--rho0 1 --p0 .0025`, gravity is off and the outer edge is transmissive. The default ambient temperature is at the cooling cutoff. Hotter initial gas can cool.
-* With positive `--inflow`, its value is the inward mass rate $\dot M_{\rm in}$. The potential is a singular isothermal sphere with circular speed `--vc 1`, truncated at $r_t=$ `rout`. Inside, $\Phi=v_{\rm circ}^2[\ln(r/r_t)-1]$. Outside, $\Phi=-v_{\rm circ}^2 r_t/r$. The grid excludes $r=0$.
+* Without `--sonic` the gas starts at rest with `--rho0 1 --p0 .0025`, gravity is off and the outer edge is transmissive. The default ambient temperature is at the cooling cutoff. Hotter initial gas can cool.
+* With `--sonic`, specify the sonic radius. The potential is a singular isothermal sphere with circular speed `--vc 1`, truncated at $r_t=$ `rout`. Inside, $\Phi=v_{\rm circ}^2[\ln(r/r_t)-1]$. Outside, $\Phi=-v_{\rm circ}^2 r_t/r$. The grid excludes $r=0$.
 
 For the inflow, we solve the steady equations before switching on the wind and conduction,
 
@@ -81,11 +118,11 @@ v\frac{d\ln(P/\rho^\gamma)}{dr}
 =-(\gamma-1)\frac{\rho^2\Lambda(T)}{P}.
 $$
 
-For the rate-selected subsonic solution we impose $T(r_t)=2v_{\rm circ}^2/3$ and $d\ln T/d\ln r=0$ at `rin`. These are modeling choices. Initialization fails if the solver cannot find a hot, subsonic solution throughout the domain. During evolution the outer reservoir supplies the specified mass flux and the initial outer entropy. The interior supplies the pressure. Gas moving outward at the outer face can leave the grid.
+During evolution the outer reservoir supplies the derived mass flux and the initial outer entropy. The interior supplies the pressure. Gas moving outward at the outer face can leave the grid.
 
 ### Sonic radius and wind-off controls
 
-Use `--sonic` instead of `--inflow` to prescribe $R_{\rm sonic}$ in radius units. We integrate both ways from the regular accreting sonic point and shoot for $B(r_t)=0$, where $B=v_r^2/2+\gamma P/[(\gamma-1)\rho]+\Phi$. This finite-radius condition fixes the inflow rate, stored as `inflow`. The sonic point can lie below `rin` for a fully subsonic grid. When the supersonic gas reaches $T_{\rm cut}$, the continuation is isothermal, with compressional heating radiated at the cutoff. A regular solution need not exist for every cooling curve or sonic radius.
+We integrate both ways from the regular accreting sonic point and shoot for $B(r_t)=0$, where $B=v_r^2/2+\gamma P/[(\gamma-1)\rho]+\Phi$. This finite-radius condition fixes the inflow rate, stored as `inflow`. The sonic point can lie below `rin` for a fully subsonic grid. When the supersonic gas reaches $T_{\rm cut}$, the continuation is isothermal, with compressional heating radiated at the cutoff. A regular solution need not exist for every cooling curve or sonic radius.
 
 ```sh
 .venv/bin/python -m movingmesh.wind --no-wind --sonic 1 --rin .05 --rsrc 1 --rout 100 \
@@ -96,7 +133,7 @@ Use `--sonic` instead of `--inflow` to prescribe $R_{\rm sonic}$ in radius units
 
 `--no-wind` sets all three injection rates to zero. The grid stays fixed while gas flows through it. Its default spacing is logarithmic. Supersonic gas exits freely at the inner face. For subsonic accretion a Riemann solve against the steady inner state supplies the incoming acoustic characteristic. The sink cannot inject gas.
 
-For a stationary inflow we reconstruct perturbations about the steady profile and integrate its radial force from the momentum flux difference. For a single power law the steady shell luminosity is $L_i=\dot M_{\rm in}(B_{i+1/2}-B_{i-1/2})$. We transfer this part of the advected power from the hydro step to the cooling step. In hot cells $L_i$ sets the volume quadrature for $\rho^2\Lambda$, including the cell crossing the cutoff. For a nonzero slope we evaluate the net heating and cooling at the midpoint of each thermal half-step. In cold cells the available thermal energy limits the loss. The two steps conserve energy together. The reference profiles are never copied back over the evolving gas.
+For a wind-off inflow we reconstruct perturbations about the steady profile and integrate its radial force from the momentum flux difference. For a single power law the steady shell luminosity is $L_i=\dot M_{\rm in}(B_{i+1/2}-B_{i-1/2})$. We transfer this part of the advected power from the hydro step to the cooling step. In hot cells $L_i$ sets the volume quadrature for $\rho^2\Lambda$, including the cell crossing the cutoff. For a nonzero slope we evaluate the net heating and cooling at the midpoint of each thermal half-step. In cold cells the available thermal energy limits the loss. The two steps conserve energy together. The reference profiles are never copied back over the evolving gas.
 
 `examples/steady.py` checks both the unperturbed solution and a 1% isobaric density pulse centered at $20R_\star$. The example uses $\Lambda=(T/T_{\rm vir})^\alpha$ above $T_{\rm cut}=10^{-1.5}T_{\rm vir}$, with $T_{\rm vir}=v_{\rm circ}^2/2$ and $\alpha=0$ by default. The default duration is twice $t_{\rm adv}=\int_{r_{\rm in}}^{r_t}dr/|v_r|$. Use `--sonic` values 0.025, 0.1, 1, and 10 with $R_\star=v_{\rm circ}=1$. The first is subsonic throughout the grid. The second crosses inside the source region. The last two cool to the cutoff inside the grid. Long runs of the example save snapshots without a per-step history.
 
@@ -104,27 +141,29 @@ The roundoff balance applies to fixed-grid, nonconducting controls with a single
 
 ## Mesh and contact
 
-For a reference density $\rho=K r^{-\omega}$, the energy-driven thin-shell solution gives the mesh trajectory ([Geen & de Koter, Appendix A](https://doi.org/10.1093/mnras/stab3245)),
+For a reference density $\rho=K r^{-\omega}$, the energy-driven thin-shell solution gives a comparison radius ([Geen & de Koter, Appendix A](https://doi.org/10.1093/mnras/stab3245)),
 
 $$
 R_a=Ct^\eta,\quad \eta=\frac{3}{5-\omega},\quad
 C^{5-\omega}=\frac{(3-\omega)L}{2\pi K\eta[(4-\omega)\eta-1](1+2\eta)}.
 $$
 
-For a uniform medium, $\omega=0$, $K=\rho_0$ and $R_a^5=125 L t^3/(154\pi\rho_0)$. For the cooling flow we use the subsonic scaling of [Stern et al.](https://arxiv.org/abs/1906.07737), $\omega=3/2$ and $K=[\dot M_{\rm in}v_{\rm circ}^2/(4\pi\Lambda(2v_{\rm circ}^2/3))]^{1/2}$. This approximation guides the mesh. The initial gas profile comes from the steady equations above.
+For a uniform medium, $\omega=0$, $K=\rho_0$ and $R_a^5=125 L t^3/(154\pi\rho_0)$. For the cooling flow we use the subsonic scaling of [Stern et al.](https://arxiv.org/abs/1906.07737), $\omega=3/2$ and $K=[\dot M_{\rm in}v_{\rm circ}^2/(4\pi\Lambda(2v_{\rm circ}^2/3))]^{1/2}$. We save $R_a$ as `analytic` for comparison. Because it neglects gravity, pressure confinement and radiative losses, it can leave the box while the actual bubble remains near the source.
 
-Face `n//2` waits at a finite starting radius (0.08 by default) until $R_a$ catches up, avoiding a singular initial speed. The other moving faces stretch between fixed boundaries and this face. Fluxes use the exact swept volumes of the shells. The trajectory neglects inflow, gravity, ambient pressure and energy losses from the hot interior. Gas crosses the face freely. Compare `analytic` with `contact`, the outermost downward crossing of 50% wind by mass, interpolated between shell centroids. It is NaN until such a crossing exists.
+**Measured contact.** The outermost downward crossing of a wind mass fraction of one half defines $R_{\rm cd}$, interpolated between shell centroids. The saved `contact` is NaN without a crossing. A crossing inside $R_\star$ does not identify an external bubble.
 
-**Initial grading.** The number of cells is fixed within a run. On each side of the moving face let $s$ increase uniformly in shell index from 0 at the face to 1 at the fixed boundary. The fraction of that radial interval covered is
+The central moving face $c$ (index `n//2`) follows the gas at this crossing. To correct for numerical drift, it also moves toward the measured position over two local cell crossing times,
 
 $$
-g(s)=f s+(1-f)s^4,\qquad
-f_{\rm inner}=0.10,\quad f_{\rm outer}=0.04.
+w_c=v_{\rm cd}+\mathrm{clip}\left(\frac{R_{\rm cd}-c}{\tau},-a,a\right),
+\qquad a=|v_{\rm cd}|+c_s,\qquad \tau=2\Delta r/a.
 $$
 
-The inner interval runs to `rsrc` and the outer interval to `rout`. By default this grading stretches with the predicted radius. The optional redistribution below uses the same swept-face fluxes to concentrate cells at the measured cooling layer.
+This velocity can reverse sign. During launch and fallback we keep a buffer of $0.05\min(R_\star,r_t-R_\star)$ outside the source. Without an exterior crossing the face returns to this buffer. The other faces stretch on either side of $c$ and relax toward a quartic grading with equal spacing on both sides of the contact. Fluxes use the exact swept volumes. When [thermal refinement](#resolving-a-cold-interface) is active, a cooling layer can take priority over the material contact.
 
-**Ambient inflow.** Set `--inflow-cells` ($N_{\rm in}$) to concentrate faces where the initial inflow reaches $T_{\rm cut}$. This works with either mesh trajectory and with stationary controls, even without conduction. Hot profiles that never reach the cutoff keep their usual mesh. At the cutoff radius $r_c$ we request
+**Stationary reference.** Set `--fixed` on a powered wind and omit `--field-cells`. The exterior grid is logarithmic in a cooling flow and uniform in a static atmosphere. The source, boundary conditions and hydrodynamic update are the same as for a moving run. Check the actual widths near the contact and forward shock. A fixed grid with more total cells can still be much coarser at the interface.
+
+**Ambient inflow.** Set `--inflow-cells` ($N_{\rm in}$) to concentrate faces where the initial inflow reaches $T_{\rm cut}$. This works with moving and stationary grids, even without conduction. Hot profiles that never reach the cutoff keep their usual mesh. At the cutoff radius $r_c$ we request
 
 $$
 \Delta r \simeq \frac{|v_r| T_{\rm cut}}{N_{\rm in}(\gamma-1)\rho\Lambda(T_{\rm cut}^+)}.
@@ -138,15 +177,15 @@ A cold radiative shock can have a velocity jump much larger than its sound speed
 
 The radiative energy loss per volume is $\rho^2\Lambda(T)$. Use `--amplitude 3 --exponent 0 --cutoff .0025` for $\Lambda=A T^\alpha$ above the cutoff, or `--amplitude 0` to disable cooling in a uniform run. Alternatively, pass `--table file.dat` with two whitespace-separated columns of increasing positive temperatures and positive rates. Each interval is a power law. The final slope extends to higher temperatures. Cooling stops at the first temperature and never heats colder gas. Each isochoric cooling step integrates through all crossed intervals.
 
-Three additive heat transport terms are available. Each defaults to zero. With $T=P/\rho$ and $c_p=\gamma/(\gamma-1)$, the flux is
+Three additive heat transport terms are available. Each defaults to zero. With $T=P/\rho$, the flux is
 
 $$
-q=-(\kappa+\rho c_p D)\,\partial_r T+q_{\rm Sp},\qquad
+q=-(\kappa+\rho D)\,\partial_r T+q_{\rm Sp},\qquad
 q_{\rm cl}=-\kappa_0 T^{5/2}\partial_r T.
 $$
 
 * `--conductivity` supplies $\kappa$, either a constant or a function of $(T,v_r,r)$ in Python.
-* `--diffusivity` supplies a constant enthalpy diffusivity $D$ in length squared per time. It transports heat only. At fixed uniform density the corresponding temperature diffusivity is $\gamma D$.
+* `--diffusivity` supplies $D$ in length squared per time, in the [El-Badry et al. convention, equation 21](https://academic.oup.com/mnras/article-pdf/490/2/1961/30194823/stz2773.pdf#page=6) $\kappa_{\rm mix}=\rho\mathcal R D$ with $\mathcal R=1$ in code units. The temperature diffusivity at fixed density is $(\gamma-1)D$. To reproduce runs made with the earlier $\rho c_pD_{\rm old}$ definition, set $D=2.5D_{\rm old}$.
 * `--spitzer` supplies $\kappa_0$ in code units, including any suppression factor. By default $q_{\rm Sp}=q_{\rm cl}$. The face flux uses the integral of $\kappa_0 T^{5/2}$ between the two cell temperatures.
 
 Add `--saturation` for $\phi=0.3$, or `--saturation 0.1` to choose $\phi$. We use the [smooth saturated flux prescription](https://www.aanda.org/articles/aa/pdf/2007/05/aa5236-06.pdf#page=3) with the hotter cell supplying the isothermal sound speed $\sqrt T$ and density,
@@ -156,14 +195,7 @@ q_{\rm Sp}=\frac{q_{\rm cl}}{1+|q_{\rm cl}|/q_{\rm sat}},\qquad
 q_{\rm sat}=5\phi\rho T^{3/2}.
 $$
 
-Only the Spitzer term is limited. In Python use `diffusivity=2e-5, spitzer=2e-4, saturation=.3` for the combined model. Omitting either coefficient disables its channel. Set `saturation=0` for classical transport. The following example uses both channels and all three mesh targets.
-
-```sh
-.venv/bin/python -m movingmesh.wind --n 256 --rin .05 --rsrc 1 --rout 100 --sonic 10 \
-    --amplitude .6299605249474366 --exponent=-.6666666666666666 --cutoff .0158113883008419 \
-    --mdot 84.69138 --pdot 0 --power 2710.1242 --diffusivity 2e-5 --spitzer 2e-4 --saturation \
-    --inflow-cells 1 --field-cells 2 --cooling-cells 8 --end 2.1 --frames 80 --out output/wind-transport/bubble.npz
-```
+We add the mixing and Spitzer fluxes. Only the Spitzer term is limited. In Python use `diffusivity=5e-5, spitzer=2e-4, saturation=.3` for the combined model. Omitting either coefficient disables its channel. Set `saturation=0` for classical transport.
 
 A custom background conductivity can also be supplied directly.
 
@@ -173,7 +205,7 @@ from movingmesh.physics import Cooling
 from movingmesh.wind import simulate
 
 curve = Cooling([.0025, .5, 1., 4.], [1., 3., 3., 1.])
-run = simulate(mdot=.01, pdot=.14, power=1., inflow=.003, cooling=curve,
+run = simulate(mdot=.01, pdot=.14, power=1., cooling=curve,
                conductivity=lambda T, v, r: 1.e-5 * jnp.sqrt(T))
 print(run["contact"][-1], run["radiated"][-1])
 ```
@@ -187,6 +219,8 @@ C(h)\ \to\ D(h)\ \to\ H(\Delta t)\ \to\ D(h)\ \to\ C(h),
 $$
 
 where $C$ radiates, $D$ conducts and $H$ advances hydro, mesh motion, gravity and injection. Each thermal operation changes internal energy at fixed shell mass, volume and velocity.
+
+**Gravity.** Each cell carries $E_{\rm gas}+M\Phi$. A mass flux through a face carries the potential energy at that face. Subtracting the change of $M\Phi$ at the moving centroid gives the power $W$ available to the gas. Gravity should do kinetic work $v_r F_g=W$. In a cold supersonic shell a small quadrature error can consume all the internal energy. Where a cell spans more than a local pressure scale height we limit the excess $v_rF_g-W$ to the thermal energy divided by $\Delta r/|v_r|$. This changes the momentum source only, preserves the conservative energy flux and adds no heat floor.
 
 **Cooling.** Within an interval $\Lambda=A T^\alpha$, write $b=(\gamma-1)\rho A$. The exact solution of $dT/dt=-bT^\alpha$ satisfies
 
@@ -232,9 +266,10 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | Key | Meaning |
 | --- | --- |
 | `t`, `edges`, `analytic`, `contact` | Times, shell faces, reference radius and measured wind radius |
+| `sonic`, `inflow`, `fixed` | Sonic radius (NaN for uniform gas), derived accretion rate, and stationary-grid flag |
 | `field_cells`, `cooling_cells` | Requested cells per cold-edge Field length and local cooling length through the postshock layer. Zero Field target disables the two shell trackers |
 | `inflow_cells`, `inflow_cut` | Requested inflow resolution and initial cutoff radius (NaN if disabled or absent) |
-| `diffusivity`, `spitzer`, `saturation` | Enthalpy diffusivity, Spitzer normalization and saturation parameter |
+| `diffusivity`, `spitzer`, `saturation` | El-Badry diffusivity, Spitzer normalization and saturation parameter |
 | `q` | Density, radial velocity, pressure and wind mass fraction |
 | `U` | Shell mass, radial momentum, gas plus potential energy and wind mass |
 | `injection`, `source` | Three wind rates and four integrated source rates including injected potential energy |
@@ -251,7 +286,7 @@ To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each
 
 ## Timestep history
 
-The CLI appends `.npz` when omitted. Both `--out output/wind` and `--out output/wind.npz` write `output/wind.npz` and `output/wind.hst`. In Python, pass `history="output/wind.hst"` to `simulate`. Reusing an output name replaces the previous files. Use `--frames` to set the number of snapshot intervals independently of the history.
+The `movingmesh.wind` CLI appends `.npz` when omitted. Both `--out output/wind` and `--out output/wind.npz` write `output/wind.npz` and `output/wind.hst`. In Python, pass `history="output/wind.hst"` to `simulate`. Reusing an output name replaces the previous files. Use `--frames` to set the number of snapshot intervals independently of the history.
 
 ```python
 from movingmesh.history import read_history
@@ -274,7 +309,7 @@ energy_radiated = s["dE_rad"].sum()
 | `R_cd`, `R_fs` | Half-wind tracer radius and outer face of the last ambient-dominated cell with $\rho>1.1\rho_0$ |
 | `M_cold` | Ambient mass in all swept, ambient-dominated cells with $\rho>4.1\rho_0$ and $T<1.2T_{\rm cut}$ |
 
-For a cooling flow, $\rho_0$ is the initial steady profile evaluated at the current cell radius. The forward-shock radius is a compression proxy. The mesh, timestep scheduler and history use the same cold shell. Outside the wind source, select ambient-dominated cells with $\rho>4.1\rho_0$ and $T<1.5T_{\rm cut}$. If several cold bands exist, follow the connected band containing the largest $\rho/\rho_0$. This keeps the divider inside cold gas during shell formation.
+For a cooling flow, $\rho_0$ is the initial steady profile evaluated at the current cell radius. The forward-shock radius is a compression proxy. The mesh, timestep scheduler and history use the same cold shell. Outside the wind source, locate the most compressed ambient-dominated cell with $\rho>4.1\rho_0$ and $T<1.5T_{\rm cut}$. Include contiguous cells satisfying the same density and temperature criteria even when most of their mass comes from the wind. This keeps the divider inside cold gas during shell formation.
 
 The cooling split bisects that band in radius. The contact band extends inward from the temperature drop by half the distance from that drop to the shock. The shock band ends at the shock, excluding cooling in the upstream halo. Classification uses the end of each recorded step. Missing crossings and unresolved partitions are NaN. The total loss is always recorded.
 
@@ -285,8 +320,8 @@ Each file starts with one ASCII line of space-separated column names followed by
 Set `--field-cells` and `--cooling-cells` (`field_cells` and `cooling_cells` in Python) to follow both fronts with a fixed cell count. For example, the fast-cooling run uses
 
 ```sh
-.venv/bin/python -m movingmesh.wind --n 512 --conductivity 1e-5 --cfl .175 \
-    --field-cells 4 --cooling-cells 16 --end .7 --frames 700 --out output/fast.npz
+.venv/bin/python -m movingmesh.wind --n 128 --conductivity 1e-5 --cfl .175 \
+    --field-cells 1 --cooling-cells 4 --end .7 --frames 700 --out output/fast.npz
 ```
 
 After the run, plot the six snapshots from `output/fast.npz` with the commands below. The script writes `output/profiles.png` and uses the published figure’s `dbfplot` style when available.
@@ -296,7 +331,7 @@ uv pip install matplotlib
 .venv/bin/python examples/profiles.py
 ```
 
-The central face initially follows the analytic expansion. When the swept density peak exceeds $4.1\rho_0$ and its cooling time drops below the age, the mesh concentrates around that peak. Once a cold shell forms, two faces independently follow its $1.5T_{\rm cut}$ crossings. The inner face follows the temperature drop from the bubble, which can move relative to the wind tracer. The second follows the temperature rise into the shocked ambient gas. The mesh keeps approximately $N/10$ cells between them with fine spacing at both ends. A limit on their closing speed protects the intervening cells during rapid collapse.
+The central face initially follows the wind tracer. When the swept density peak exceeds $4.1\rho_0$ and its cooling time drops below the age, the mesh concentrates around that peak. Once a cold shell has hot gas on both sides, two faces independently follow its $1.5T_{\rm cut}$ crossings. The inner face follows the temperature drop from the bubble, which can move relative to the wind tracer. The second follows the temperature rise into the shocked ambient gas. The mesh keeps approximately $N/10$ cells between them with fine spacing at both ends. A limit on their closing speed protects the intervening cells during rapid collapse.
 
 The inner spacing $h_F$ targets $\lambda_{F,\mathrm{edge}}/N_F$ using the hot-side pressure and the cooling rate just above the cutoff,
 
@@ -309,9 +344,9 @@ The Field estimate uses the combined conductivity at the cold edge, including th
 $$
 \ell_i=\frac{\rho_1|v_i-v_1|}{\max(\rho_i-\rho_1,0.1\rho_1)}
 \frac{T_i}{(\gamma-1)\rho_i\Lambda(T_i)},\qquad
-h_i=\max\left(h_F,\min\left[\frac{\ell_i}{N_c},h_F+\frac{2.5(r_i-r_b)}{N_c}\right]\right).
+h_i=\max\left(h_F,\min\left[\frac{\ell_i}{N_c},\frac{2(R_{\rm fs}-r_b)}{N_{\rm layer}},h_F+\frac{2.5(r_i-r_b)}{N_c}\right]\right).
 $$
 
-The outer mesh relaxes toward equal increments of $\int dr/h_i$. The spacing grows gradually away from the cold edge. The floor $h_F$ limits the timestep cost when the advective cooling length becomes very short. If the requested cell count exceeds the layer's share of the mesh, the solver scales the spacings up together and keeps a buffer ahead of the shock. Check the achieved $\ell_i/\Delta r_i$ and warm-layer width when assessing convergence. For a resolution sweep, scale both targets with the total cell count.
+The outer mesh relaxes toward equal increments of $\int dr/h_i$. Here $N_{\rm layer}$ is the cell budget between the cold edge and the shock. The width limit keeps a hot, slowly cooling shocked region sampled even when $\ell_i$ is very long. The spacing grows gradually away from the cold edge. The floor $h_F$ limits the timestep cost when the advective cooling length becomes very short. If the requested cell count exceeds the layer's share of the mesh, the solver scales the spacings up together and keeps a buffer ahead of the shock. Check the achieved $\ell_i/\Delta r_i$ and warm-layer width when assessing convergence. For a resolution sweep, scale both targets with the total cell count.
 
 The wind source and outer boundary stay fixed. Both concentrations move through the ordinary swept-face fluxes with no restart or remap.

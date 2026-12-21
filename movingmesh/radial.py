@@ -70,7 +70,7 @@ def rate(q, x, area, w, gravity, reservoir):
     lo, hi, dp = reconstruct(q, x, r, offset)
     left = jnp.vstack((lo[0]*jnp.array([1., -1., 1., 1.]), hi))
     right = jnp.vstack((lo, hi[-1]))
-    if reservoir is not None and reservoir.inner is not None:
+    if reservoir is not None:
         # Absorb supersonic accretion. At subsonic inflow the exterior supplies
         # the incoming acoustic characteristic through the boundary Riemann solve.
         sound = jnp.sqrt(GAMMA*lo[0, 2]/lo[0, 0])
@@ -79,9 +79,8 @@ def rate(q, x, area, w, gravity, reservoir):
     flux = hllc(left[:, :3], right[:, :3], w, GAMMA)
     if reservoir is not None:
         # A rarefaction at a subsonic sink must not draw gas out of the excised region.
-        if reservoir.inner is not None:
-            wall = jnp.array([0., lo[0, 2], 0.])
-            flux = flux.at[0].set(jnp.where(flux[0, 0] > 0., wall, flux[0]))
+        wall = jnp.array([0., lo[0, 2], 0.])
+        flux = flux.at[0].set(jnp.where(flux[0, 0] > 0., wall, flux[0]))
         # Prescribe inflow mass and entropy. The interior supplies the pressure.
         rho, speed, p = reservoir.outer
         pressure = hi[-1, 2]
@@ -104,7 +103,19 @@ def rate(q, x, area, w, gravity, reservoir):
         force += jnp.diff(area)*((q[:, 2]-center[:, 2])-.5*vc**2*(q[:, 0]-center[:, 0]))
     else:
         force = area[1:] * (q[:, 2]+offset[1, :, 2]) - area[:-1] * (q[:, 2]+offset[0, :, 2])
-        force -= jnp.where(resolved, 0., .5*vc**2*q[:, 0]*jnp.diff(area))
+        rho, v, p, _ = q.T
+        gravity_force = -.5*vc**2*rho*jnp.diff(area)
+        # The energy flux advects Phi at the faces. Subtract the change of
+        # the cell's own potential, including motion of its volume centroid.
+        volume_drdt = area[1:]*w[1:]*(x[1:]-r) + area[:-1]*w[:-1]*(r-x[:-1])
+        work = F[:-1, 0]*dphi[0] - F[1:, 0]*dphi[1] - rho*vc**2*volume_drdt/r
+        # In cold ballistic gas a small error in v*F_grav can exhaust all
+        # the heat in one crossing. Limit only that excess kinetic work.
+        heat = volumes(x)*p/(GAMMA-1)
+        limit = work + heat*abs(v)/jnp.diff(x)
+        fast = (rho*v*v > GAMMA*p) & (v*gravity_force > limit)
+        gravity_force = jnp.where(fast, jnp.minimum(0., limit/jnp.where(fast, v, 1.)), gravity_force)
+        force += jnp.where(resolved, 0., gravity_force)
     force += moment * dp
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)
     return rhs, F, force
