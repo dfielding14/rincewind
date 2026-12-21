@@ -1,8 +1,12 @@
-# Spherical wind bubbles
+# Rincewind
 
-The `wind-1d` branch evolves a continuously driven wind in concentric spherical shells. The same adaptive two-level scheduler handles a static medium and a gravitational cooling flow. It uses double-precision JAX, PLM, moving-face HLLC fluxes with an HLLE fallback for nonphysical star states, RK2 hydro, exact piecewise cooling and SDIRK2 conduction. The full multidimensional code lives on `main`.
+Rincewind follows a galactic wind as it sweeps up the surrounding gas. Does the shocked gas cool into a thin shell? Does the wind escape the halo or stall and fall back? [Run the two examples](#installation-and-first-runs) to compare a wind in uniform gas with one in a gravitational cooling flow.
 
-For a first reading, start with [the wind rates](movingmesh/bubble.py) and [the initial state](movingmesh/wind.py). One step in [advance.py](movingmesh/advance.py) combines [mesh motion](movingmesh/mesh.py), [radial fluxes and gravity](movingmesh/radial.py), and [cooling and conduction](movingmesh/physics.py).
+The code solves the one-dimensional equations of spherical hydrodynamics on a moving mesh in double-precision JAX. The mesh follows the contact between the shocked wind and the swept-up gas. The solver uses piecewise linear reconstruction, moving-face HLLC fluxes with an HLLE fallback, RK2 hydrodynamics, exact piecewise cooling, and SDIRK2 conduction. Both ambient models use adaptive two-level timesteps.
+
+Rincewind grew out of the [spherical wind solver in MMMHD](https://github.com/dfielding14/mmmhd/tree/wind-1d).
+
+For a first reading, start with [the wind rates](rincewind/bubble.py) and [the initial state](rincewind/wind.py). One step in [advance.py](rincewind/advance.py) combines [mesh motion](rincewind/mesh.py), [radial fluxes and gravity](rincewind/radial.py), and [cooling and conduction](rincewind/physics.py).
 
 ## Formation of a radiative shell
 
@@ -22,15 +26,18 @@ The wind encounters a transonic cooling flow with $R_{\rm sonic}=10R_\star$. The
 
 At $t=2.1R_\star/v_{\rm circ}$ the wind contact is at $5.02R_\star$. The cold layer around it spans 25 of 256 cells. A broad region of hot swept-up gas separates it from the forward shock near $6.8R_\star$. The existence of cold gas near the contact alone tells us little about whether newly shocked gas cools. The amount of radiation in this example is particularly sensitive to resolution.
 
-## Run a pair
+## Installation and first runs
 
-Install with Python 3.11 or newer. These examples launch winds in uniform gas and in a cooling flow selected by its sonic radius.
+Rincewind requires Python 3.11 or newer. To install it with `uv`, clone the repository and create a virtual environment. These examples launch winds in uniform gas and in a cooling flow selected by its sonic radius.
 
 ```sh
+git clone https://github.com/dfielding14/rincewind.git
+cd rincewind
 uv venv --python 3.12
 uv pip install -e .
-.venv/bin/python -m movingmesh.wind --conductivity 1e-5 --out output/uniform.npz
-.venv/bin/python -m movingmesh.wind --sonic .1 --rin .05 --rsrc 1 --rout 100 --vc 1 \
+
+.venv/bin/python -m rincewind.wind --conductivity 1e-5 --out output/uniform.npz
+.venv/bin/python -m rincewind.wind --sonic .1 --rin .05 --rsrc 1 --rout 100 --vc 1 \
     --amplitude 1 --cutoff .0158113883008419 --mdot 1 --pdot 0 --power 10 --out output/flow.npz
 ```
 
@@ -38,7 +45,7 @@ Use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256
 
 ## Dimensionless winds
 
-[The dimensionless driver](movingmesh/bubble.py) runs one case at a time. Its three positional arguments are
+[The dimensionless driver](rincewind/bubble.py) runs one case at a time. Its three positional arguments are
 
 $$
 S=\frac{R_{\rm sonic}}{R_\star},\qquad
@@ -57,7 +64,7 @@ $$
 The default $f_p=0$ injects all the power as heat. Set `--fp 1` to inject all of it as kinetic energy. To reproduce the transonic figure, use
 
 ```sh
-.venv/bin/python -m movingmesh.bubble 10 30 8 --n 256 --end 2.1 --frames 80 \
+.venv/bin/python -m rincewind.bubble 10 30 8 --n 256 --end 2.1 --frames 80 \
     --diffusivity 5e-5 --spitzer 2e-4 --saturation .3 --inflow-cells 1 \
     --field-cells 2 --cooling-cells 8 --out output/inflow.npz
 uv pip install matplotlib
@@ -67,7 +74,7 @@ uv pip install matplotlib
 The driver saves one archive per invocation. Use a different `--out` for each run. For a wind-off control set $\mathcal E=0$, keeping the inflow, cooling, transport and output times the same. In Python, `bubble` accepts the numerical options of `simulate`, including `history` for a per-step file.
 
 ```python
-from movingmesh.bubble import bubble, compare
+from rincewind.bubble import bubble, compare
 
 # A continuously driven wind that turns around and falls back.
 settings = dict(sonic=4, speed=2, fp=1, alpha=0, end=6, frames=120, n=192)
@@ -125,7 +132,7 @@ During evolution the outer reservoir supplies the derived mass flux and the init
 We integrate both ways from the regular accreting sonic point and shoot for $B(r_t)=0$, where $B=v_r^2/2+\gamma P/[(\gamma-1)\rho]+\Phi$. This finite-radius condition fixes the inflow rate, stored as `inflow`. The sonic point can lie below `rin` for a fully subsonic grid. When the supersonic gas reaches $T_{\rm cut}$, the continuation is isothermal, with compressional heating radiated at the cutoff. A regular solution need not exist for every cooling curve or sonic radius.
 
 ```sh
-.venv/bin/python -m movingmesh.wind --no-wind --sonic 1 --rin .05 --rsrc 1 --rout 100 \
+.venv/bin/python -m rincewind.wind --no-wind --sonic 1 --rin .05 --rsrc 1 --rout 100 \
     --vc 1 --amplitude 1 --cutoff .0158113883008419 --n 128 --end 10 --out output/control.npz
 .venv/bin/python examples/steady.py --sonic 1 --n 128
 .venv/bin/python examples/steady.py --sonic 1 --n 128 --alpha=-0.6666666666666666
@@ -201,8 +208,8 @@ A custom background conductivity can also be supplied directly.
 
 ```python
 import jax.numpy as jnp
-from movingmesh.physics import Cooling
-from movingmesh.wind import simulate
+from rincewind.physics import Cooling
+from rincewind.wind import simulate
 
 curve = Cooling([.0025, .5, 1., 4.], [1., 3., 3., 1.])
 run = simulate(mdot=.01, pdot=.14, power=1., cooling=curve,
@@ -286,10 +293,10 @@ To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each
 
 ## Timestep history
 
-The `movingmesh.wind` CLI appends `.npz` when omitted. Both `--out output/wind` and `--out output/wind.npz` write `output/wind.npz` and `output/wind.hst`. In Python, pass `history="output/wind.hst"` to `simulate`. Reusing an output name replaces the previous files. Use `--frames` to set the number of snapshot intervals independently of the history.
+The `rincewind.wind` CLI appends `.npz` when omitted. Both `--out output/wind` and `--out output/wind.npz` write `output/wind.npz` and `output/wind.hst`. In Python, pass `history="output/wind.hst"` to `simulate`. Reusing an output name replaces the previous files. Use `--frames` to set the number of snapshot intervals independently of the history.
 
 ```python
-from movingmesh.history import read_history
+from rincewind.history import read_history
 
 h = read_history("output/flow.hst")
 s = h[h["level"] == 0]
@@ -320,7 +327,7 @@ Each file starts with one ASCII line of space-separated column names followed by
 Set `--field-cells` and `--cooling-cells` (`field_cells` and `cooling_cells` in Python) to follow both fronts with a fixed cell count. For example, the fast-cooling run uses
 
 ```sh
-.venv/bin/python -m movingmesh.wind --n 128 --conductivity 1e-5 --cfl .175 \
+.venv/bin/python -m rincewind.wind --n 128 --conductivity 1e-5 --cfl .175 \
     --field-cells 1 --cooling-cells 4 --end .7 --frames 700 --out output/fast.npz
 ```
 

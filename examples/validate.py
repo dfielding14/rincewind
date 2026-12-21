@@ -6,11 +6,11 @@ from tempfile import TemporaryDirectory
 import jax.numpy as jnp
 import numpy as np
 
-from movingmesh.bubble import bubble
-from movingmesh.history import read_history
-from movingmesh.physics import Transport, conduct, conductance
-from movingmesh.radial import centers, volumes
-from movingmesh.wind import simulate
+from rincewind.bubble import bubble
+from rincewind.history import read_history
+from rincewind.physics import Transport, conduct, conductance
+from rincewind.radial import centers, volumes
+from rincewind.wind import simulate
 
 
 def check_transport():

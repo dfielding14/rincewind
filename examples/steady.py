@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import trapezoid
 
-from movingmesh.inflow import sonic_flow
-from movingmesh.physics import GAMMA, Cooling
-from movingmesh.radial import centers
-from movingmesh.wind import simulate
+from rincewind.inflow import sonic_flow
+from rincewind.physics import GAMMA, Cooling
+from rincewind.radial import centers
+from rincewind.wind import simulate
 
 
 def pulse(r, q):

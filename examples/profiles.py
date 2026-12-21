@@ -5,8 +5,8 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
-from movingmesh.mesh import shell_bounds
-from movingmesh.radial import centers
+from rincewind.mesh import shell_bounds
+from rincewind.radial import centers
 
 try:
     import dbfplot
