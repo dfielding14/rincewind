@@ -1,6 +1,8 @@
 # CPU scaling on Rusty
 
-On 21 December 2026, Slurm job `7758312` ran on the shared AMD EPYC 7742 node `worker5012` using JAX 0.6.2 and FP64. Linux granted CPUs 82 and 86–100. This spans two NUMA domains. [The benchmark procedure](README.md#cpu-scaling) specifies the workloads, affinity, validation and timing conventions.
+On 21 December 2026, Slurm job `7758312` ran on the shared AMD EPYC 7742 node `worker5012` using JAX 0.6.2 and FP64. Linux granted CPUs 82 and 86–100 across two NUMA domains. Each worker pinned itself to a disjoint CPU set before importing JAX. We set the OpenMP thread count to the number of assigned cores and limited BLAS to one thread per worker.
+
+The launch test used the flat cooling wind from the [convergence pilot](README.md) with 1,600 parcel labels. We warmed up the solver for one output interval and timed the next three. The patch test used a resampled section of the 1,024-cell shell at $t=0.5$ with prescribed face motion and a fixed timestep. Each repeat started from the same state. We compared step counts and final scalar diagnostics across layouts, using relative and absolute tolerances of $10^{-9}$ and $10^{-12}$.
 
 ## One wind
 

@@ -6,7 +6,7 @@ The code solves the one-dimensional equations of spherical hydrodynamics on a mo
 
 The [ApJL draft and figure scripts](paper/) compare three cooling laws and show how to estimate cooling at launch, cooling behind the forward shock, and the forces on the swept-up shell.
 
-The [convergence study](CONVERGENCE.md) describes the resolution tests and pilot results. See the [study drivers](study/README.md) to reproduce the measurements and the [CPU and GPU benchmarks](study/CPU_SCALING.md) to choose a run configuration.
+The [convergence study](CONVERGENCE.md) describes the resolution tests and pilot results. See the [study drivers](study/README.md) to reproduce the pilot and the [CPU and GPU timings](study/CPU_SCALING.md) to choose a run configuration.
 
 Rincewind grew out of the [spherical wind solver in MMMHD](https://github.com/dfielding14/mmmhd/tree/wind-1d).
 
