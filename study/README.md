@@ -43,7 +43,7 @@ uv venv --python "$(command -v python)" output/cpu
 grep -vE '^(nvidia-|jax-cuda)' study/requirements-cu12.txt > output/cpu.txt
 uv pip install --python .venv/bin/python -r study/requirements-cu12.txt -e .
 uv pip install --python output/cpu/bin/python -r output/cpu.txt -e .
-output/cpu/bin/python -m unittest discover -s study -t .
+output/cpu/bin/python -m unittest discover tests
 ```
 
 The batch entry point is [pilot.sh](pilot.sh), with a single argument `gpu` or `cpu`. It requires a Slurm allocation and a separate approval for each submission. It expects 4 CPU cores, 32 GiB RAM and a two-hour limit. The GPU pilot also requires one full device. The original allocations use `gpu` with `a100-80gb&rocky9` and `genx` with `rocky9`. Slurm logs go to `output/` in the checkout. GPU telemetry is sampled every ten seconds.

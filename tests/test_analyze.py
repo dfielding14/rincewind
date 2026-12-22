@@ -1,4 +1,4 @@
-"""Small synthetic archive tests. Run python -m unittest study.test_analyze."""
+"""Small synthetic archive tests. Run python -m unittest tests.test_analyze."""
 
 import json
 from pathlib import Path
@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from .analyze import analyze, clean, jump_check, read_case
-from .benchmark import same_case
-from .parcel_peaks import measure as parcel_peaks
+from study.analyze import analyze, clean, jump_check, read_case
+from study.benchmark import same_case
+from study.parcel_peaks import measure as parcel_peaks
 
 
 def archive(n, wind):
