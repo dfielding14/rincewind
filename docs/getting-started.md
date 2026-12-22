@@ -35,7 +35,7 @@ JAX compiles the calculation before advancing it. The run saves the initial stat
 
 ## Read the profiles from right to left
 
-Start in the undisturbed gas, ahead of the forward shock. As the shock overtakes a parcel, the gas heats up and its density jumps. For $\gamma=5/3$, the [Rankine–Hugoniot conditions](physics.md#why-is-the-density-jump-three-here-and-four-in-the-strong-shock-limit) give a simple result in the limit of large upstream Mach number $\mathcal M_{\mathrm{fs}}$.
+Start in the undisturbed gas, ahead of the forward shock. As the shock overtakes a parcel, the gas heats up and its density jumps. For $\gamma=5/3$, the [Rankine–Hugoniot conditions](physics.md#did-the-wind-hasten-cooling) give a simple result in the limit of large upstream Mach number $\mathcal M_{\mathrm{fs}}$.
 
 $$
 \lim_{\mathcal M_{\mathrm{fs}}\to\infty}\frac{\rho_{\mathrm{post}}}{\rho_0}
