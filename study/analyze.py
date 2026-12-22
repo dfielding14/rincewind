@@ -9,7 +9,8 @@ from zipfile import BadZipFile
 import numpy as np
 
 from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow, source_balance
-from rincewind.physics import COLD
+from rincewind.physics import COLD, GAMMA
+from rincewind.radial import centers
 
 FRACTION_KEY = f"fraction_{POSTSHOCK_AGE:g}".replace(".", "")
 
@@ -32,6 +33,36 @@ def jump_check(t, radius, speed):
     err = np.abs(slope-speed[4:-4][good])
     return dict(speed_samples=int(good.sum()), speed_abs_error_p50=np.median(err),
                 speed_abs_error_p95=np.percentile(err, 95))
+
+
+def upstream_check(run, parcels):
+    """Look for a hot upstream sample while the initial inflow at the front is cold."""
+    r = centers(run["edges"][0])
+    rho, v, p, _ = run["q"][0].T
+    cold = COLD*run["cooling"][0, 0]
+
+    def compare(prefix):
+        radius, speed, sampled = (run[prefix+k] for k in ("radius", "speed", "T_pre"))
+        initial = np.interp(radius, r, p/rho, left=np.nan, right=np.nan)
+        checked = np.isfinite(initial) & np.isfinite(sampled) & np.isfinite(speed) & (speed > 0)
+        return checked, checked & (initial <= cold) & (sampled > cold), initial
+
+    checked, mismatch, initial = compare("shock_")
+    frames = []
+    for i in np.flatnonzero(mismatch):
+        radius = run["shock_radius"][i]
+        relative = run["shock_speed"][i] - np.interp(radius, r, v)
+        frames.append(dict(t=run["t"][i], radius=radius, mach=run["shock_mach"][i],
+                           mach_from_initial=relative/np.sqrt(GAMMA*initial[i])))
+    result = dict(checked_frames=checked.sum(), mismatches=frames)
+    # First passages can fall between outputs. Measure their mass independently.
+    if parcels is not None and "parcel_shock_T_pre" in run:
+        checked, mismatch, _ = compare("parcel_shock_")
+        dm = parcels["dm"]
+        hit = np.isfinite(run["parcel_t_shock"])
+        result.update(checked_mass=dm[hit & checked].sum(), mismatch_mass=dm[hit & mismatch].sum(),
+                      eligible_mismatch_mass=dm[parcels["eligible"] & mismatch].sum())
+    return result
 
 
 def events(run, summary):
@@ -123,6 +154,9 @@ def read_case(path):
                  contact=contact[-1], shock=shock[-1], radiated=run["radiated"][-1],
                  cold_ambient=cold_mass-ejecta, cold_ejecta=ejecta, max_residual=residual,
                  mesh=measure(run), flags=flags)
+    shell_cells = stats["mesh"].get("shell_cells_p50")
+    if energy and shell_cells is not None and shell_cells < 4:
+        flags.append("median cold shell width below 4 cells")
     if energy and "shock_speed" in run:
         stats.update(jump_check(t, shock, run["shock_speed"]))
     if "launch_flux" in run:
@@ -140,6 +174,11 @@ def read_case(path):
     parcels = events(run, stats) if "parcel_edges" in run else None
     if parcels is None:
         flags.append("no parcel tracking")
+    # The initial profile is a useful reference for expanding S=10 winds. It can drift at stall.
+    if energy and stats["sonic"] == 10. and t[0] == 0. and "shock_T_pre" in run:
+        upstream = stats["upstream"] = upstream_check(run, parcels)
+        if upstream["mismatches"] or upstream.get("mismatch_mass", 0.) > 0:
+            flags.append("hot upstream sample over initially cold inflow")
 
     # Only compare cases whose output times, label edges and physical models match.
     # Keep the derived mass scale and labels separate from the exact inputs.

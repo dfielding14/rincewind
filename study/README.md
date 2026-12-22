@@ -20,6 +20,12 @@ output/cpu/bin/python -m study.parcel_peaks "$base/cpu-7757842"/s10-*-n256-*.npz
 * [`study.resolution`](resolution.py) measures the local spacing in a single archive. The fraction of warm gas radiation emitted below the resolution target uses the mesh at the end of each interval. Motion of the front makes this estimate uncertain. Missing shocks and zero denominators can leave quantities unmeasured.
 * [`study.parcel_peaks`](parcel_peaks.py) selects initially cold ambient gas that crossed a detected shock and never entered the source. It measures the peak temperature and maximum displacement of those parcels. The two maxima can occur at different times.
 
+**Shell resolution.** The summary flags winds whose cold shell spans a median of fewer than four cells across outputs where it is present. Check the shell mass and contact radius on a finer grid even if the finder records every shock. The median can hide short periods of poor resolution.
+
+**Upstream sampling.** For $S=10$ winds, the summary flags outward shocks whose reported $T_{\rm pre}$ exceeds $1.5T_{\rm cut}$ while the initial temperature at the shock radius is at or below that threshold. The JSON field `upstream` gives the number of checked outputs and lists `mismatches` with time, radius and two Mach numbers. `mach_from_initial` uses the measured shock speed and interpolates the initial gas velocity and temperature between cell centers. Compare with the matched control if the inflow has moved.
+
+The same check at each parcel's first passage can catch crossings between outputs. The fields `checked_mass`, `mismatch_mass` and `eligible_mismatch_mass` give the total checked mass, the part with a discrepancy and the discrepant mass in the [cooling fraction](../docs/outputs.md#which-hot-parcels-cooled), all in $M_0$. This comparison leaves shock measurements and parcel selections unchanged.
+
 **The original shock finder missed gas that cooled immediately.** A new analysis of the same archives cannot recover these passages. Use [`study.fronts`](fronts.py) to compare the recorded shock with the compression proxy and to see how much ambient mass in the cold shell lacks a recorded passage. This optional plot requires Matplotlib in the analysis environment.
 
 ```sh

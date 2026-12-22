@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from rincewind.diagnostics import cooling_masks
+from rincewind.diagnostics import cooling_masks, hot_inflow
 
 from study.analyze import analyze, clean, jump_check, read_case
 from study.benchmark import same_case
@@ -41,6 +41,12 @@ def archive(n, wind):
 
 
 class Analysis(unittest.TestCase):
+    def test_hot_inflow_requires_passage(self):
+        shock = np.array([np.nan, np.nan, .5, .5, .5, .5])
+        cold = np.array([np.nan, 0., np.nan, .5, .5-.003, .49])
+        hot = hot_inflow(dict(parcel_t_shock=shock, parcel_t_cold=cold))
+        np.testing.assert_array_equal(np.flatnonzero(hot), [2, 3, 4])
+
     def test_parcel_peaks(self):
         # Only the first two parcels started cold, were shocked and stayed outside.
         run = archive(8, True)
@@ -74,8 +80,48 @@ class Analysis(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         measure = patch("study.resolution.measure", return_value={})
-        measure.start()
+        self.measure = measure.start()
         self.addCleanup(measure.stop)
+
+    def test_thin_shell_warning(self):
+        path = self.root/"wind.npz"
+        wind = archive(256, True)
+        del wind["parcel_edges"]  # Shell resolution is available without parcel tracking.
+        np.savez(path, **wind)
+        for width, warn in ((None, False), (1., True), (2., True), (3.5, True), (4., False), (11., False)):
+            with self.subTest(width=width):
+                self.measure.return_value = {"shell_cells_p50": width}
+                flags = read_case(path)["stats"]["flags"]
+                self.assertEqual("median cold shell width below 4 cells" in flags, warn)
+
+    def test_upstream_cooling_layer(self):
+        path = self.root/"wind.npz"
+        wind = archive(256, True)
+        # Only the initial profile is cold inside r=3. The last output is at stall.
+        wind["q"][0, wind["edges"][0, 1:] < 3., :3] = [2., -1., .02]
+        wind.update(sonic=10., shock_radius=[np.nan, 2., 2.], shock_speed=[np.nan, 2., 0.],
+                    shock_T_pre=[np.nan, .04, .04], shock_mach=[np.nan, 12., 4.],
+                    parcel_shock_radius=[2., 2., 4., 2., np.nan],
+                    parcel_shock_speed=[2., 2., 2., -1., np.nan],
+                    parcel_shock_T_pre=[.04, .04, 1., .04, np.nan])
+        np.savez(path, **wind)
+        row = read_case(path)["stats"]
+        check = row["upstream"]
+        self.assertEqual(check["checked_frames"], 1)
+        frame, = check["mismatches"]
+        self.assertEqual((frame["t"], frame["mach"]), (1., 12.))
+        self.assertAlmostEqual(frame["mach_from_initial"], 3/np.sqrt(5/3*.01))
+        self.assertEqual((check["checked_mass"], check["mismatch_mass"], check["eligible_mismatch_mass"]),
+                         (3., 2., 1.))
+        self.assertEqual((row["first"], row["recooled"], row["fraction_075"]), (2., 1., .5))
+        # The two crossings still count when the mismatch occurs between saved outputs.
+        wind["shock_T_pre"][1] = .01
+        np.savez(path, **wind)
+        row = read_case(path)["stats"]
+        self.assertEqual(row["upstream"]["mismatches"], [])
+        self.assertIn("hot upstream sample over initially cold inflow", row["flags"])
+        np.savez(path, **dict(wind, sonic=1.))
+        self.assertNotIn("upstream", read_case(path)["stats"])
 
     def test_matched_and_refined(self):
         for n in (256, 512):

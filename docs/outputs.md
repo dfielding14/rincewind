@@ -152,11 +152,13 @@ $J<1$ means the jump shortens the cooling time. $\chi_{\mathrm{fs}}<1$ means coo
 
 The inflow has a steep gradient of its own where it cools. Just before the front leaves the cold gas, the sample already reports warmer gas up to 3% farther out. This affected at most $0.07M_0$ in the 256-cell examples. Use `parcel_t_cold`, as below, to tell whether a parcel had cooled.
 
+For expanding $S=10$ winds, [`study.analyze`](../study/README.md) checks the upstream sample against the first saved inflow profile at the shock radius. Inspect flagged passages before interpreting the Mach number, mass flux, $J$ or $\chi_{\mathrm{fs}}$. Heat transport can move the cooling layer, so the initial profile is only a reference. It can be misleading for a stalling wind.
+
 ## Which hot parcels cooled?
 
 Gas can shock and cool during the same step. Conduction can also change its temperature just ahead of the jump. The following time cuts use the units of `bubble`, where $R_\star=v_{\mathrm{circ}}=1$.
 
-[`hot_inflow`](../rincewind/diagnostics.py) excludes a label if its first cold time precedes shock passage by **more than** $0.003R_\star/v_{\mathrm{circ}}$. A label with no recorded cold time passes. The tolerance allows near-coincident events whose order is uncertain. Check how much mass lies in that interval before interpreting a small difference.
+[`hot_inflow`](../rincewind/diagnostics.py) requires a recorded shock passage. It excludes a label if its first cold time precedes passage by **more than** $0.003R_\star/v_{\mathrm{circ}}$. A shocked label with no recorded cold time passes. The tolerance allows near-coincident events whose order is uncertain. Check how much mass lies in that interval before interpreting a small difference.
 
 [`cooling_masks`](../rincewind/diagnostics.py) compares these hot arrivals at a common age of $0.75R_\star/v_{\mathrm{circ}}$ after passage. It requires finite `parcel_shock_chi`, coverage through that age and no source entry or outer exit by then. The numerator counts eligible labels whose **first** cold time is at or before that age, including cooling in the shock step. Using `parcel_t_post` would miss a crossing in that step.
 

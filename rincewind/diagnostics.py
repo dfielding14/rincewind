@@ -18,9 +18,10 @@ def source_balance(run):
 
 
 def hot_inflow(run):
-    """Select parcels that had not cooled before their shock."""
+    """Select shocked parcels that had not cooled before passage."""
     # Conduction can cool gas just ahead of the front. Ignore the last 0.003 R_star / v_circ.
-    return ~(run["parcel_t_cold"] < run["parcel_t_shock"]-.003)
+    shock = run["parcel_t_shock"]
+    return np.isfinite(shock) & ~(run["parcel_t_cold"] < shock-.003)
 
 
 def cooling_masks(run):
