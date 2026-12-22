@@ -181,7 +181,8 @@ def read_case(path):
     # The initial profile is a useful reference for expanding S=10 winds. It can drift at stall.
     if energy and stats["sonic"] == 10. and t[0] == 0. and "shock_T_pre" in run:
         upstream = stats["upstream"] = upstream_check(run, parcels)
-        if upstream["mismatches"] or upstream.get("mismatch_mass", 0.) > 0:
+        # Nearly every shock crosses this layer. Warn only if it matters for the cooling fraction.
+        if upstream.get("eligible_mismatch_mass", 0.) > 0.02*stats.get("eligible", 0.):
             flags.append("hot upstream sample over initially cold inflow")
 
     # Only compare cases whose output times, label edges and physical models match.

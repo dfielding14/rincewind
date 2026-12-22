@@ -152,7 +152,7 @@ $J<1$ means the jump shortens the cooling time. $\chi_{\mathrm{fs}}<1$ means coo
 
 The inflow has a steep gradient of its own where it cools. Just before the front leaves the cold gas, the sample already reports warmer gas up to 3% farther out. This affected at most $0.07M_0$ in the 256-cell examples. Use `parcel_t_cold`, as below, to tell whether a parcel had cooled.
 
-For expanding $S=10$ winds, [`study.analyze`](../study/README.md) checks the upstream sample against the first saved inflow profile at the shock radius. Inspect flagged passages before interpreting the Mach number, mass flux, $J$ or $\chi_{\mathrm{fs}}$. Heat transport can move the cooling layer, so the initial profile is only a reference. It can be misleading for a stalling wind.
+For expanding $S=10$ winds, [`study.analyze`](../study/README.md) checks the upstream sample against the first saved inflow profile at the shock radius. Inspect the passages it records before interpreting the Mach number, mass flux, $J$ or $\chi_{\mathrm{fs}}$. Heat transport can move the cooling layer, so the initial profile is only a reference. It can be misleading for a stalling wind.
 
 ## Which hot parcels cooled?
 

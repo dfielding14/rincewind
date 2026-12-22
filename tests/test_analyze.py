@@ -125,6 +125,11 @@ class Analysis(unittest.TestCase):
         row = read_case(path)["stats"]
         self.assertEqual(row["upstream"]["mismatches"], [])
         self.assertIn("hot upstream sample over initially cold inflow", row["flags"])
+        # Shrink the discrepant label to just under 2% of the cooling sample.
+        np.savez(path, **dict(wind, parcel_edges=np.r_[0., 2*np.arange(5.)+.04]))
+        row = read_case(path)["stats"]
+        self.assertAlmostEqual(row["upstream"]["eligible_mismatch_mass"]/row["eligible"], .02/1.02)
+        self.assertNotIn("hot upstream sample over initially cold inflow", row["flags"])
         np.savez(path, **dict(wind, sonic=1.))
         self.assertNotIn("upstream", read_case(path)["stats"])
 
