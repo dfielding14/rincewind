@@ -140,7 +140,7 @@ $$
 
 Check `shock_speed` against the slope of `shock_radius` over consecutive detections. Look for gaps in `parcel_t_shock` between neighboring mass labels. During a single outward sweep, compare the integral of `shock_mdot` with the swept mass.
 
-The reported `rho_pre`, `v_pre` and `T_pre` sample the inflow beyond the steep temperature gradient ahead of the front. This sample can lie farther upstream than the pair used to determine `shock_speed`. Both `mach` and `shock_mdot` use the reported upstream state. `T_post` samples the gas just behind the jump. The two [cooling estimates](physics.md#did-the-wind-hasten-cooling) use the **predicted adiabatic jump** before downstream losses,
+The reported `rho_pre`, `v_pre` and `T_pre` sample the inflow beyond the steep temperature gradient ahead of the front. This sample can lie farther upstream than the pair used to determine `shock_speed`. If the gradient never levels off, or the front would be subsonic in the gas beyond it, they describe the gas next to the jump. Both `mach` and `shock_mdot` use the reported upstream state. `T_post` samples the gas just behind the jump. The two [cooling estimates](physics.md#did-the-wind-hasten-cooling) use the **predicted adiabatic jump** before downstream losses,
 
 $$
 J=\frac{t_{\mathrm{cool,post}}}{t_{\mathrm{cool,pre}}},
@@ -150,11 +150,13 @@ $$
 
 $J<1$ means the jump shortens the cooling time. $\chi_{\mathrm{fs}}<1$ means cooling is faster than expansion. Both require $T_{\mathrm{pre}}>1.5T_{\mathrm{cut}}$. Only an outward shock has a defined `chi`.
 
+The inflow has a steep gradient of its own where it cools. Just before the front leaves the cold gas, the sample already reports warmer gas up to 3% farther out. This affected at most $0.07M_0$ in the 256-cell examples. Use `parcel_t_cold`, as below, to tell whether a parcel had cooled.
+
 ## Which hot parcels cooled?
 
 Gas can shock and cool during the same step. Conduction can also change its temperature just ahead of the jump. The following time cuts use the units of `bubble`, where $R_\star=v_{\mathrm{circ}}=1$.
 
-[`hot_inflow`](../rincewind/diagnostics.py) requires `parcel_shock_T_pre` above $1.5T_{\mathrm{cut}}$ and excludes a label if its first cold time precedes shock passage by **more than** $0.003R_\star/v_{\mathrm{circ}}$. A label with no recorded cold time passes the timing cut. The tolerance allows near-coincident events whose order is uncertain. Check how much mass lies in that interval before interpreting a small difference.
+[`hot_inflow`](../rincewind/diagnostics.py) excludes a label if its first cold time precedes shock passage by **more than** $0.003R_\star/v_{\mathrm{circ}}$. A label with no recorded cold time passes. The tolerance allows near-coincident events whose order is uncertain. Check how much mass lies in that interval before interpreting a small difference.
 
 [`cooling_masks`](../rincewind/diagnostics.py) compares these hot arrivals at a common age of $0.75R_\star/v_{\mathrm{circ}}$ after passage. It requires finite `parcel_shock_chi`, coverage through that age and no source entry or outer exit by then. The numerator counts eligible labels whose **first** cold time is at or before that age, including cooling in the shock step. Using `parcel_t_post` would miss a crossing in that step.
 

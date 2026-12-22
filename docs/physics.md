@@ -230,7 +230,7 @@ $$
 \left(\frac{\rho_{\mathrm{pre}}}{\rho_{\mathrm{post}}}\right)^2.
 $$
 
-Substitute the pressure ratio and cancel the common factor $1-\rho_{\mathrm{pre}}/\rho_{\mathrm{post}}$. This removes the solution in which the gas passes through unchanged. For a compressive shock with $\mathcal M_{\mathrm{fs}}>1$, the [jump conditions](../rincewind/shock.py#L66-L77) give
+Substitute the pressure ratio and cancel the common factor $1-\rho_{\mathrm{pre}}/\rho_{\mathrm{post}}$. This removes the solution in which the gas passes through unchanged. For a compressive shock with $\mathcal M_{\mathrm{fs}}>1$, the [jump conditions](../rincewind/shock.py#L70-L81) give
 
 $$
 \begin{aligned}

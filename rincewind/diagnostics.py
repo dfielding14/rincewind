@@ -2,8 +2,6 @@
 
 import numpy as np
 
-from .physics import COLD
-
 POSTSHOCK_AGE = .75  # R_star / v_circ
 
 
@@ -20,11 +18,9 @@ def source_balance(run):
 
 
 def hot_inflow(run):
-    """Select parcels that arrived hot at their shock."""
-    # Gas can turn cold in the step of its shock, or just before it by conduction.
-    # If it was already cold for 0.003 R_star / v_circ, it had cooled in the inflow.
-    cold = run["parcel_t_cold"] < run["parcel_t_shock"]-.003
-    return (run["parcel_shock_T_pre"] > COLD*run["cooling"][0, 0]) & ~cold
+    """Select parcels that had not cooled before their shock."""
+    # Conduction can cool gas just ahead of the front. Ignore the last 0.003 R_star / v_circ.
+    return ~(run["parcel_t_cold"] < run["parcel_t_shock"]-.003)
 
 
 def cooling_masks(run):

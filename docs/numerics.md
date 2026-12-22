@@ -135,13 +135,13 @@ On a moving mesh the code uses the same mean areas in both terms, so the cancell
 
 We [drop the isothermal extrapolation](../rincewind/radial.py#L58-L68) if the gas is supersonic in the frame of the galaxy, $v_i^2>\gamma T_i$, or if any of these potential differences exceeds $T_i$ in magnitude. We then evaluate the gravitational force as $F_g=-\rho_i v_{\mathrm{circ}}^2(\bar A_+-\bar A_-)/2$.
 
-**Why stop at Mach 1?** Write $H=T/(d\Phi/dr)$ for the scale height and $\mathcal M$ for the isothermal Mach number. In a steady isothermal flow with $H\ll r$, momentum and mass conservation give
+**Why stop at Mach 1?** Write $H=T/(d\Phi/dr)$ for the scale height. In a steady flow with $H\ll r$, momentum and mass conservation give
 
 $$
-\frac{d\ln\rho}{dr}\simeq-\frac{1}{H(1-\mathcal M^2)}\qquad(\mathcal M<1).
+\frac{d\ln P}{dr}\simeq-\frac{1}{H(1-\mathcal M^2)}\qquad(\mathcal M<1).
 $$
 
-Below Mach 1 this is closer to the hydrostatic $-1/H$ than to zero. Above it the density changes only over a distance of order $r$. A hydrostatic extrapolation there changes the mass flux through a face by a fraction of about $\tfrac38(\Delta r/H)^2$. On an uneven mesh the error differs between neighboring faces and gas piles up. In the cold inflow at $S=10$, where $H=0.016r$, this error [moved the time of shell formation](../study/convergence.md#shell-formation-in-the-cold-inflow).
+Here $\mathcal M$ is the adiabatic Mach number if the gas does not radiate and the isothermal one if radiation fixes its temperature. We test the adiabatic value. The cold inflow at $S=10$ exceeds Mach 10, and switching to the isothermal test moved the contact by less than 0.05% at 512 cells. Below Mach 1 the gradient is closer to the hydrostatic $-1/H$ than to zero. Above it the pressure and density change only over a distance of order $r$. A hydrostatic extrapolation there changes the mass flux through a face by a fraction of about $\tfrac38(\Delta r/H)^2$. On an uneven mesh the error differs between neighboring faces and gas piles up. In the cold inflow at $S=10$, where $H=0.016r$, this error [moved the time of shell formation](../study/convergence.md#shell-formation-in-the-cold-inflow).
 
 The energy flux already carries $\Phi F_m$. Subtracting the change of $m_i\Phi_i$ gives the [power available to the gas](../rincewind/radial.py#L105-L118),
 

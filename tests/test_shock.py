@@ -23,6 +23,18 @@ class ForwardShock(unittest.TestCase):
         shock = find_shock(x, q, 1., Cooling.power_law(1., 0., .01))
         np.testing.assert_allclose([shock.radius, shock.speed, shock.mach, shock.T_pre], [3., 2.5, 3., .6], rtol=.02)
 
+    def test_inflow_that_keeps_warming(self):
+        # Ahead of an adiabatic Mach 3 shock T rises as r^40, first without end and then up to
+        # gas in which the front would be subsonic. Report the gas next to the jump.
+        x = np.linspace(2., 4., 2001)
+        for top in (np.inf, 100.):
+            q = np.tile([1., -.5, .6, 0.], (2000, 1))
+            q[:, 2] *= np.minimum((centers(x)/3)**40, top)
+            q[:1000] = [3., 1.5, 6.6, 0.]
+            q[0, 2] = .01  # Cold gas at the inner edge is not the inflow.
+            shock = find_shock(x, q, 1., Cooling.power_law(1., 0., .01))
+            np.testing.assert_allclose([shock.mach, shock.T_pre, shock.J], [3., .6, 11/9], rtol=.05)
+
     def test_front_crosses_a_face_of_a_moving_mesh(self):
         # The front advances one cell while the mesh moves by 0.3 cells. The parcel at 1.105 lies in between.
         x = np.linspace(1., 2., 101)
