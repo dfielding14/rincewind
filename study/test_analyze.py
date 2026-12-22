@@ -1,0 +1,132 @@
+"""Small synthetic archive tests. Run python -m unittest study.test_analyze."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from .analyze import analyze, clean, jump_check, read_case
+from .benchmark import same_case
+
+
+def archive(n, wind):
+    t = np.array([0., 1., 2.])
+    missing = np.full(5, np.nan)
+    q = np.ones((len(t), n, 4))
+    q[:, :, 3] = 0.
+    fields = dict(t=t, sonic=1., energy=30. if wind else 0., speed=8., alpha=0., fp=0.,
+                  cfl=.35, vc=1., rsrc=1., inflow=2., cooling=[[.01, 1.], [.02, 1.]],
+                  conductivity=0., diffusivity=.001, spitzer=0., saturation=0.,
+                  fixed=not wind, field_cells=n/256 if wind else 0., inflow_cells=n/256,
+                  cooling_cells=n/32, inflow_cut=np.nan, q=q, U=q, steps=t, substeps=t, retries=t,
+                  injection=[1., 0., 60.] if wind else np.zeros(3), source=np.zeros(4),
+                  edges=np.tile(np.geomspace(.05, 100., n+1), (len(t), 1)),
+                  residual=np.zeros((3, 4)), outward=np.zeros((3, 4)), force=np.zeros(3),
+                  radiated=t*(3. if wind else 2.), seconds=.1, thermal_peak=[.01, .01],
+                  contact=[np.nan, 2., 3.] if wind else np.full(3, np.nan),
+                  parcel_edges=2*np.arange(6.), parcel_t_entry=np.zeros(5),
+                  parcel_t_shock=[.25, .5, 1.8, .5, np.nan] if wind else missing,
+                  parcel_t_cold=[.8, 0., 1.95, np.nan, np.nan] if wind else [np.nan, 0., 1., 1., np.nan],
+                  parcel_t_post=[.8, 1.1, 1.95, np.nan, np.nan] if wind else missing,
+                  parcel_t_acc=missing if wind else [1., 1.5, np.nan, np.nan, np.nan],
+                  parcel_t_source=missing, parcel_t_exit=missing, parcel_r=np.full((3, 5), 2.),
+                  parcel_shock_chi=[1., np.nan, 1., 1., np.nan] if wind else missing)
+    return fields
+
+
+class Analysis(unittest.TestCase):
+    def test_jump_check(self):
+        t = np.linspace(0., 2., 19)
+        radius = 2+3*t
+        radius[9] = np.nan
+        stats = jump_check(t, radius, np.full_like(t, 3.2))
+        self.assertEqual(stats["speed_samples"], 2)
+        self.assertAlmostEqual(stats["speed_abs_error_p50"], .2)
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        measure = patch("study.resolution.measure", return_value={})
+        measure.start()
+        self.addCleanup(measure.stop)
+
+    def test_matched_and_refined(self):
+        for n in (256, 512):
+            for wind in (False, True):
+                run = archive(n, wind)
+                if wind and n == 256:
+                    run.update(contact=[np.nan, 2.2, 3.3], radiated=np.array([0., 3., 7.]))
+                np.savez(self.root/f"{n}-{wind}.npz", **run)
+        report = clean(analyze(self.root))
+        json.dumps(report, allow_nan=False)
+        self.assertEqual(report["skipped"], {})
+        w = next(s for s in report["runs"] if s["energy"] and s["n"] == 256)
+        self.assertEqual((w["first"], w["recooled"], w["swept"]), (2., 1., 4.))
+        self.assertEqual((w["eligible"], w["fraction_075"]), (2., .5))
+        p = w["pair"]
+        self.assertEqual((p["delayed"], p["wind_only"], p["control_only"]), (2., 1., 1.))
+        self.assertAlmostEqual(p["excess_over_injected"], 3./120)
+        self.assertEqual(len(report["differences"]), 2)
+        d = next(d for d in report["differences"] if "first" in d)
+        self.assertAlmostEqual(d["contact_p95"], .1)
+        self.assertIsNone(d["shock_p95"])
+        self.assertAlmostEqual(d["excess_over_injected"], 1./120)
+        self.assertEqual(d["common_fraction_075"], 0.)
+
+    def test_cross_device_roundoff(self):
+        path = self.root/"case.npz"
+        data = archive(256, True)
+        np.savez(path, **data)
+        reference = read_case(path)
+        data["inflow"] *= 1. + 2.e-15
+        data["parcel_edges"] *= 1. + 2.e-15
+        np.savez(path, **data)
+        self.assertTrue(same_case(reference, read_case(path)))
+        for key, value in (("inflow", 2.001), ("parcel_edges", np.arange(6.)),
+                           ("alpha", 1.e-16), ("t", np.array([0., 1., 2.1]))):
+            np.savez(path, **dict(data, **{key: value}))
+            self.assertFalse(same_case(reference, read_case(path)), key)
+
+    def test_incomplete_or_mismatched(self):
+        np.savez(self.root/"wind.npz", **archive(256, True))
+        np.savez(self.root/"control.npz", **dict(archive(256, False), parcel_edges=np.arange(6.)))
+        (self.root/"incomplete.npz").write_bytes(b"unfinished")
+        report = analyze(self.root)
+        self.assertIn("incomplete.npz", report["skipped"])
+        wind = next(s for s in report["runs"] if s["energy"])
+        self.assertNotIn("pair", wind)
+        self.assertIn("missing control", wind["flags"])
+        self.assertFalse(report["differences"])
+
+    def test_entries_and_coverage(self):
+        control = archive(256, False)
+        control["parcel_t_entry"][0] = .1
+        wind = archive(256, True)
+        wind["parcel_t_shock"] = [.25, .5, np.nan, .5, 1.5]
+        np.savez(self.root/"w.npz", **wind)
+        np.savez(self.root/"c.npz", **control)
+        row = next(s for s in analyze(self.root)["runs"] if s["energy"])
+        self.assertEqual(row["pair"]["unmatched"], 1.)
+        self.assertEqual(row["pair"]["wind_only"], 0.)
+        self.assertEqual(row["missed_labels_inside_sweep"], 1)
+        self.assertIn("last parcel swept", row["flags"])
+
+    def test_launch_and_temporal_controls(self):
+        wind = archive(256, True)
+        t = wind["t"][:, None]
+        losses = np.zeros((3, 256))
+        losses[:, :1] = 3*t
+        wind.update(launch_flux=t*[.75, 0., 39., .75], inner_flux=t*[-.25, 0., -4., -.25],
+                    source=[1., 0., 46., 1.], shell_radiated=losses, thermal_limit=.025,
+                    subcycle_enabled=False)
+        np.savez(self.root/"wind.npz", **wind)
+        np.savez(self.root/"control.npz", **archive(256, False))
+        row = next(s for s in analyze(self.root)["runs"] if s["energy"])
+        self.assertEqual(row["source_energy_residual"], 0.)
+        self.assertAlmostEqual(row["launch_energy_over_injected"], .65)
+        self.assertAlmostEqual(row["accreted_wind_over_injected"], .25)
+        self.assertIn("missing control", row["flags"])
