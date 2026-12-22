@@ -160,9 +160,9 @@ Divide $\dot M_{\mathrm{w}}$, $\dot p_{\mathrm{dir}}$ and $\dot E_{\mathrm{w}}$ 
 
 ## Where does heat go?
 
-Spherical symmetry suppresses the instabilities that stir the contact between hot wind and cold gas. We model their heat transport with a constant diffusivity $D$ (length squared per time), measured in $R_\star v_{\mathrm{circ}}$. In the [El-Badry et al. convention, equation 21](https://arxiv.org/pdf/1902.09547#page=6), $\kappa_{\mathrm{mix}}=\rho\mathcal R D$. Dividing by the heat capacity per volume $\rho\mathcal R/(\gamma-1)$ gives a temperature diffusivity $(\gamma-1)D$ at uniform density. The tracer $X_{\mathrm{w}}$ has no explicit diffusion.
+Spherical symmetry suppresses the instabilities that stir the contact between hot wind and cold gas. We model their heat transport with a constant diffusivity $D$ (length squared per time), measured in $R_\star v_{\mathrm{circ}}$. Following [El-Badry et al., equation 21](https://arxiv.org/pdf/1902.09547#page=6), we use $\kappa_{\mathrm{mix}}=\rho\mathcal R D$.
 
-To match older runs using $\rho c_p D_{\mathrm{old}}$, set $D=(c_p/\mathcal R)D_{\mathrm{old}}=2.5D_{\mathrm{old}}$.
+Set $D$ with `--diffusivity`. In code units $\mathcal R=1$, so the [mixing conductivity](../rincewind/physics.py#L82-L87) is $\kappa_{\mathrm{mix}}=\rho D$. At uniform density, dividing by the heat capacity per unit volume $\rho/(\gamma-1)$ gives a temperature diffusivity of $(\gamma-1)D$. The tracer $X_{\mathrm{w}}$ has no explicit diffusion.
 
 We [add the heat fluxes](../rincewind/physics.py) from mixing, a prescribed conductivity $\kappa$ and electron conduction. In Python, $\kappa$ can be a function of $(T,v,r)$. All three default to zero. Writing $T'=dT/dr$,
 
@@ -182,14 +182,105 @@ The hotter gas sets the limit. With electron conduction enabled, `--saturation` 
 
 ## Did the wind hasten cooling?
 
-Take a forward shock of radius $R_{\mathrm{fs}}$ with Mach number $(\dot R_{\mathrm{fs}}-v_{\mathrm{pre}})/c_{s,\mathrm{pre}}=3$. Neglect conduction and radiation across the jump. For $\gamma=5/3$ the [jump conditions](../rincewind/shock.py) give density and pressure ratios of 3 and 11. The temperature rises by a factor of $11/3$. For a single power law above the cutoff,
+A shock compresses the gas, increasing the rate at which it radiates. It also heats the gas. To see which effect wins, first calculate the state immediately behind the shock, then compare the cooling times on the two sides.
+
+### The Rankine–Hugoniot jump conditions
+
+Let the forward shock have radius $R_{\mathrm{fs}}$ and speed $V_{\mathrm{fs}}=\dot R_{\mathrm{fs}}$. In the shock frame the gas flows from the upstream side (pre) to the downstream side (post) at speed $w=V_{\mathrm{fs}}-v$. The upstream Mach number is
 
 $$
-\frac{t_{\mathrm{cool,post}}}{t_{\mathrm{cool,pre}}}
-=\frac{11}{3^2}\left(\frac{11}{3}\right)^{-\alpha}.
+\mathcal M_{\mathrm{fs}}=\frac{w_{\mathrm{pre}}}{c_{s,\mathrm{pre}}}
+=\frac{V_{\mathrm{fs}}-v_{\mathrm{pre}}}
+{\sqrt{\gamma P_{\mathrm{pre}}/\rho_{\mathrm{pre}}}}.
 $$
 
-The same shock lengthens the cooling time by a factor of $2.91$ for $\alpha=-2/3$ and shortens it to $0.64$ of its original value for $\alpha=1/2$. For an expanding shock we can also compare the new cooling time with $R_{\mathrm{fs}}/\dot R_{\mathrm{fs}}$. Both estimates describe conditions at shock passage. The pressure and density change as the gas moves downstream.
+In a cooling flow $v_{\mathrm{pre}}<0$, so the speed of the incoming gas in the shock frame is the sum of the expansion speed and the infall speed.
+
+Across a thin shock the area and gravitational potential change negligibly. Neglect radiation and conduction within the jump. Conservation of mass, radial momentum and energy then requires equal fluxes on the two sides,
+
+$$
+\begin{aligned}
+\rho_{\mathrm{pre}} w_{\mathrm{pre}}
+  &=\rho_{\mathrm{post}} w_{\mathrm{post}},\\
+P_{\mathrm{pre}}+\rho_{\mathrm{pre}} w_{\mathrm{pre}}^2
+  &=P_{\mathrm{post}}+\rho_{\mathrm{post}} w_{\mathrm{post}}^2,\\
+\rho_{\mathrm{pre}} w_{\mathrm{pre}}
+  \left(h_{\mathrm{pre}}+\frac{w_{\mathrm{pre}}^2}{2}\right)
+  &=\rho_{\mathrm{post}} w_{\mathrm{post}}
+  \left(h_{\mathrm{post}}+\frac{w_{\mathrm{post}}^2}{2}\right).
+\end{aligned}
+$$
+
+Here $h=\gamma P/[(\gamma-1)\rho]$ is the specific enthalpy. Define the compression $C=\rho_{\mathrm{post}}/\rho_{\mathrm{pre}}$ and pressure ratio $p=P_{\mathrm{post}}/P_{\mathrm{pre}}$. Mass conservation gives $w_{\mathrm{post}}=w_{\mathrm{pre}}/C$. Substituting into the momentum equation gives
+
+$$
+p=1+\gamma\mathcal M_{\mathrm{fs}}^2\left(1-\frac{1}{C}\right).
+$$
+
+Divide the energy equation by the common mass flux and by $c_{s,\mathrm{pre}}^2$. The result is
+
+$$
+\frac{1}{\gamma-1}+\frac{\mathcal M_{\mathrm{fs}}^2}{2}
+=\frac{p}{(\gamma-1)C}+\frac{\mathcal M_{\mathrm{fs}}^2}{2C^2}.
+$$
+
+Eliminate $p$ and multiply by $2(\gamma-1)C^2$ to obtain
+
+$$
+(C-1)\left[\left((\gamma-1)\mathcal M_{\mathrm{fs}}^2+2\right)C
+-(\gamma+1)\mathcal M_{\mathrm{fs}}^2\right]=0.
+$$
+
+The root $C=1$ leaves the gas unchanged. For a compressive shock with $\mathcal M_{\mathrm{fs}}>1$ the other root gives
+
+$$
+\begin{aligned}
+C &= \frac{(\gamma+1)\mathcal M_{\mathrm{fs}}^2}
+              {(\gamma-1)\mathcal M_{\mathrm{fs}}^2+2},\\
+p &= \frac{2\gamma\mathcal M_{\mathrm{fs}}^2-(\gamma-1)}{\gamma+1},\\
+\frac{w_{\mathrm{post}}}{w_{\mathrm{pre}}} &= \frac{1}{C},\qquad
+\frac{T_{\mathrm{post}}}{T_{\mathrm{pre}}} = \frac{p}{C}.
+\end{aligned}
+$$
+
+### Why is the density jump three here and four in the strong-shock limit?
+
+For $\gamma=5/3$ the [shock diagnostic](../rincewind/shock.py#L66-L77) uses
+
+$$
+C=\frac{4\mathcal M_{\mathrm{fs}}^2}{\mathcal M_{\mathrm{fs}}^2+3}
+=\frac{4}{1+3/\mathcal M_{\mathrm{fs}}^2},
+\qquad
+p=\frac{5\mathcal M_{\mathrm{fs}}^2-1}{4}.
+$$
+
+At Mach 3 the term $3/\mathcal M_{\mathrm{fs}}^2$ is still $1/3$. Substituting gives
+
+$$
+C=\frac{4\times9}{9+3}=3,\qquad
+p=\frac{5\times9-1}{4}=11,\qquad
+\frac{T_{\mathrm{post}}}{T_{\mathrm{pre}}}=\frac{11}{3}.
+$$
+
+The [Mach 3 test](../examples/validate.py#L36-L47) uses $V_{\mathrm{fs}}=2.5$, $v_{\mathrm{pre}}=-0.5$ and $c_{s,\mathrm{pre}}=1$. The gas slows from 3 to 1 in the shock frame. In the halo frame it reverses direction, leaving the shock at $v_{\mathrm{post}}=2.5-1=1.5$.
+
+As the Mach number grows, the upstream pressure becomes negligible compared with the ram pressure $\rho_{\mathrm{pre}}w_{\mathrm{pre}}^2$. The compression reaches $3.88$ at Mach 10 and $3.999$ at Mach 100. In the limit $\mathcal M_{\mathrm{fs}}\to\infty$ it approaches $(\gamma+1)/(\gamma-1)=4$.
+
+**Four is the limiting compression across the adiabatic jump.** Farther downstream the gas can radiate and compress much more, as it does in the [cold shell](getting-started.md#read-the-profiles-from-right-to-left).
+
+### How does the jump change the cooling time?
+
+The thermal energy per unit volume increases by $p$. The radiated power per unit volume increases by a factor $C^2$ from compression alone. If both temperatures lie on the same power law $\Lambda\propto T^\alpha$ above the cutoff, the change in temperature contributes another factor $(p/C)^\alpha$ to that power. Since $t_{\mathrm{cool}}=P/[(\gamma-1)\rho^2\Lambda(T)]$,
+
+$$
+J\equiv\frac{t_{\mathrm{cool,post}}}{t_{\mathrm{cool,pre}}}
+=\frac{p}{C^2}\left(\frac{p}{C}\right)^{-\alpha}
+=p^{1-\alpha}C^{\alpha-2}.
+$$
+
+At Mach 3 this gives $J=(11/9)(11/3)^{-\alpha}$. For a flat cooling law the gas has 11 times as much thermal energy per unit volume and radiates nine times as fast. Its cooling time therefore **increases** by 22%. For $\alpha=-2/3$ the cooling time increases by a factor of $2.91$, while for $\alpha=1/2$ it falls to $0.64$ of its original value.
+
+For an expanding shock we can also compare the new cooling time with $R_{\mathrm{fs}}/V_{\mathrm{fs}}$. Both estimates use the predicted state immediately behind the adiabatic jump. The [measured temperature](outputs.md#identify-the-forward-shock) can already be lower if the gas radiates rapidly downstream.
 
 The [paired examples](examples.md) start from the same nonconducting inflow and enable any heat transport in both runs at launch. Set $\mathcal E=0$ in the control.
 

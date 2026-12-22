@@ -35,10 +35,11 @@ JAX compiles the calculation before advancing it. The run saves the initial stat
 
 ## Read the profiles from right to left
 
-Start in the undisturbed gas, ahead of the forward shock. As the shock overtakes a parcel, the gas heats up and its density jumps. For a strong shock with $\gamma=5/3$ the jump conditions give
+Start in the undisturbed gas, ahead of the forward shock. As the shock overtakes a parcel, the gas heats up and its density jumps. For $\gamma=5/3$, the [Rankine–Hugoniot conditions](physics.md#why-is-the-density-jump-three-here-and-four-in-the-strong-shock-limit) give a simple result in the limit of large upstream Mach number $\mathcal M_{\mathrm{fs}}$.
 
 $$
-\frac{\rho_{\mathrm{post}}}{\rho_0}=\frac{\gamma+1}{\gamma-1}=4.
+\lim_{\mathcal M_{\mathrm{fs}}\to\infty}\frac{\rho_{\mathrm{post}}}{\rho_0}
+=\frac{\gamma+1}{\gamma-1}=4.
 $$
 
 At $t=0.05$ the peak density outside the source is $3.95$. Farther downstream, the gas radiates while the hot bubble presses on it. At nearly constant pressure, $P=\rho T$ implies $\rho\propto T^{-1}$. Cooling by a factor of 100 can therefore raise the density from $4\rho_0$ to $400\rho_0$. By $t=0.20$ the peak has reached $424\rho_0$.
