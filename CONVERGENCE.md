@@ -145,15 +145,16 @@ From the project root, run this snippet in the project environment with `JAX_PLA
 ```python
 import numpy as np
 from scipy.integrate import trapezoid
+from rincewind.bubble import R_in, R_star, R_t, halo_cooling, v_circ
 from rincewind.inflow import sonic_flow
 from rincewind.mesh import grid
-from rincewind.physics import Cooling, GAMMA
+from rincewind.physics import GAMMA
 
 for S in (0.1, 1., 10.):
     for alpha in (-2/3, 0., 0.5):
-        curve = Cooling.power_law(.5**(-alpha), alpha, .5*10**-1.5)
-        profile, _ = sonic_flow(.05, 100., 1., S, curve)
-        r = np.geomspace(.05, 5., 2001)
+        curve = halo_cooling(alpha)
+        profile, _ = sonic_flow(R_in, R_t, v_circ, S*R_star, curve)
+        r = np.geomspace(R_in, 5*R_star, 2001)
         print("S, alpha, M5/M0", S, alpha, trapezoid(-1/profile(r)[:, 1], r))
         tests = [(2048, 8)]
         if alpha < 0:
@@ -162,11 +163,11 @@ for S in (0.1, 1., 10.):
         for n, target in tests:
             counts = []
             for off in (False, True):
-                x, rc, _ = grid(n, .05, 1., 100., profile, curve, target, False, off)
+                x, rc, _ = grid(n, R_in, R_star, R_t, profile, curve, target, False, off)
                 if rc is None:
                     break
                 rho, v, _ = profile(rc)
-                length = abs(v)*curve.t[0]/((GAMMA-1)*rho*curve.rate[0])
+                length = abs(v)*curve.cutoff/((GAMMA-1)*rho*curve.rate[0])
                 x = np.asarray(x)
                 assert x.dtype == np.float64 and np.all(np.diff(x) > 0)
                 counts.append(length/np.diff(x)[np.searchsorted(x, rc)-1])

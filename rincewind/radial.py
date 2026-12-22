@@ -43,31 +43,46 @@ def reconstruct(q, x, r, offset):
     return lo, hi, jnp.where(good, slope[:, 2], 0.)
 
 
-def rate(q, x, area, w, gravity, reservoir):
-    """Fluxes and geometric sources on a spherical moving mesh."""
-    r = centers(x)
-    vc, rt = gravity
-    phi = potential(r, vc, rt)
-    face_phi = potential(x, vc, rt)
-    balance = None if reservoir is None else reservoir.balance
-    if balance is not None:
-        center, face = balance
-        dq = jnp.diff(center, axis=0)
-        offset = jnp.stack((face[:-1]-center, face[1:]-center,
-                            jnp.vstack((jnp.zeros(3), -dq)), jnp.vstack((dq, jnp.zeros(3)))))
-        # Scale density and pressure changes with the local state, in particular
-        # where a displaced cooling layer makes the pressure drop very steep.
-        scale = (q[:, :3]/center).at[:, 1].set(1.)
-        offset = jnp.pad(offset*scale, ((0, 0), (0, 0), (0, 1)))
-    else:
-        # Subtract the local isothermal equilibrium when limiting in the halo.
-        dphi = jnp.stack((face_phi[:-1]-phi, face_phi[1:]-phi,
-                          jnp.r_[0., -jnp.diff(phi)], jnp.r_[jnp.diff(phi), 0.]))
-        depth = -dphi * (q[:, 0] / q[:, 2])
-        resolved = jnp.max(abs(depth), axis=0) <= 1.
-        offset = jnp.expm1(jnp.where(resolved, depth, 0.))
-        offset = offset[:, :, None] * (q * jnp.array([1., 0., 1., 0.]))
-    lo, hi, dp = reconstruct(q, x, r, offset)
+def inflow_offsets(q, balance):
+    """Local changes in the steady solution at faces and neighboring centers."""
+    center, face = balance
+    dq = jnp.diff(center, axis=0)
+    offset = jnp.stack((face[:-1]-center, face[1:]-center,
+                        jnp.vstack((jnp.zeros(3), -dq)), jnp.vstack((dq, jnp.zeros(3)))))
+    # Scale density and pressure changes with the local state, in particular
+    # where a displaced cooling layer makes the pressure drop very steep.
+    scale = (q[:, :3]/center).at[:, 1].set(1.)
+    return jnp.pad(offset*scale, ((0, 0), (0, 0), (0, 1)))
+
+
+def halo_offsets(q, phi, face_phi):
+    # Subtract the local isothermal equilibrium when limiting in the halo.
+    dphi = jnp.stack((face_phi[:-1]-phi, face_phi[1:]-phi,
+                      jnp.r_[0., -jnp.diff(phi)], jnp.r_[jnp.diff(phi), 0.]))
+    depth = -dphi * (q[:, 0] / q[:, 2])
+    resolved = jnp.max(abs(depth), axis=0) <= 1.
+    offset = jnp.expm1(jnp.where(resolved, depth, 0.))
+    offset = offset[:, :, None] * (q * jnp.array([1., 0., 1., 0.]))
+    return offset, dphi, resolved
+
+
+def inflow_fluxes(flux, lo, hi, outer):
+    # A rarefaction at a subsonic sink must not draw gas out of the excised region.
+    wall = jnp.array([0., lo[0, 2], 0.])
+    flux = flux.at[0].set(jnp.where(flux[0, 0] > 0., wall, flux[0]))
+    # Prescribe inflow mass and entropy. The interior supplies the pressure.
+    rho, speed, p = outer
+    pressure = hi[-1, 2]
+    density = rho * (pressure/p)**(1/GAMMA)
+    mass = rho * speed
+    v = mass/density
+    energy = mass * (.5*v*v + GAMMA/(GAMMA-1)*pressure/density)
+    incoming = jnp.array([mass, mass*v+pressure, energy])
+    return flux.at[-1].set(jnp.where(hi[-1, 1] < 0., incoming, flux[-1]))
+
+
+def face_fluxes(lo, hi, area, w, face_phi, reservoir):
+    """Solve at each moving face and advect potential energy and wind mass."""
     left = jnp.vstack((lo[0]*jnp.array([1., -1., 1., 1.]), hi))
     right = jnp.vstack((lo, hi[-1]))
     if reservoir is not None:
@@ -78,43 +93,54 @@ def rate(q, x, area, w, gravity, reservoir):
         left = left.at[0, :3].set(jnp.where(lo[0, 1] <= 0., ghost, left[0, :3]))
     flux = hllc(left[:, :3], right[:, :3], w, GAMMA)
     if reservoir is not None:
-        # A rarefaction at a subsonic sink must not draw gas out of the excised region.
-        wall = jnp.array([0., lo[0, 2], 0.])
-        flux = flux.at[0].set(jnp.where(flux[0, 0] > 0., wall, flux[0]))
-        # Prescribe inflow mass and entropy. The interior supplies the pressure.
-        rho, speed, p = reservoir.outer
-        pressure = hi[-1, 2]
-        density = rho * (pressure/p)**(1/GAMMA)
-        mass = rho * speed
-        v = mass/density
-        energy = mass * (.5*v*v + GAMMA/(GAMMA-1)*pressure/density)
-        incoming = jnp.array([mass, mass*v+pressure, energy])
-        flux = flux.at[-1].set(jnp.where(hi[-1, 1] < 0., incoming, flux[-1]))
+        flux = inflow_fluxes(flux, lo, hi, reservoir.outer)
         right = right.at[-1, 3].set(0.)
     flux = flux.at[:, 2].add(flux[:, 0] * face_phi)
     fraction = jnp.where(flux[:, 0] >= 0., left[:, 3], right[:, 3])
-    F = area[:, None] * jnp.column_stack((flux, flux[:, 0]*fraction))
+    return area[:, None] * jnp.column_stack((flux, flux[:, 0]*fraction))
+
+
+def halo_gravity(q, x, area, w, *, r, vc, F, dphi):
+    """Limit the gravitational force where hydrostatic balance is unresolved."""
+    rho, v, p, _ = q.T
+    gravity_force = -.5*vc**2*rho*jnp.diff(area)
+    # The energy flux advects Phi at the faces. Subtract the change of
+    # the cell's own potential, including motion of its volume centroid.
+    volume_drdt = area[1:]*w[1:]*(x[1:]-r) + area[:-1]*w[:-1]*(r-x[:-1])
+    work = F[:-1, 0]*dphi[0] - F[1:, 0]*dphi[1] - rho*vc**2*volume_drdt/r
+    # In cold ballistic gas a small error in v*F_grav can exhaust all
+    # the heat in one crossing. Limit only that excess kinetic work.
+    heat = volumes(x)*p/(GAMMA-1)
+    limit = work + heat*abs(v)/jnp.diff(x)
+    fast = (rho*v*v > GAMMA*p) & (v*gravity_force > limit)
+    return jnp.where(fast, jnp.minimum(0., limit/jnp.where(fast, v, 1.)), gravity_force)
+
+
+def rate(q, x, area, w, gravity, reservoir):
+    """Fluxes and geometric sources on a spherical moving mesh."""
+    r = centers(x)
+    vc, rt = gravity
+    phi = potential(r, vc, rt)
+    face_phi = potential(x, vc, rt)
+    balance = None if reservoir is None else reservoir.balance
+    if balance is not None:
+        offset = inflow_offsets(q, balance)
+    else:
+        offset, dphi, resolved = halo_offsets(q, phi, face_phi)
+    lo, hi, dp = reconstruct(q, x, r, offset)
+    F = face_fluxes(lo, hi, area, w, face_phi, reservoir)
+
     # Integral of 8 pi r P - 4 pi r rho vc^2. For steady accretion the
     # reference force is the jump in ram plus thermal momentum flux.
     moment = 2 * volumes(x) - r * jnp.diff(4 * jnp.pi * x**2)
     if balance is not None:
+        center, face = balance
         rho, speed, pressure = face.T
         force = jnp.diff(area*(rho*speed**2+pressure))
         force += jnp.diff(area)*((q[:, 2]-center[:, 2])-.5*vc**2*(q[:, 0]-center[:, 0]))
     else:
         force = area[1:] * (q[:, 2]+offset[1, :, 2]) - area[:-1] * (q[:, 2]+offset[0, :, 2])
-        rho, v, p, _ = q.T
-        gravity_force = -.5*vc**2*rho*jnp.diff(area)
-        # The energy flux advects Phi at the faces. Subtract the change of
-        # the cell's own potential, including motion of its volume centroid.
-        volume_drdt = area[1:]*w[1:]*(x[1:]-r) + area[:-1]*w[:-1]*(r-x[:-1])
-        work = F[:-1, 0]*dphi[0] - F[1:, 0]*dphi[1] - rho*vc**2*volume_drdt/r
-        # In cold ballistic gas a small error in v*F_grav can exhaust all
-        # the heat in one crossing. Limit only that excess kinetic work.
-        heat = volumes(x)*p/(GAMMA-1)
-        limit = work + heat*abs(v)/jnp.diff(x)
-        fast = (rho*v*v > GAMMA*p) & (v*gravity_force > limit)
-        gravity_force = jnp.where(fast, jnp.minimum(0., limit/jnp.where(fast, v, 1.)), gravity_force)
+        gravity_force = halo_gravity(q, x, area, w, r=r, vc=vc, F=F, dphi=dphi)
         force += jnp.where(resolved, 0., gravity_force)
     force += moment * dp
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)

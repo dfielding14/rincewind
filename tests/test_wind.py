@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import numpy as np
 
 from rincewind.cli import run_and_save
+from rincewind.diagnostics import source_balance
 from rincewind.wind import simulate
 
 
@@ -37,13 +38,20 @@ class WindDiagnostics(unittest.TestCase):
         self.assertFalse(run["substeps"].any())
         self.assertLessEqual(run["thermal_peak"].max(), .025)
 
-        # Integrate the balance inside the source. Momentum has geometric terms.
-        inside = run["edges"][0, 1:] <= run["rsrc"]
-        inventory = run["U"][:, inside].sum(axis=1)
-        defect = (inventory-inventory[0] + run["launch_flux"]-run["inner_flux"]
-                  - run["t"][:, None]*run["source"])
-        defect[:, 2] += run["shell_radiated"][:, inside].sum(axis=1)
-        np.testing.assert_allclose(defect[:, [0, 2, 3]], 0., atol=1.e-13)
+        defect, _ = source_balance(run)
+        np.testing.assert_allclose(defect, 0., atol=1.e-13)
+
+    def test_source_balance_signs(self):
+        # The outer cell lies beyond the launch face. Its losses and storage do not count.
+        run = dict(t=np.array([0., 2.]), edges=np.array([[.5, 1., 2.]]), rsrc=1.,
+                   U=np.array([[[1., 0., 3., 0.], [0., 0., 0., 0.]],
+                               [[5., 0., 9., 2.], [30., 0., 90., 4.]]]),
+                   source=np.array([5., 0., 10., 5.]), shell_radiated=np.array([[0., 0.], [3., 40.]]),
+                   launch_flux=np.array([[0., 0., 0., 0.], [3., 0., 7., 2.]]),
+                   inner_flux=np.array([[0., 0., 0., 0.], [-2., 0., -6., -2.]]))
+        defect, losses = source_balance(run)
+        np.testing.assert_array_equal(defect[-1], [-1., 2., -4.])
+        np.testing.assert_array_equal(losses, [0., 3.])
 
     def test_control_has_no_launch_face(self):
         control = simulate(mdot=0., pdot=0., power=0., sonic=.1, n=16, end=1.e-5, frames=1, face_budgets=True)

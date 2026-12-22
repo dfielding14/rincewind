@@ -45,7 +45,7 @@ def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0, s
     contact = tracer_contact(x, wind, jnp)
     rho0 = ambient(centers(x)) if callable(ambient) else ambient
     index = jnp.arange(len(rho))
-    cutoff = cooling.t[0] if cooling is not None else 0.
+    cutoff = cooling.cutoff if cooling is not None else 0.
     swept, a, b, s = shell_bounds(q, rho0, cutoff, source_end)
     shock = jnp.where((s > 0) & (s < len(rho)), x[s], jnp.nan)
     cd = fs = cold = jnp.nan

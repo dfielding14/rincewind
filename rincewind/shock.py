@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .physics import GAMMA
+from .physics import COLD, GAMMA
 
 
 class Shock(NamedTuple):
@@ -68,7 +68,7 @@ def find_shock(x, q, rsrc, cooling):
         predicted = T[a]*pressure_jump/C
         rate = cooling.rate_at(T[a])
         J = pressure_jump*rate/(C**2*cooling.rate_at(predicted))
-        J = jnp.where(T[a] > 1.5*cooling.t[0], J, jnp.nan)
+        J = jnp.where(T[a] > COLD*cooling.cutoff, J, jnp.nan)
         tcool = T[a]/((GAMMA-1)*rho[a]*rate)
         chi = jnp.where(speed > 0, J*tcool*speed/radius, jnp.nan)
 

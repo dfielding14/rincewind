@@ -9,6 +9,16 @@ from .inflow import sonic_flow
 from .physics import Cooling
 from .wind import simulate
 
+R_star = v_circ = 1.
+R_in = .05*R_star
+R_t = 100*R_star
+
+
+def halo_cooling(alpha):
+    """Lambda = (T/T_vir)^alpha above the cutoff, with T = P/rho."""
+    T_vir = v_circ**2/2
+    return Cooling.power_law(T_vir**(-alpha), alpha, 10**(-1.5)*T_vir)
+
 
 def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, **options):
     """Specify S, wind power in units of Mdot_cf v_circ^2, and v_w/v_circ.
@@ -20,15 +30,14 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, **opti
     """
     if not (0 <= energy < np.inf and 0 < speed < np.inf and 0 <= fp <= 1):
         raise ValueError("Require nonnegative power, positive speed and 0 <= fp <= 1")
-    rin, rout, tvir = .05, 100., .5
-    cooling = Cooling.power_law(tvir**(-alpha), alpha, tvir*10**-1.5)
-    _, accretion = sonic_flow(rin, rout, 1., sonic, cooling)
+    cooling = halo_cooling(alpha)
+    _, accretion = sonic_flow(R_in, R_t, v_circ, sonic, cooling)
     power = energy*accretion
     mdot = 2*power/speed**2
     pdot = fp*np.sqrt(2*mdot*power)
     if parcel_edges is not None:
         options["parcel_edges"] = np.asarray(parcel_edges)*accretion
-    run = simulate(mdot, pdot, power, sonic=sonic, vc=1., rin=rin, rsrc=1., rout=rout,
+    run = simulate(mdot, pdot, power, sonic=sonic, vc=v_circ, rin=R_in, rsrc=R_star, rout=R_t,
                    cooling=cooling, **options)
     return dict(energy=energy, speed=speed, fp=fp, alpha=alpha, **run)
 

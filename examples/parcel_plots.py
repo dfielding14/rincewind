@@ -7,6 +7,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from rincewind.bubble import compare
+from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks
+from rincewind.physics import COLD
 
 folder = Path("output/parcels")
 dbfplot.use(font="computer-modern", latex=True)
@@ -55,7 +57,7 @@ for j, (w, c) in enumerate(pairs):
         i = np.argmin(abs(mass-target))
         T, T0 = w["parcel_T"][:, i]/cut, c["parcel_T"][:, i]/cut
         shock, acc = w["parcel_t_shock"][i], c["parcel_t_acc"][i]
-        ax.axhline(1.5, color=".7", ls=":", lw=.8)
+        ax.axhline(COLD, color=".7", ls=":", lw=.8)
         ax.plot(t, T, color=colors[j], lw=1.5, label="Wind")
         ax.plot(t, T0, color=".22", ls="--", lw=1.1, label="Control")
         ax.plot(shock, np.interp(shock, t, T), "o", color=colors[j], mec="white", ms=5, label="Shock")
@@ -71,19 +73,13 @@ save(fig, "histories")
 
 # B. Compare the same elapsed time since first shock passage. Late arrivals
 # have no measured outcome at this age and contribute to neither histogram.
-age = .75
 bins = 10.**np.arange(-1.7, 1.41, .1)
 centers = np.sqrt(bins[:-1]*bins[1:])
 fig, (frac, support) = plt.subplots(2, 1, figsize=(6.5, 4.1), sharex=True, height_ratios=(2, 1))
 fig.subplots_adjust(left=.113, right=.973, top=.968, bottom=.132, hspace=.1)
 for j, (w, _) in enumerate(pairs):
-    shock = w["parcel_t_shock"]
-    chi = w["parcel_shock_chi"]  # finite only for hot upstream gas and positive shock speed
-    first = w["parcel_t_cold"]
-    stop = shock+age
-    hot = np.isfinite(chi) & ~(first <= shock)
-    eligible = hot & (stop <= w["t"][-1]) & ~(w["parcel_t_source"] <= stop) & ~(w["parcel_t_exit"] <= stop)
-    cooled = eligible & (first <= stop)
+    chi = w["parcel_shock_chi"]
+    eligible, cooled = cooling_masks(w)
     dm = np.diff(w["parcel_edges"])/w["inflow"]
     total = np.histogram(chi[eligible], bins, weights=dm[eligible])[0]
     yes = np.histogram(chi[cooled], bins, weights=dm[cooled])[0]
@@ -101,7 +97,7 @@ for ax in (frac, support):
     ax.axvline(1, ls=":", color=".35", lw=1)
 frac.set(ylabel="Fraction cooled", ylim=(-.08, 1.1), xlim=(bins[0], bins[-1]))
 frac.legend(loc="center right")
-frac.text(.035, .16, r"$\Delta t=0.75\,R_\star/v_{\rm circ}$ after the shock",
+frac.text(.035, .16, rf"$\Delta t={POSTSHOCK_AGE:g}\,R_\star/v_{{\rm circ}}$ after the shock",
           transform=frac.transAxes, fontsize=9)
 support.set(ylabel=r"Mass per bin  $/M_0$", xlabel=r"At shock passage  $\chi_{\rm fs}=t_{\rm cool,post}\,V_{\rm fs}/R_{\rm fs}$")
 support.set_xticks([.03, .1, .3, 1, 3, 10, 20])
@@ -123,7 +119,7 @@ for j, (w, c) in enumerate(pairs):
 
     # Wind mass is measured directly from the tracer outside the starburst.
     T = w["q"][:, :, 2]/w["q"][:, :, 0]
-    cold = (w["edges"][:, :-1] >= w["rsrc"]) & (T < 1.5*w["cooling"][0, 0])
+    cold = (w["edges"][:, :-1] >= w["rsrc"]) & (T < COLD*w["cooling"][0, 0])
     ejecta = (cold*w["U"][:, :, 3]).sum(axis=1)/w["inflow"]
     a, b = axes[:, j]
     a.plot(t, (new*dm).sum(axis=1), color=colors[0], label="First cooling")

@@ -5,6 +5,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+from rincewind.mesh import field_length, field_spacing, layer_spacing, shell_cells
+from rincewind.physics import Cooling, Transport
+
 from study.resolution import measure
 
 
@@ -25,6 +28,21 @@ def example():
 
 
 class TestResolution(unittest.TestCase):
+    def test_spacing_limits(self):
+        # At rho_edge = 8, the gradient of 3 reduces Spitzer from 1 to 1/4.
+        curve = Cooling.power_law(1.5, 0., .25)
+        transport = Transport(conductivity=.25, diffusivity=.125, spitzer=32., saturation=.2)
+        field = field_length(1, True, 1., np.array([.5, 1.]), np.array([2., 1.]),
+                             np.zeros(2), np.array([1.75, .25]), curve, transport, xp=np)
+        self.assertAlmostEqual(field, 1/16)
+        self.assertEqual(field_spacing(.1, 0., 2., xp=np), .1)
+        self.assertEqual(shell_cells(256), (25, 64, 31))
+        # Each limit binds once: growth, Field floor, cooling length, maximum width.
+        x = np.arange(5.)
+        local = np.array([2., .05, .3, 2.])
+        widths = layer_spacing(x, x[:-1]+.5, 0, 4, .1, local, 8, 5, xp=np)
+        np.testing.assert_allclose(widths, [.35, .1, .3, 1.])
+
     def test_inflow(self):
         run = example()
         run.update(sonic=1., vc=1., inflow_cut=.25, inflow=2.)

@@ -14,6 +14,8 @@ from .radial import centers, primitives, rate
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction track budgets",
                    defaults=[None, None])
 Patch = namedtuple("Patch", "tau U rad flux impulse peaks caps steps retries fraction rows sources")
+StepResult = namedtuple("StepResult",
+                        "U loss outward impulse peaks caps substeps retries ok rows inner_flux sources budgets")
 
 # Aim below the rejection threshold so a small increase in the rate is safe.
 THERMAL_TARGET = .045
@@ -40,7 +42,7 @@ def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=N
         # For steady inflow, hydro leaves the advected power here so it can
         # balance radiation even in a shell straddling the cooling cutoff.
         power, weight = thermal
-        available = dt*power + cv*(before-cooling.t[0])
+        available = dt*power + cv*(before-cooling.cutoff)
         amount = dt*weight*rho*mass  # dt times the weighted integral of rho^2 dV
         cooling_rate = cooling.rate[0]
         if cooling.slope[0] != 0.:
@@ -143,7 +145,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         needed = limits < 2*short
         if cooling is not None:
             ambient = reference(centers(x)) if callable(reference) else reference
-            swept, inner, outer_edge, _ = shell_bounds(q, ambient, cooling.t[0], source_end)
+            swept, inner, outer_edge, _ = shell_bounds(q, ambient, cooling.cutoff, source_end)
             contact = index == jnp.where(q[:, 3] >= .5, index, -1).max()
             needed |= (outer_edge > inner) & (swept | contact)
         first = jnp.where(needed, index, n).min()
@@ -175,8 +177,10 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             final, flux, impulse, loss, heat, change, ok, sources = split_step(
                 U, x, xn, dt, src, cooling, transport, gravity, reservoir)
             cap = target*dt/change.max(0)
-            return (final, loss, flux[-1]-flux[0], impulse.sum(), change.max(1), cap, 0, 0,
-                    ok, rows, flux[0], sources if observe else None, face_budgets(flux, heat))
+            return StepResult(U=final, loss=loss, outward=flux[-1]-flux[0], impulse=impulse.sum(),
+                              peaks=change.max(1), caps=cap, substeps=0, retries=0, ok=ok, rows=rows,
+                              inner_flux=flux[0], sources=sources if observe else None,
+                              budgets=face_budgets(flux, heat))
 
         def subcycle():
             # The predictor merges [a, b) into one shell. The fine solve
@@ -225,15 +229,16 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
                 if buf is not None:
                     buf = record(buf, used+s.steps, t+(s.tau+h), h, 1, updated, end[g:-g],
                                  loss, cooling, gravity, reference, left)
-                take = Patch(s.tau+h, updated, s.rad+loss, s.flux+cuts(flux, heat, g, g+size),
-                             s.impulse+impulse[g:-g].sum(), jnp.maximum(s.peaks, change.max(1)),
-                             target*h/change.max(0), s.steps+1, s.retries, 1., buf,
-                             s.sources+thermal[g:-g] if observe else None)
+                take = Patch(tau=s.tau+h, U=updated, rad=s.rad+loss, flux=s.flux+cuts(flux, heat, g, g+size),
+                             impulse=s.impulse+impulse[g:-g].sum(), peaks=jnp.maximum(s.peaks, change.max(1)),
+                             caps=target*h/change.max(0), steps=s.steps+1, retries=s.retries, fraction=1.,
+                             rows=buf, sources=s.sources+thermal[g:-g] if observe else None)
                 retry = s._replace(retries=s.retries+1, fraction=s.fraction*.5, rows=buf)
                 return jax.lax.cond(ok, lambda: take, lambda: retry)
 
-            patch = Patch(0., span(U, left, size), jnp.zeros(size), jnp.zeros((2, 4)), 0., jnp.zeros(2),
-                          span(state.caps, left, size), 0, 0, 1., rows, jnp.zeros((size, 3)) if observe else None)
+            patch = Patch(tau=0., U=span(U, left, size), rad=jnp.zeros(size), flux=jnp.zeros((2, 4)),
+                          impulse=0., peaks=jnp.zeros(2), caps=span(state.caps, left, size),
+                          steps=0, retries=0, fraction=1., rows=rows, sources=jnp.zeros((size, 3)) if observe else None)
             fine = jax.lax.while_loop(
                 lambda s: good & (s.tau < dt) & (s.fraction > 2.**-20), substep, patch)
 
@@ -250,25 +255,29 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             peak = jnp.maximum(outer_peak, fine.peaks)
             if observe:
                 sources = jax.lax.dynamic_update_slice_in_dim(sources[coarse_cell], fine.sources, left, axis=0)
-            return (final, losses, flux[-1]-flux[0], push, peak, cap, fine.steps, fine.retries,
-                    ok, fine.rows, flux[0], sources if observe else None, face_budgets(flux, heat))
+            return StepResult(U=final, loss=losses, outward=flux[-1]-flux[0], impulse=push,
+                              peaks=peak, caps=cap, substeps=fine.steps, retries=fine.retries,
+                              ok=ok, rows=fine.rows, inner_flux=flux[0], sources=sources if observe else None,
+                              budgets=face_budgets(flux, heat))
 
         result = jax.lax.cond(local, subcycle, single) if fits else single()
-        final, loss, flux, push, peak, cap, steps, rejected, ok, rows, inner, sources, budgets = result
-        ok &= (t+dt > t) & (peak.max() <= thermal_limit)
+        ok = result.ok & ((t+dt > t) & (result.peaks.max() <= thermal_limit))
         track = None
         if observe:
             # Only the ambient part of the inner flux advances the mass labels.
-            track = observe(state.track, t+dt, dt, xn, final, inner[3]-inner[0], sources)
-        take = State(t+dt, xn, final, state.rad+loss, state.out+flux, state.force+push,
-                     state.steps+1, state.substeps+steps, state.retries+rejected,
-                     jnp.maximum(state.peaks, peak), cap, 1., track, budgets)
+            inner = result.inner_flux
+            track = observe(state.track, t+dt, dt, xn, result.U, inner[3]-inner[0], result.sources)
+        take = State(t=t+dt, x=xn, U=result.U, rad=state.rad+result.loss, out=state.out+result.outward,
+                     force=state.force+result.impulse, steps=state.steps+1, substeps=state.substeps+result.substeps,
+                     retries=state.retries+result.retries, peaks=jnp.maximum(state.peaks, result.peaks),
+                     caps=result.caps, fraction=1., track=track, budgets=result.budgets)
         # A failed synchronization rolls back both levels and retries on one clock.
-        retry = state._replace(retries=state.retries+rejected+1, fraction=state.fraction*.5)
+        retry = state._replace(retries=state.retries+result.retries+1, fraction=state.fraction*.5)
+        rows = result.rows
         if rows is not None:
-            rows = record(rows, used+steps, t+dt, dt, 0, final, xn, loss, cooling, gravity, reference,
-                          source_end=source_end)
-            used += jnp.where(ok, steps+1, 0)
+            rows = record(rows, used+result.substeps, t+dt, dt, 0, result.U, xn, result.loss,
+                          cooling, gravity, reference, source_end=source_end)
+            used += jnp.where(ok, result.substeps+1, 0)
         return jax.lax.cond(ok, lambda: take, lambda: retry), rows, used
 
     return step

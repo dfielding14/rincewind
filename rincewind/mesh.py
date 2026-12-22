@@ -4,7 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import brentq
 
-from .physics import GAMMA
+from .physics import COLD, GAMMA
 from .radial import centers
 
 
@@ -81,7 +81,7 @@ def follow_contact(x, q, start):
 
 def inflow_focus(profile, rin, rout, cooling, cells):
     """Add a fixed radial concentration where the undisturbed inflow first cools."""
-    cut = cooling.t[0]
+    cut = cooling.cutoff
 
     def crossing(r):
         rho, _, p = profile(r)
@@ -127,7 +127,7 @@ def shell_bounds(q, rho0, cutoff, start=0, xp=jnp):
     shock = xp.where(swept, index+1, 0).max()
     # Locate the shell in swept gas, then include its contiguous cold wind side.
     # The material contact can lie inside the shell, far from its temperature drop.
-    cold = (index >= start) & (rho > 4.1*rho0) & (pressure/rho < 1.5*cutoff)
+    cold = (index >= start) & (rho > 4.1*rho0) & (pressure/rho < COLD*cutoff)
     seed = cold & swept
     peak = xp.where(seed, rho/rho0, 0.).argmax()
     a = xp.where((index < peak) & ~cold, index+1, 0).max()
@@ -135,26 +135,33 @@ def shell_bounds(q, rho0, cutoff, start=0, xp=jnp):
     return swept, a, xp.where(seed[peak], b, 0), shock
 
 
-def field_length(i, formed, target, r, p, v, T, cooling, transport):
+def field_length(i, formed, target, r, p, v, T, cooling, transport, xp=jnp):
     """Balance conduction against cooling just above the temperature cutoff."""
-    cut = cooling.t[0]
+    cut = cooling.cutoff
     # Extrapolate the local pressure to the cooling side of the cutoff.
-    edge_p = jnp.where(formed, p[i-1], p[i])
+    edge_p = xp.where(formed, p[i-1], p[i])
     edge_rho = edge_p/cut
-    kappa = transport.background(cut, edge_rho, v[i], target)
+    kappa = transport.background(cut, edge_rho, v[i], target, xp=xp)
     sp = transport.spitzer*cut**2.5
     if transport.saturation:
         grad = abs((T[i-1]-T[i])/(r[i]-r[i-1]))
         sp /= 1 + sp*grad/transport.limit(edge_rho, cut)
     kappa += sp
-    return jnp.sqrt(kappa*cut**3/cooling.rate[0])/edge_p
+    return xp.sqrt(kappa*cut**3/cooling.rate[0])/edge_p
 
 
-def cooling_length(rho, v, tcool, shock, xp=jnp):
-    """Estimate the local shock-frame speed from mass conservation, times tcool."""
+def field_spacing(coarse, field, field_cells, active=True, approach=0., xp=jnp):
+    """Keep the coarse spacing until the local Field length calls for refinement."""
+    return xp.where(active & (field > 0),
+                    xp.minimum(coarse, xp.maximum(field/field_cells, coarse*approach)), coarse)
+
+
+def cooling_scales(rho, v, T, shock, cooling, xp=jnp):
+    """Cooling time and distance traveled in the shock frame by mass conservation."""
+    tcool = T/((GAMMA-1)*rho*cooling.rate_at(T, xp))
     u = xp.minimum(shock+2, len(rho)-1)
     relative = abs(v-v[u])*rho[u]/xp.maximum(rho-rho[u], .1*rho[u])
-    return relative*tcool
+    return tcool, relative*tcool
 
 
 def shell_cells(n):
@@ -202,7 +209,8 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     if not field_cells:
         return motion
 
-    cut = cooling.t[0]
+    cut = cooling.cutoff
+    cold = COLD*cut
     # Before collapse use a broad band spanning the predicted shock.
     m = jnp.arange(n-k+1)
     gap, band, budget = shell_cells(n)
@@ -240,17 +248,17 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         # Lead the collapse at the density peak, then follow the inner temperature drop.
         compression = rho/ref
         peak = jnp.where(swept & (index < shock-2), compression, 0.).argmax()
-        formed = (cold_out > cold_in) & (T[cold_in-1] >= 1.5*cut) & (T[jnp.minimum(cold_out, n-1)] >= 1.5*cut)
+        formed = (cold_out > cold_in) & (T[cold_in-1] >= cold) & (T[jnp.minimum(cold_out, n-1)] >= cold)
         i = jnp.where(formed, cold_in, peak)
-        frac = (T[i-1]-1.5*cut)/jnp.maximum(T[i-1]-T[i], 1.e-30)
+        frac = (T[i-1]-cold)/jnp.maximum(T[i-1]-T[i], 1.e-30)
         target = jnp.where(formed, r[i-1]+(r[i]-r[i-1])*jnp.clip(frac, 0., 1.), r[i])
         c = x[k]
 
         # The material speed can change sign. Only the relaxation scale is positive.
         sound_floor = jnp.sqrt(cut)
-        tcool = T/((GAMMA-1)*rho*cooling.rate_at(T))
+        tcool, length = cooling_scales(rho, v, T, shock, cooling)
         cooling_time = tcool[i]
-        active = formed | (swept[peak] & (compression[peak] > 4.1) & (cooling_time < t) & (T[peak] > 1.5*cut))
+        active = formed | (swept[peak] & (compression[peak] > 4.1) & (cooling_time < t) & (T[peak] > cold))
         speed = jnp.where(active, jnp.maximum(abs(v[i]), sound_floor), signal)
         # Correct one cell of lag at half the cold isothermal sound speed.
         gain = .5*sound_floor
@@ -262,10 +270,9 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         coarse = spacing_at_contact(c, rsrc, rout, k-ns, n-k)
         # Tighten the mesh as the cooling time falls below half a flow time.
         approach = jnp.where(formed, 0., jnp.minimum(1., cooling_time*2*speed/c)**3)
-        h = jnp.where(active & (field > 0),
-                      jnp.minimum(coarse, jnp.maximum(field/field_cells, coarse*approach)), coarse)
+        h = field_spacing(coarse, field, field_cells, active, approach)
 
-        local = cooling_length(rho, v, tcool, shock)/cooling_cells
+        local = length/cooling_cells
         # Before the cold shell forms, sample four cells behind the shock
         # and leave a 35% margin around the measured shocked region.
         initial = local[jnp.maximum(shock-4, 0)]
@@ -277,7 +284,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
 
         # Follow the outer temperature rise independently of the inner drop.
         last = jnp.maximum(cold_out-1, 0)
-        frac = (1.5*cut-T[last])/jnp.maximum(T[cold_out]-T[last], 1.e-30)
+        frac = (cold-T[last])/jnp.maximum(T[cold_out]-T[last], 1.e-30)
         edge = jnp.where(cold_out < shock, r[last]+(r[cold_out]-r[last])*jnp.clip(frac, 0., 1.), x[shock])
         second_face = x[k+gap]
         # Restore the grading in 0.4% of a local crossing time.

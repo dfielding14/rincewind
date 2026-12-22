@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+from rincewind.diagnostics import cooling_masks
+
 from study.analyze import analyze, clean, jump_check, read_case
 from study.benchmark import same_case
 from study.parcel_peaks import measure as parcel_peaks
@@ -47,6 +49,16 @@ class Analysis(unittest.TestCase):
                    parcel_r_max=np.array([3., 5., 7., 8., 9.]), parcel_T_max=np.array([.25, .75, 9., 9., 9.]))
         run["parcel_t_source"][3] = 1.
         np.testing.assert_allclose(parcel_peaks(run), [1.5, 4., 3., 2.5, 1.25])
+
+    def test_cooling_age_boundaries(self):
+        # At t = 1 the first five parcels have just reached the observation age.
+        run = dict(t=np.array([0., 1.]), parcel_t_shock=np.array([.25]*5 + [.26]),
+                   parcel_shock_chi=np.ones(6), parcel_t_cold=np.array([1., np.nan, .25, .7, .7, .7]),
+                   parcel_t_source=np.array([np.nan]*3 + [1., np.nan, np.nan]),
+                   parcel_t_exit=np.array([np.nan]*4 + [1., np.nan]))
+        eligible, cooled = cooling_masks(run)
+        np.testing.assert_array_equal(np.flatnonzero(eligible), [0, 1])
+        np.testing.assert_array_equal(np.flatnonzero(cooled), [0])
 
     def test_jump_check(self):
         t = np.linspace(0., 2., 19)

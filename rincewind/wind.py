@@ -41,8 +41,8 @@ def initial_state(x, q, gravity, rsrc, mdot, pdot, power):
     gas = conserved(jnp.asarray(q), GAMMA)
     gas = gas.at[:, 2].add(gas[:, 0]*phi)
     U = volume[:, None]*jnp.column_stack((gas, jnp.zeros(n)))
-    state = State(0., x, U, jnp.zeros(n), jnp.zeros(4), 0., 0, 0, 0,
-                  jnp.zeros(2), jnp.full(n, jnp.inf), 1.)
+    state = State(t=0., x=x, U=U, rad=jnp.zeros(n), out=jnp.zeros(4), force=0.,
+                  steps=0, substeps=0, retries=0, peaks=jnp.zeros(2), caps=jnp.full(n, jnp.inf), fraction=1.)
     if not mdot:
         return state, jnp.zeros_like(U)
 
@@ -50,6 +50,19 @@ def initial_state(x, q, gravity, rsrc, mdot, pdot, power):
     weight = jnp.where(r < rsrc, volume, 0.)
     rates = weight[:, None]/weight.sum()*jnp.array([mdot, pdot, power, mdot])
     return state, rates.at[:, 2].add(rates[:, 0]*phi)
+
+
+def heat_transport(conductivity, diffusivity, spitzer, saturation):
+    """Check the heat flux coefficients and skip the conduction solve if all are zero."""
+    if not callable(conductivity) and not 0 <= conductivity < np.inf:
+        raise ValueError("Conductivity must be nonnegative and finite")
+    if not all(0 <= value < np.inf for value in (diffusivity, spitzer, saturation)):
+        raise ValueError("Use nonnegative finite diffusivity, Spitzer coefficient and saturation parameter")
+    if saturation and not spitzer:
+        raise ValueError("Saturation applies only to positive Spitzer conductivity")
+    if conductivity or diffusivity or spitzer:
+        return Transport(conductivity, diffusivity, spitzer, saturation)
+    return None
 
 
 def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rho0=1., p0=.0025,
@@ -76,19 +89,12 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             and isinstance(n, (int, np.integer)) and n >= 16 and isinstance(frames, (int, np.integer)) and frames >= 1
             and 0 < rho0 < np.inf and 0 < p0 < np.inf):
         raise ValueError("Check radii, atmosphere, resolution, end time and CFL")
-    if not callable(conductivity) and not 0 <= conductivity < np.inf:
-        raise ValueError("Conductivity must be nonnegative and finite")
-    if not (0 <= field_cells < np.inf and 0 < cooling_cells < np.inf):
-        raise ValueError("Use nonnegative field_cells and positive cooling_cells")
-    if not all(0 <= value < np.inf for value in (diffusivity, spitzer, saturation)):
-        raise ValueError("Use nonnegative finite diffusivity, Spitzer coefficient and saturation parameter")
     if not 0 < thermal_limit <= THERMAL_LIMIT:
         raise ValueError(f"Require 0 < thermal_limit <= {THERMAL_LIMIT}")
-    if saturation and not spitzer:
-        raise ValueError("Saturation applies only to positive Spitzer conductivity")
-    transport = None
-    if conductivity or diffusivity or spitzer:
-        transport = Transport(conductivity, diffusivity, spitzer, saturation)
+
+    transport = heat_transport(conductivity, diffusivity, spitzer, saturation)
+    if not (0 <= field_cells < np.inf and 0 < cooling_cells < np.inf):
+        raise ValueError("Use nonnegative field_cells and positive cooling_cells")
     if fixed and field_cells:
         raise ValueError("A stationary grid cannot track the Field length")
     if field_cells and (cooling is None or transport is None):
@@ -126,28 +132,26 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                        subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit)
     times = np.linspace(0., end, frames+1)
     snapshots, samples, crossings = [], [], []
-    budgets, advance_times = [], []
     for state, seconds in integrate(times, state, step, history, crossings):
-        _, edges, U, rad, out, force, steps, fine, retries, peaks, *_ = state
-        if face_budgets:
-            budgets.append(state.budgets)
-        advance_times.append(seconds)
         if progress is not None:
-            progress(float(state.t), int(steps), seconds)
-        q = np.asarray(primitives(jnp.asarray(U), edges, gravity))
-        snapshots.append((edges, q, U, rad, out, force, steps, fine, retries, tracer_contact(edges, q[:, 3])))
+            progress(float(state.t), int(state.steps), seconds)
+        q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
+        snapshot = dict(edges=state.x, q=q, U=state.U, shell_radiated=state.rad,
+                        outward=state.out, force=state.force, steps=state.steps,
+                        substeps=state.substeps, retries=state.retries,
+                        contact=tracer_contact(state.x, q[:, 3]), advance_seconds=seconds)
+        if face_budgets:
+            snapshot["inner_flux"] = state.budgets[0]
+            if not off:
+                snapshot["launch_flux"] = state.budgets[1]
+        snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
-    result = snapshot_data(times, snapshots, src, cfl, seconds, peaks)
-    result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled,
-                  advance_seconds=np.asarray(advance_times))
-    if face_budgets:
-        result["inner_flux"] = np.asarray(budgets)[:, 0]
-        if not off:
-            result.update(launch_flux=np.asarray(budgets)[:, 1])
+    result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
+    result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if observe:
         result.update(parcel_data(parcel_edges, samples, state.track, crossings))
-    curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
+    curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.T, cooling.rate))
     return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
                 field_cells=field_cells, cooling_cells=cooling_cells, inflow_cells=inflow_cells,
                 inflow_cut=np.nan if rc is None else rc,
@@ -207,8 +211,7 @@ def integrate(times, state, step, history, crossings):
 
 def snapshot_data(times, rows, src, cfl, seconds, peaks):
     """Assemble snapshots and integrate the source and boundary budgets once."""
-    keys = ("edges", "q", "U", "shell_radiated", "outward", "force", "steps", "substeps", "retries", "contact")
-    data = dict(zip(keys, map(np.asarray, zip(*rows))))
+    data = {key: np.asarray([row[key] for row in rows]) for key in rows[0]}
     total = data["U"].sum(axis=1)
     radiated = data["shell_radiated"].sum(axis=1)
     injected = times[:, None]*np.asarray(src).sum(0)

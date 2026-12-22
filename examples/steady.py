@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import trapezoid
 
+from rincewind.bubble import R_in, R_star, R_t, halo_cooling, v_circ
 from rincewind.inflow import sonic_flow
-from rincewind.physics import GAMMA, Cooling
+from rincewind.physics import GAMMA
 from rincewind.radial import centers
 from rincewind.wind import simulate
 
@@ -18,13 +19,13 @@ def pulse(r, q):
 
 
 def check(sonic, n, crossings, alpha=0., inflow_cells=0.):
-    tvir = .5
-    curve = Cooling.power_law(tvir**(-alpha), alpha, tvir*10**-1.5)
-    flow, mdot = sonic_flow(.05, 100., 1., sonic, curve)
-    r = np.geomspace(.05, 100., 50001)
+    curve = halo_cooling(alpha)
+    flow, mdot = sonic_flow(R_in, R_t, v_circ, sonic, curve)
+    r = np.geomspace(R_in, R_t, 50001)
     end = crossings*trapezoid(-1/flow(r)[:, 1], r)
-    rho, v, p = flow(np.array([.05, sonic, 100.])).T
-    b = .5*v*v + GAMMA/(GAMMA-1)*p/rho + np.log(np.array([.05, sonic, 100.])/100.)-1
+    radii = np.array([R_in, sonic, R_t])
+    rho, v, p = flow(radii).T
+    b = .5*v*v + GAMMA/(GAMMA-1)*p/rho + v_circ**2*(np.log(radii/R_t)-1)
     np.testing.assert_allclose(v[1]**2, GAMMA*p[1]/rho[1], rtol=1.e-10)
     assert abs(b[-1]) < 1.e-6
     out = Path("output/steady" if alpha == 0 else f"output/steady{alpha:g}")
@@ -32,7 +33,7 @@ def check(sonic, n, crossings, alpha=0., inflow_cells=0.):
         out = out/f"inflow-{inflow_cells:g}"
     out.mkdir(parents=True, exist_ok=True)
     for name, perturb in (("hold", None), ("pulse", pulse)):
-        run = simulate(0., 0., 0., sonic=sonic, rin=.05, rsrc=1., rout=100.,
+        run = simulate(0., 0., 0., sonic=sonic, vc=v_circ, rin=R_in, rsrc=R_star, rout=R_t,
                        cooling=curve, n=n, end=end, frames=200, perturb=perturb, inflow_cells=inflow_cells)
         radii = np.asarray(centers(run["edges"][0]))
         rho, v, p, _ = run["q"].transpose(2, 0, 1)

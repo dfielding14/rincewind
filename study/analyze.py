@@ -8,6 +8,11 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, source_balance
+from rincewind.physics import COLD
+
+FRACTION_KEY = f"fraction_{POSTSHOCK_AGE:g}".replace(".", "")
+
 
 def ratio(a, b):
     return a/b if b else None
@@ -39,15 +44,12 @@ def events(run, summary):
     dm = np.diff(run["parcel_edges"])/run["inflow"]
     hit = shock <= end
     swept = hit & ~(run["parcel_t_source"] <= end)
-    stop = shock + .75
-    eligible = (np.isfinite(run["parcel_shock_chi"]) & ~(cold <= shock) & (stop <= end)
-                & ~(run["parcel_t_source"] <= stop) & ~(run["parcel_t_exit"] <= stop))
-    cooled = eligible & (cold <= stop)
+    eligible, cooled = cooling_masks(run)
     summary.update(swept=dm[swept].sum(), first=dm[swept & (cold > shock) & (cold <= end)].sum(),
                    recooled=dm[swept & (cold < shock) & (run["parcel_t_post"] <= end)].sum(),
                    simultaneous=dm[swept & (cold == shock)].sum(),
-                   eligible=dm[eligible].sum(), eligible_labels=eligible.sum(),
-                   fraction_075=ratio(dm[cooled].sum(), dm[eligible].sum()))
+                   eligible=dm[eligible].sum(), eligible_labels=eligible.sum())
+    summary[FRACTION_KEY] = ratio(dm[cooled].sum(), dm[eligible].sum())
     if eligible.sum() < 100:
         summary["flags"].append("fewer than 100 eligible labels")
     if "shock_radius" in run:
@@ -104,7 +106,7 @@ def read_case(path):
         flags.append("thermal limit")
 
     cold = ((edges[-1, :-1] >= run["rsrc"]) &
-            (q[-1, :, 2]/q[-1, :, 0] < 1.5*run["cooling"][0, 0]))
+            (q[-1, :, 2]/q[-1, :, 0] < COLD*run["cooling"][0, 0]))
     cold_mass = u[-1, cold, 0].sum()/m0
     ejecta = u[-1, cold, 3].sum()/m0
     contact = np.where(run["contact"] > run["rsrc"], run["contact"], np.nan)
@@ -124,20 +126,15 @@ def read_case(path):
     if energy and "shock_speed" in run:
         stats.update(jump_check(t, shock, run["shock_speed"]))
     if "launch_flux" in run:
-        # Signed fluxes point outward. Recover the balance inside the fixed source,
-        # where the injection includes potential energy and the launch flux includes heat.
         launch, inner = run["launch_flux"], run["inner_flux"]
         injected_mass, _, injected_energy = run["injection"]*end
-        k = np.searchsorted(edges[0], run["rsrc"])
-        inventory = u[:, :k, 2].sum(axis=1)
-        losses = run["shell_radiated"][:, :k].sum(axis=1)
-        net = inventory-inventory[0]+losses+launch[:, 2]-inner[:, 2]-t*run["source"][2]
+        defect, losses = source_balance(run)
         stats.update(launch_energy_over_injected=launch[-1, 2]/injected_energy,
                      launch_mass_over_injected=launch[-1, 0]/injected_mass,
                      launch_wind_over_injected=launch[-1, 3]/injected_mass,
                      accreted_wind_over_injected=-inner[-1, 3]/injected_mass,
                      source_radiated_over_injected=losses[-1]/injected_energy,
-                     source_energy_residual=abs(net).max()/injected_energy)
+                     source_energy_residual=abs(defect[:, 1]).max()/injected_energy)
         if not stats["source_energy_residual"] <= 1.e-8:
             flags.append("source energy residual")
     parcels = events(run, stats) if "parcel_edges" in run else None
@@ -202,8 +199,8 @@ def difference(coarse, fine):
         common = p["eligible"] & q["eligible"]
         dm = p["dm"][common]
         delta["common_eligible"] = dm.sum()
-        delta["common_fraction_075"] = ratio(dm @ (p["cooled"][common].astype(float)
-                                                   - q["cooled"][common]), dm.sum())
+        change = p["cooled"][common].astype(float) - q["cooled"][common]
+        delta["common_"+FRACTION_KEY] = ratio(dm @ change, dm.sum())
     return delta
 
 

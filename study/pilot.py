@@ -16,6 +16,7 @@ import scipy
 
 from examples import validate
 from rincewind.bubble import bubble
+from rincewind.diagnostics import source_balance
 
 
 def cases(backend):
@@ -49,13 +50,9 @@ def check(run):
             or not np.all(np.isfinite(run["residual"]))):
         raise RuntimeError("Failed precision, mesh or thermodynamic checks")
     if "launch_flux" in run:
-        inside = run["edges"][0, 1:] <= run["rsrc"]
-        u = run["U"][:, inside].sum(axis=1)
-        defect = u-u[0]-run["t"][:, None]*run["source"]+run["launch_flux"]-run["inner_flux"]
-        defect[:, 2] += run["shell_radiated"][:, inside].sum(axis=1)
-        # Radial momentum also has pressure-geometry and gravity source terms.
+        defect, _ = source_balance(run)
         scale = run["t"][-1]*run["injection"][[0, 2, 0]]
-        if not np.all(abs(defect[:, [0, 2, 3]]) <= 1.e-8*scale):
+        if not np.all(abs(defect) <= 1.e-8*scale):
             raise RuntimeError(f"Source budget mismatch {abs(defect).max(axis=0)}")
 
 

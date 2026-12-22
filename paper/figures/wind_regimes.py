@@ -3,16 +3,9 @@
 import numpy as np
 
 from figure_style import regime_panels, save_figure, slopes, sonic_ratios
+from rincewind.bubble import R_in, R_star, R_t, halo_cooling, v_circ
 from rincewind.inflow import sonic_flow
-from rincewind.physics import Cooling, GAMMA
-
-# Rincewind uses T = P/rho. All three laws agree at T_vir.
-R_star = 1.0
-v_circ = 1.0
-R_t = 100 * R_star
-T_vir = v_circ**2 / 2
-T_cut = 10**(-1.5) * T_vir
-Lambda_0 = 1.0
+from rincewind.physics import GAMMA
 
 # Proposed wind speeds and powers in units of v_circ and Mdot_cf v_circ^2.
 speeds = [2, 4, 8]
@@ -36,7 +29,7 @@ E_tenth = 1 / (2 * 0.1)
 
 fig, axes = regime_panels()
 for row, alpha in zip(axes, slopes):
-    cooling = Cooling.power_law(Lambda_0 / T_vir**alpha, alpha, T_cut)
+    cooling = halo_cooling(alpha)
 
     # Solve t_cool = t_flow for density. Convert that density to a mass
     # flux and a wind power. At larger power the denser wind cools faster.
@@ -46,7 +39,7 @@ for row, alpha in zip(axes, slopes):
 
     for ax, S in zip(row, sonic_ratios):
         # Changing the cooling law also changes the accretion rate at fixed S.
-        _, Mdot_cf = sonic_flow(0.05 * R_star, R_t, v_circ, S * R_star, cooling)
+        _, Mdot_cf = sonic_flow(R_in, R_t, v_circ, S * R_star, cooling)
         E_cool = Edot_cool / (Mdot_cf * v_circ**2)
 
         ax.set(xscale="log", yscale="log", xlim=(1.5, 11), ylim=(0.055, 65))

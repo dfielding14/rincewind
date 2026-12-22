@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from .physics import COLD
 from .radial import primitives
 from .shock import Shock, find_shock
 
@@ -15,7 +16,7 @@ def tracker(edges, state, rsrc, gravity, cooling):
             or edges[0] < 0 or not np.all(np.diff(edges) > 0)):
         raise ValueError("Parcel edges must be increasing, nonnegative masses")
     label = jnp.asarray(.5*(edges[1:]+edges[:-1]))
-    cold = 1.5*cooling.t[0] if cooling is not None else 0.
+    cold = COLD*cooling.cutoff if cooling is not None else 0.
 
     def observe(old, t, dt, x, U, accreted, sources):
         # The inner sink removes ambient gas. Add it back to keep each

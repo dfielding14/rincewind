@@ -28,7 +28,7 @@ def reservoir(profile, x, q, vc, mdot, cooling, *, stationary):
             bernoulli = .5*v*v + g/(g-1)*p/rho + potential(x, vc, x[-1])
             luminosity = mdot*jnp.diff(bernoulli)
             full = volumes(x)*q[:, 0]**2*cooling.rate_at(q[:, 2]/q[:, 0], np)
-            hot = q[:, 2] > (1+1.e-12)*cooling.t[0]*q[:, 0]
+            hot = q[:, 2] > (1+1.e-12)*cooling.cutoff*q[:, 0]
             thermal = luminosity, jnp.where(hot, luminosity/full, 1.)
     return Reservoir(face[0], face[-1], balance, thermal)
 
@@ -37,17 +37,17 @@ def reservoir(profile, x, q, vc, mdot, cooling, *, stationary):
 @lru_cache(maxsize=1)
 def sonic_flow(rin, rout, vc, sonic, cooling):
     """Shoot for zero Bernoulli parameter at rout. Return the profile and inward mass rate."""
-    if not (0 < sonic < rout and 0 < vc < np.inf and cooling is not None and cooling.t[0] < (g-1)*vc**2/g):
+    if not (0 < sonic < rout and 0 < vc < np.inf and cooling is not None and cooling.cutoff < (g-1)*vc**2/g):
         raise ValueError("Need 0 < sonic < rout, positive vc and a cutoff below the outer temperature")
     # x = ln(r/Rsonic), w = u^2/vcirc^2, a = cs^2/vcirc^2.
     xmin, xmax = np.log(np.array([rin, rout])/sonic)
-    floor = cooling.t[0]/vc**2
+    floor = cooling.cutoff/vc**2
     eps = min(1.e-5, xmax/10)
 
     def launch(a):
         temp = a*vc**2/g
         rate = cooling.rate_at(temp, np)
-        alpha = cooling.slope[np.clip(np.searchsorted(cooling.t, temp)-1, 0, len(cooling.slope)-1)]
+        alpha = cooling.slope[np.clip(np.searchsorted(cooling.T, temp)-1, 0, len(cooling.slope)-1)]
         q = 2*a-1
         # l'Hopital's rule for y = d ln u/dx at w = a. Take the accreting root.
         b = g*q/a - 2*(g-1)

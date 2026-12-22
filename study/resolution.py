@@ -7,9 +7,9 @@ import json
 import numpy as np
 
 from rincewind.inflow import sonic_flow
-from rincewind.mesh import (cooling_length, field_length, layer_spacing, shell_bounds, shell_cells,
-                            spacing_at_contact)
-from rincewind.physics import Cooling, GAMMA, Transport
+from rincewind.mesh import (cooling_scales, field_length, field_spacing, layer_spacing,
+                            shell_bounds, shell_cells, spacing_at_contact)
+from rincewind.physics import COLD, GAMMA, Cooling, Transport
 from rincewind.radial import centers
 
 
@@ -36,8 +36,8 @@ def measure(run):
     """
     times, edges, states = run["t"], run["edges"], run["q"]
     curve = Cooling(*run["cooling"].T)
-    cut, rate = curve.t[0], curve.rate[0]
-    cold = 1.5*cut
+    cut, rate = curve.cutoff, curve.rate[0]
+    cold = COLD*cut
     rsrc, sonic, rc = map(float, (run["rsrc"], run["sonic"], run["inflow_cut"]))
     nf, nc = float(run["field_cells"]), float(run["cooling_cells"])
     transport = Transport(*(float(run[k]) for k in Transport._fields))
@@ -91,19 +91,19 @@ def measure(run):
         if not (0 < a < b < n and T[a-1] >= cold and T[b] >= cold):
             detached += 1
             continue
-        field = float(field_length(a, True, r[a], r, p, v, T, curve, transport))
+        field = field_length(a, True, r[a], r, p, v, T, curve, transport, xp=np)
         if field > 0:
             samples["field"].append(field/max(dx[a-1], dx[a]))
 
         # Request the mesh's own spacing using its density proxy s. Only a
         # measured jump can delimit the physical warm layer.
-        length = cooling_length(rho, v, T/((GAMMA-1)*rho*curve.rate_at(T, np)), s, np)
+        _, length = cooling_scales(rho, v, T, s, curve, xp=np)
         if nf and s > b and budget > 0:
             c = x[n//2]
-            coarse = spacing_at_contact(c, rsrc, x[-1], n//2-start, n-n//2, np)
-            h = min(coarse, field/nf)
+            coarse = spacing_at_contact(c, rsrc, x[-1], n//2-start, n-n//2, xp=np)
+            h = field_spacing(coarse, field, nf, xp=np)
             local = length/nc
-            target = layer_spacing(x, r, b, s, h, local, budget, nc, np)
+            target = layer_spacing(x, r, b, s, h, local, budget, nc, xp=np)
             monitored += 1
             floor += int(np.any(local[b:s] < h))
             over += int(np.sum(dx[b:s]/target[b:s]) > budget)
