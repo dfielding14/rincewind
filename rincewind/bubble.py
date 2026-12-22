@@ -74,6 +74,8 @@ if __name__ == "__main__":
                         help="Equal mass bins from zero to MAX_MASS in units of Mdot_cf R_star/v_circ")
     parser.add_argument("--checkpoint", metavar="DIR",
                         help="Save the full state here at every output. Repeat the command to continue a stopped run")
+    parser.add_argument("--checkpoint-minutes", type=float, metavar="M",
+                        help="Also save between outputs, once M minutes have passed since the last save")
     common_options(parser)
     args = vars(parser.parse_args())
     if "parcels" in args:

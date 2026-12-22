@@ -277,7 +277,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         if rows is not None:
             rows = record(rows, used+result.substeps, t+dt, dt, 0, result.U, xn, result.loss,
                           cooling, gravity, reference, source_end=source_end)
-            used += jnp.where(ok, result.substeps+1, 0)
+        used += jnp.where(ok, result.substeps+1, 0)
         return jax.lax.cond(ok, lambda: take, lambda: retry), rows, used
 
     return step

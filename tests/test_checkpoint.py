@@ -9,10 +9,12 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
+from unittest.mock import patch
 
 import numpy as np
 
-from rincewind.checkpoint import claim, lock
+from rincewind.checkpoint import claim, lock, save
+from rincewind.wind import simulate
 
 WIND = "10 30 8 --alpha .5 --n 96 --diffusivity 1e-3 --field-cells 1 --cooling-cells 4 --parcels 100 1".split()
 # Unrounded, the output times these two runs share would differ in their last digits.
@@ -41,29 +43,50 @@ class Restart(unittest.TestCase):
         cls.folder = Path(temporary.name)
         cls.saved = cls.folder/"saved"
         whole = start(cls.folder/"whole.npz", LONG)
-        short = start(cls.folder/"short.npz", SHORT, "--checkpoint", cls.saved)
+        short = start(cls.folder/"short.npz", SHORT, "--checkpoint", cls.saved, "--checkpoint-minutes", "0")
         while short.poll() is None and not (cls.saved/"00005.npz").exists():
             sleep(.01)
         short.kill()
         cls.killed, cls.outputs = finish(short), len(list(cls.saved.glob("0*.npz")))
         cls.completed = finish(start(cls.folder/"continued.npz", LONG, "--checkpoint", cls.saved)), finish(whole)
 
-    def assert_same(self, name):
-        with np.load(self.folder/"whole.npz") as whole, np.load(self.folder/name) as run:
-            self.assertEqual(set(run.files), set(whole.files))
-            for key in set(whole.files) - {"seconds", "advance_seconds"}:
-                np.testing.assert_array_equal(run[key], whole[key], err_msg=key)
+    def assert_same(self, run, whole):
+        self.assertEqual(set(run), set(whole))
+        for key in set(whole) - {"seconds", "advance_seconds"}:
+            np.testing.assert_array_equal(run[key], whole[key], err_msg=key)
 
     def test_kill_continue_and_extend(self):
         self.assertEqual(self.killed[0], -signal.SIGKILL, self.killed[1])
         self.assertLess(self.outputs, 21)
         for code, messages in self.completed:
             self.assertEqual(code, 0, messages)
-        self.assert_same("continued.npz")
-        with np.load(self.folder/"whole.npz") as whole:
+        with np.load(self.folder/"whole.npz") as whole, np.load(self.folder/"continued.npz") as run:
+            self.assert_same(run, whole)
             stop = whole["t"][self.outputs]
             self.assertTrue(whole["crossing_time"][0] < stop < whole["crossing_time"][-1])
             self.assertGreater(whole["substeps"][-1], 0)
+
+    def test_timer(self):
+        """Stop between outputs, some steps after a parcel event. The next run must start from there."""
+        options = dict(n=32, end=.05, frames=2, subcycle_enabled=False, parcel_edges=np.linspace(0., .05, 21))
+        with self.assertRaisesRegex(ValueError, "needs a checkpoint folder"):
+            simulate(**options, checkpoint_minutes=15.)
+
+        def save_and_stop(folder, i, stop, state, seconds, crossings):
+            between = len(crossings) > 0 and crossings[-1][0, 0] < state.t < stop
+            save(folder, i, stop, state, seconds+1.e6*between, crossings)
+            if between:
+                raise KeyboardInterrupt
+
+        whole = simulate(**options)
+        options["checkpoint"] = self.folder/"timed"
+        options["checkpoint"].mkdir()
+        with patch.multiple("rincewind.wind", BATCH=100, save=save_and_stop), self.assertRaises(KeyboardInterrupt):
+            simulate(**options, checkpoint_minutes=0.)
+        continued = simulate(**options)
+        self.assertGreater(continued["seconds"], 1.e6)  # Only the save between outputs has this clock reading.
+        self.assert_same(continued, whole)
+        self.assert_same(simulate(**options), whole)
 
     def test_other_runs_are_refused(self):
         with self.assertRaisesRegex(ValueError, "different .*sonic"):
@@ -92,5 +115,6 @@ class Restart(unittest.TestCase):
         for job in (repaired, look):
             code, messages = finish(job)
             self.assertEqual(code, 0, messages)
-        self.assert_same("repaired.npz")
+        with np.load(self.folder/"whole.npz") as whole, np.load(self.folder/"repaired.npz") as run:
+            self.assert_same(run, whole)
         writing.close()

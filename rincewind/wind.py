@@ -1,7 +1,7 @@
 """A continuously driven spherical wind bubble on a moving mesh."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack
 from pathlib import Path
 from time import perf_counter
 
@@ -71,7 +71,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None, parcel_edges=None,
-             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None, checkpoint=None):
+             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
+             checkpoint=None, checkpoint_minutes=np.inf):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
@@ -82,7 +83,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     and (when powered) the source edge. progress(t, steps, seconds) runs on the
     host at each output, including the initial state after compilation.
     checkpoint is a folder from checkpoint.claim(). Outputs already saved there are
-    read instead of computed. bubble() claims the folder for you.
+    read instead of computed. bubble() claims the folder for you. checkpoint_minutes
+    also saves between outputs, once this much time has passed since the last save.
     """
     off = mdot == pdot == power == 0
     if not (np.isfinite([mdot, pdot, power]).all()
@@ -94,6 +96,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("Check radii, atmosphere, resolution, end time and CFL")
     if not 0 < thermal_limit <= THERMAL_LIMIT:
         raise ValueError(f"Require 0 < thermal_limit <= {THERMAL_LIMIT}")
+    if not checkpoint_minutes >= 0 or (checkpoint is None and checkpoint_minutes < np.inf):
+        raise ValueError("checkpoint_minutes must be nonnegative and needs a checkpoint folder")
 
     transport = heat_transport(conductivity, diffusivity, spitzer, saturation)
     if not (0 <= field_cells < np.inf and 0 < cooling_cells < np.inf):
@@ -136,7 +140,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     # Round away the last digits, so that a longer run passes through the same output times.
     times = np.array([float(f"{t:.12g}") for t in np.linspace(0., end, frames+1)])
     snapshots, samples, crossings = [], [], []
-    for state, seconds in integrate(times, state, step, history, crossings, checkpoint):
+    for state, seconds in integrate(times, state, step, history, crossings, checkpoint, checkpoint_minutes):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
         q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
@@ -164,7 +168,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def integrate(times, state, step, history, crossings, checkpoint):
+def integrate(times, state, step, history, crossings, checkpoint, minutes):
     """Run compiled batches between snapshots. Only the accepted prefix is durable."""
     @jax.jit
     def advance(state, stop, rows):
@@ -178,25 +182,32 @@ def integrate(times, state, step, history, crossings, checkpoint):
         return jax.lax.while_loop(more, lambda c: step(c[0], stop, c[1], c[2]), (state, rows, 0))
 
     seconds, writing = 0., None
-    with (history_file(history) if history is not None else nullcontext()) as stream:
+    with ExitStack() as files:  # Close the history and free the lock however the run ends.
+        stream = None if history is None else files.enter_context(history_file(history))
         # Reserve room to finish the final group of fine steps in a batch.
         rows = None if stream is None else jnp.empty((BATCH+64, len(COLUMNS.split())))
         for i, stop in enumerate(times):
+            drained = len(crossings)
             if checkpoint is not None and writing is None:
                 saved = load(checkpoint, i, stop, state)
                 if saved is not None:
-                    state, seconds, events = saved
+                    state, seconds, events, finished = saved
                     crossings.append(events)
-                    yield state, seconds
-                    continue
-                writing = lock(checkpoint)
+                    if finished:
+                        yield state, seconds
+                        continue
+                writing = files.enter_context(lock(checkpoint))
                 if i:
                     advance(state, state.t, rows)  # Compile before the clock starts.
-            start, drained = perf_counter(), len(crossings)
+            start = perf_counter()
             while True:
+                if perf_counter()-start > 60*minutes:  # Nothing has been saved since start.
+                    seconds += perf_counter()-start
+                    save(checkpoint, i, stop, jax.device_get(state), seconds, crossings[drained:])
+                    start = perf_counter()
                 updated, rows, used = advance(state, stop, rows)
+                used = int(used)
                 if stream is not None:
-                    used = int(used)
                     if used > len(rows):
                         # Replay from the last committed state if a group exceeded the reserve.
                         rows = jnp.empty((used, rows.shape[1]))
@@ -213,7 +224,7 @@ def integrate(times, state, step, history, crossings, checkpoint):
                         crossings.append(np.column_stack((np.full(len(ids), float(state.t)), ids, direction[ids])))
                         state.track["crossing"] = jnp.zeros_like(state.track["crossing"])
                         continue
-                if stream is None or used < BATCH:
+                if used < BATCH:
                     break
             host = jax.device_get(state)
             if i:
@@ -221,7 +232,7 @@ def integrate(times, state, step, history, crossings, checkpoint):
             if host.t != stop:
                 raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host.t:.9g}")
             if checkpoint is not None:
-                save(checkpoint, i, host, seconds=seconds, events=np.concatenate([np.empty((0, 3)), *crossings[drained:]]))
+                save(checkpoint, i, stop, host, seconds, crossings[drained:])
             yield host, seconds
 
 

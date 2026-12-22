@@ -1,4 +1,4 @@
-"""Save the full solver state at every output, so the same command continues a stopped run."""
+"""Save the full solver state, so the same command continues a stopped run."""
 
 from contextlib import contextmanager
 import fcntl
@@ -27,7 +27,7 @@ def atomic(path, overwrite=True):
     partial.replace(path)
 
 
-def claim(folder, *, end=None, frames=None, progress=None, history=None, **setup):
+def claim(folder, *, end=None, frames=None, checkpoint_minutes=None, progress=None, history=None, **setup):
     """Keep one run per folder. It may get longer, but its other options and its code may not change."""
     if history is not None:
         raise ValueError("A checkpointed run cannot write a step history")
@@ -58,23 +58,25 @@ def lock(folder):
     return held
 
 
-def save(folder, i, state, **extra):
+def save(folder, i, stop, state, seconds, crossings):
+    """Write output i, or a state on the way to it. Each save replaces the last."""
     with atomic(folder/f"{i:05d}.npz") as out:
-        np.savez(out, *jax.tree.leaves(state), **extra)
+        np.savez(out, *jax.tree.leaves(state), stop=stop, seconds=seconds,
+                 events=np.concatenate([np.empty((0, 3)), *crossings]))
 
 
 def load(folder, i, stop, like):
-    """Read one output as (state, seconds, events). Return None if the run stopped before it."""
+    """Read output i as (state, seconds, events, finished). Return None if the run stopped before it."""
     path = folder/f"{i:05d}.npz"
     leaves, structure = jax.tree.flatten(like)
     try:
         with np.load(path) as data:
             state = jax.tree.unflatten(structure, [data[f"arr_{k}"] for k in range(len(leaves))])
-            seconds, events = float(data["seconds"]), data["events"]
+            target, seconds, events = float(data["stop"]), float(data["seconds"]), data["events"]
     except (FileNotFoundError, BadZipFile, EOFError, ValueError):
         if any(other.name > path.name for other in folder.glob(OUTPUTS)):
             raise ValueError(f"{path} is missing or damaged. Delete every later output to continue from there") from None
         return None
-    if not np.isclose(state.t, stop, rtol=1.e-11, atol=0.):
-        raise ValueError(f"{path} is at t={state.t:.9g}, not {stop:.9g}. Keep the original output interval")
-    return state, seconds, events
+    if not np.isclose(target, stop, rtol=1.e-11, atol=0.):
+        raise ValueError(f"{path} is for t={target:.9g}, not {stop:.9g}. Keep the original output interval")
+    return state, seconds, events, state.t == target

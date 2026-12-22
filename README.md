@@ -120,6 +120,7 @@ excess_radiation, ambient_momentum_change = compare(wind, control)
 Add `--checkpoint DIR` to `rincewind.bubble` (`checkpoint` in Python) to save the full solver state at every output. If the job stops, repeat the same command. It reads the finished outputs and computes the rest, so an interruption costs only the current output interval. On the same CPU the result matches an uninterrupted run bit for bit. This has not been checked on a GPU.
 
 * **Use one folder per run.** The driver refuses to continue with other options, other code or another JAX version, and names what changed. Only one job can write to a folder at a time. After a node crash, allow a few minutes for Ceph to free the folder. These runs cannot write a `--history`.
+* **If outputs are hours apart,** add `--checkpoint-minutes 15` to save between them too. An interruption then costs about 15 minutes at most. You can change or drop this option when you repeat the command.
 * **To extend a run,** raise `--end` and `--frames` in proportion, so the output interval stays the same. Pass `--overwrite` or a new `--out`.
 * **To see a run in progress,** repeat its command with an `--end` it has already passed, `--frames` reduced in proportion and another `--out`.
 * **If an output is missing or damaged,** the driver recomputes it if it was the last one. Otherwise it stops and names the file. Delete every later output to continue from there.
