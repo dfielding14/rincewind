@@ -1,17 +1,10 @@
 # Running the Rincewind pilot
 
-The [study design](../CONVERGENCE.md) specifies the tolerances and the physical comparisons. The two pilot jobs share the same solver, validation suite and smoke test. Each advances a series of wind/control pairs at 256, 512, 1024 and 2048 cells, subject to its wall clock limit. All pairs use $\mathcal E=30$ or zero, $\mathcal V=8$, $f_p=0$, $D=10^{-3}$, no Spitzer transport, CFL 0.35, 240 intervals through $t=3$, and $\Delta m=0.01M_0$. The $S=10$ pairs track the first $16M_0$ and the $S=1$ pairs the first $40M_0$. The launch smoke test uses the original README settings instead.
+The [convergence study](convergence.md) reports the measurements from 21 December 2026 and the proposed tests for dynamics, radiative losses and parcel cooling. The [timing experiments](CPU_SCALING.md) compare CPU and GPU performance over short intervals. This guide covers the pilot archives and how to repeat the calculations on Rusty.
 
-| Workload | Shared | Additional pairs |
-|---|---|---|
-| CPU | $S=10$, $\alpha=0$ | $S=1$ and $10$, $\alpha=-2/3$ |
-| GPU | $S=10$, $\alpha=0$ | $S=10$, $\alpha=+1/2$ |
+## Read the pilot archives
 
-## Read results
-
-Each allocation produces one directory on Ceph, named by backend and Slurm job ID. Each case writes a temporary file and verifies the ZIP checksums before renaming it to a completed archive. Each case also keeps its [restart files](../README.md#continuing-a-stopped-run) in a folder of the same name, which you can delete once its archive exists. For a continued case, `advance_s` in the event log covers every job but `wall_s` only the last. The event log records setup through the first compiled output, synchronized advance time, archive costs, and the process memory high-water mark. Events for the smoke test are recorded without a science archive. The per-case wall time excludes Python startup and device discovery. Compare matched pairs at the same resolution and separate compilation from throughput. A single timing per device is preliminary.
-
-From the repository root, use the CPU analysis environment. Replace the directory names as needed. These commands also work while a job is writing later runs.
+Run the commands from the repository root with the CPU environment described below. The paths refer to the original CPU and GPU jobs. Substitute the corresponding directories for a new run. Each job stores completed cases as `.npz` files on Ceph. You can analyze these while the job advances the remaining cases.
 
 ```sh
 base=/mnt/ceph/users/$USER/rincewind
@@ -22,18 +15,23 @@ output/cpu/bin/python -m study.resolution "$base/cpu-7757842/s10-flat-n256-wind.
 output/cpu/bin/python -m study.parcel_peaks "$base/cpu-7757842"/s10-*-n256-*.npz
 ```
 
-The analyzer pairs identical ambient profiles, transport, clocks, output times and parcel edges at a common resolution. Differences use coarse minus fine. Radius errors are 95th percentiles on common detections. Read the counts of missing detections and gaps in parcel shock times alongside them. A global percentile can hide errors near shell formation or reversal. The warm-layer luminosity fraction below target uses the end-of-interval mesh, so rapid front motion introduces uncertainty. A missing shock or a zero denominator yields an unmeasured quantity. The analysis does not declare convergence automatically.
+* [`study.analyze`](analyze.py) pairs winds and controls at the same resolution with matching inflow, transport, timestep policy, outputs and parcel edges. Signed differences use coarse minus fine. Radius errors are the 95th percentiles of absolute fractional differences where both grids detect the front. Check the unmatched outputs, gaps in shock passage times and flags alongside these percentiles. A small difference over a whole run can hide an error near collapse or reversal.
+* [`study.benchmark`](benchmark.py) takes CPU then GPU directories. It checks source manifests and compares matched runs at the same resolution. Speedups above one favor the GPU.
+* [`study.resolution`](resolution.py) measures the local spacing in a single archive. The fraction of warm gas radiation emitted below the resolution target uses the mesh at the end of each interval. Motion of the front makes this estimate uncertain. Missing shocks and zero denominators can leave quantities unmeasured.
+* [`study.parcel_peaks`](parcel_peaks.py) selects initially cold ambient gas that crossed a detected shock and never entered the source. It measures the peak temperature and maximum displacement of those parcels. The two maxima can occur at different times.
 
-Use `study.benchmark` to compare matched device runs. A speedup above one favors the GPU. The first two arguments specify CPU and GPU directories in that order. Use `study.fronts` with Matplotlib to plot the recorded shock against the compression proxy, and the mass of ambient parcels in the cold shell with and without a recorded passage.
+**The original shock finder missed gas that cooled immediately.** A new analysis of the same archives cannot recover these passages. Use [`study.fronts`](fronts.py) to compare the recorded shock with the compression proxy and to see how much ambient mass in the cold shell lacks a recorded passage. This optional plot requires Matplotlib in the analysis environment.
 
 ```sh
-module load python/3.12.9
-MPLBACKEND=Agg python -m study.fronts "$base/cpu-7757842"/s10-flat-n*-wind.npz --out output/flat-front.png
+uv pip install --python output/cpu/bin/python -c output/cpu.txt matplotlib
+MPLBACKEND=Agg output/cpu/bin/python -m study.fronts "$base/cpu-7757842"/s10-flat-n*-wind.npz --out output/flat-front.png
 ```
 
-## Reproduce the environment
+## Reproduce the pilot
 
-On Rusty with Python 3.12.9 and uv 0.7.13, the GPU environment is `.venv` and the CPU environment is `output/cpu`. To recreate them in a fresh checkout, use the same NumPy, SciPy, JAX and jaxlib pins in both. The CPU environment omits the CUDA plugins. Keep compiler and library modules consistent with the Python installation.
+### Environment
+
+In a fresh checkout on Rusty, create the GPU environment in `.venv` and the CPU environment in `output/cpu`. Both use the same [pinned versions](requirements-cu12.txt) of NumPy, SciPy, JAX and jaxlib. The CPU environment omits the CUDA packages. Keep the compiler and library modules consistent with Python.
 
 ```sh
 module load python/3.12.9 uv/0.7.13
@@ -46,10 +44,33 @@ uv pip install --python output/cpu/bin/python -r output/cpu.txt -e .
 output/cpu/bin/python -m unittest discover tests
 ```
 
-The batch entry point is [pilot.sh](pilot.sh), with the argument `gpu` or `cpu`. After a time limit, add the old job's directory as a second argument to continue there. It skips finished cases and stops if the code has changed. It requires a Slurm allocation and a separate approval for each submission. It expects 4 CPU cores, 32 GiB RAM and a two-hour limit. The GPU pilot also requires one full device. The original allocations use `gpu` with `a100-80gb&rocky9` and `genx` with `rocky9`. Slurm logs go to `output/` in the checkout. GPU telemetry is sampled every ten seconds.
+### Cases and checks
 
-## Extra solver measurements
+The [pilot driver](pilot.py) checks for one JAX device on the requested backend with double precision enabled. It runs a 2,048-cell launch with $S=10$, $\mathcal E=30$, $\mathcal V=8$, $\alpha=0$ and $D=5\times10^{-5}$ for four output intervals through $t=0.01$. This check uses $(N_{\mathrm{in}},N_F,N_c)=(8,8,64)$ and 1,200 equal mass labels to $12M_0$. The event log records the check without a science archive. Both backends then run the [validation checks](../docs/validation.md) for heat transport, a Mach 3 shock, a radiative shell and fallback.
 
-The Python drivers accept `face_budgets=True`. All recorded fluxes are time integrals oriented toward increasing radius, ordered like the conserved variables. The inner flux is negative for accretion. Recover the outer value with `run["outward"] + run["inner_flux"]`. Powered winds have a fixed face at the source edge and record `launch_flux`, including gravitational potential and conducted heat. Before publishing each archive the pilot checks source mass, energy and wind mass at every output against injection, storage, boundary fluxes and radiation. Momentum has additional geometric and gravitational source terms.
+Both jobs start each resolution with the same flat cooling law.
 
-To isolate temporal error, use `thermal_limit=.025` to halve both the rejection threshold and thermal target, or `subcycle_enabled=False` to force one global clock. Change one at a time at fixed output cadence and compare against a control with the same policy. The additional `advance_seconds` series gives cumulative synchronized advancement cost at each output. The optional `progress(t, steps, seconds)` callback runs on the host.
+| Workload | Shared | Additional pairs |
+|---|---|---|
+| CPU | $S=10$, $\alpha=0$ | $S=1$ and $10$, $\alpha=-2/3$ |
+| GPU | $S=10$, $\alpha=0$ | $S=10$, $\alpha=+1/2$ |
+
+For $N=256,512,1024,2048$, the driver pairs a wind with $\mathcal E=30$ and a control with $\mathcal E=0$. Both use $\mathcal V=8$, $f_p=0$, $D=10^{-3}$, zero constant and Spitzer conductivities, CFL 0.35 and 240 intervals through $t=3$. The wind requests $(N_{\mathrm{in}},N_F,N_c)=(N/256,N/256,N/32)$. The control sets $N_F=0$. The mass spacing is $0.01M_0$ with $M_0=\dot M_{\mathrm{cf}}R_\star/v_{\mathrm{circ}}$. We follow the first $16M_0$ at $S=10$ and $40M_0$ at $S=1$.
+
+### Slurm and restarts
+
+Submit [`pilot.sh`](pilot.sh) from the repository root with `gpu` or `cpu` as its first argument. Each submission requires separate approval. Both original jobs requested four CPU cores, 32 GiB of host memory and two hours. Job `7757839` used one full A100 on `gpu` with constraint `a100-80gb&rocky9`. Job `7757842` used `genx` with `rocky9`. Slurm logs and GPU telemetry sampled every ten seconds go to `output/`.
+
+The default Ceph directory is `/mnt/ceph/users/$USER/rincewind/<backend>-<job ID>`. The current driver keeps [checkpoints](../docs/running.md) in a subdirectory named after each case. It verifies the ZIP checksums of a temporary archive before renaming it to `.npz`. Once the archive exists you can remove that case's checkpoint directory.
+
+After a time limit, pass the previous job's directory as the second argument to `pilot.sh`. The script checks the saved source hashes, skips completed cases and resumes from available checkpoints. The original pilot predates checkpointing and the change to the shock finder. Use a fresh directory for comparisons with the current code.
+
+## Timing and fluxes
+
+Each job's `events.jsonl` records the environment, setup through the first compiled output, synchronized advance time, archive costs and peak memory. Per-case `wall_s` excludes Python startup and device discovery. After a restart, `advance_s` includes the advance time saved by previous jobs and `wall_s` covers only the last job. The `advance_seconds` array gives cumulative advance time at each output. The optional `progress(t, steps, seconds)` callback runs on the host.
+
+For a cost estimate, repeat matched cases and report the median and spread. Separate setup and compilation, advance, host transfers and compression. Record `seconds`, end-to-end time, physical time advanced per wall second, runs per device-hour, steps, substeps, retries, peak host and device memory, GPU utilization and bytes written. Bundle independent runs within an allocation. Stage histories on local scratch and retain verified archives on Ceph with the revision, settings, environment and device for each run.
+
+The pilot sets `face_budgets=True`. [Flux integrals](../docs/outputs.md) point toward increasing radius in the order of the conserved variables. Accretion gives a negative inner mass flux. Recover the outer integral with `run["outward"] + run["inner_flux"]`. Powered winds also record `launch_flux` at the fixed face $R_\star$. The energy flux includes kinetic energy, enthalpy, gravitational potential energy and conducted heat.
+
+Before writing a wind archive the pilot [checks](../rincewind/diagnostics.py) mass, total energy and wind mass inside the source at every output against injection, storage, boundary fluxes and radiation. It scales errors by the mass or mechanical energy injected over the full run. Radial momentum has additional geometric and gravitational sources.

@@ -1,8 +1,8 @@
-"""Matched cooling-flow winds. Run from the repository root after the README example."""
+"""Compare the three wind and control pairs in docs/examples.md."""
 
 from pathlib import Path
+from shutil import which
 
-import dbfplot
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -10,8 +10,14 @@ from rincewind.bubble import compare
 from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow
 from rincewind.physics import COLD
 
+try:
+    import dbfplot
+except ModuleNotFoundError:
+    dbfplot = None
+
 folder = Path("output/parcels")
-dbfplot.use(font="computer-modern", latex=True)
+if dbfplot:
+    dbfplot.use(latex=which("latex") is not None)
 colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
 slopes = {"m23": "-2/3", "flat": "0", "p12": "+1/2"}
 time_label = r"Time  $t\,v_{\rm circ}/R_\star$"
@@ -40,8 +46,11 @@ def time_panels(rows, height):
 def save(fig, name):
     for ax in fig.axes:
         ax.tick_params(which="both", top=True, bottom=True, left=True, right=True, direction="in")
-    # The number of rows varies among the three figures.
-    dbfplot.savefig(fig, folder/name, strict=True, ignore=("figure.size",))
+    if dbfplot:
+        # The number of rows varies among the three figures.
+        dbfplot.savefig(fig, folder/name, strict=True, ignore=("figure.size",))
+    else:
+        fig.savefig(folder/f"{name}.png", dpi=240)
     plt.close(fig)
 
 

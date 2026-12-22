@@ -33,10 +33,9 @@ $T_{\rm cut}=10^{-1.5}T_{\rm vir}$. The accretion rate changes with slope.
 
 ## Reproduce the diagrams
 
-From the repository root, with the [Rincewind environment](../README.md#installation-and-first-runs) installed, run
+From the repository root, with the [Rincewind environment](../docs/getting-started.md) installed, run
 
 ```sh
-uv pip install matplotlib
 .venv/bin/python paper/figures/shock_regimes.py
 .venv/bin/python paper/figures/wind_regimes.py
 ```

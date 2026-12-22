@@ -1,4 +1,4 @@
-"""Plot the uniform or transonic cooling-flow wind example from the README."""
+"""Plot the full radial profiles of the two winds in docs/examples.md."""
 
 import argparse
 
