@@ -19,6 +19,7 @@ output/cpu/bin/python -m study.analyze "$base/cpu-7757842" --json output/cpu-775
 output/cpu/bin/python -m study.analyze "$base/gpu-7757839" --json output/gpu-7757839.json
 output/cpu/bin/python -m study.benchmark "$base/cpu-7757842" "$base/gpu-7757839"
 output/cpu/bin/python -m study.resolution "$base/cpu-7757842/s10-flat-n256-wind.npz"
+output/cpu/bin/python -m study.parcel_peaks "$base/cpu-7757842"/s10-*-n256-*.npz
 ```
 
 The analyzer pairs identical ambient profiles, transport, clocks, output times and parcel edges at a common resolution. Differences use coarse minus fine. Radius errors are 95th percentiles on common detections. Read the counts of missing detections and gaps in parcel shock times alongside them. A global percentile can hide errors near shell formation or reversal. The warm-layer luminosity fraction below target uses the end-of-interval mesh, so rapid front motion introduces uncertainty. A missing shock or a zero denominator yields an unmeasured quantity. The analysis does not declare convergence automatically.
@@ -49,6 +50,6 @@ The batch entry point is [pilot.sh](pilot.sh), with a single argument `gpu` or `
 
 ## Extra solver measurements
 
-The Python drivers accept `face_budgets=True`. All recorded fluxes are time integrals oriented toward increasing radius, ordered like the conserved variables. The inner flux is negative for accretion. The outer value is recovered from the net outward budget plus the inner flux. Powered winds have a fixed face at the source edge and record `launch_flux`, including gravitational potential and conducted heat. Before publishing each archive the pilot checks source mass, energy and wind mass at every output against injection, storage, boundary fluxes and radiation. Momentum has additional geometric and gravitational source terms.
+The Python drivers accept `face_budgets=True`. All recorded fluxes are time integrals oriented toward increasing radius, ordered like the conserved variables. The inner flux is negative for accretion. Recover the outer value with `run["outward"] + run["inner_flux"]`. Powered winds have a fixed face at the source edge and record `launch_flux`, including gravitational potential and conducted heat. Before publishing each archive the pilot checks source mass, energy and wind mass at every output against injection, storage, boundary fluxes and radiation. Momentum has additional geometric and gravitational source terms.
 
 To isolate temporal error, use `thermal_limit=.025` to halve both the rejection threshold and thermal target, or `subcycle_enabled=False` to force one global clock. Change one at a time at fixed output cadence and compare against a control with the same policy. The additional `advance_seconds` series gives cumulative synchronized advancement cost at each output. The optional `progress(t, steps, seconds)` callback runs on the host.

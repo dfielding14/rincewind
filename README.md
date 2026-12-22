@@ -42,10 +42,12 @@ uv pip install -e .
 
 .venv/bin/python -m rincewind.wind --conductivity 1e-5 --out output/uniform.npz
 .venv/bin/python -m rincewind.wind --sonic .1 --rin .05 --rsrc 1 --rout 100 --vc 1 \
-    --amplitude 1 --cutoff .0158113883008419 --mdot 1 --pdot 0 --power 10 --out output/flow.npz
+    --amplitude 1 --cutoff .0158113883008419 --mdot 1 --pdot 0 --power 10 --out output/flow.npz --history
 ```
 
-Use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256 shells, $0.01\le r\le 3$, $t_{\rm end}=1$ and 50 output intervals. Choose a domain large enough to contain the forward shock. Both commands write snapshots and a per-step history.
+Use consistent code units with $T=P/\rho$ and $\gamma=5/3$. The defaults are 256 shells, $0.01\le r\le 3$, $t_{\rm end}=1$ and 50 output intervals. Choose a domain large enough to contain the forward shock.
+
+Both `rincewind.wind` and `rincewind.bubble` require `--out` and append `.npz` if omitted. Add `--history` to write a per-step `.hst` file beside the archive. The commands refuse to replace either requested file unless you pass `--overwrite`.
 
 ### Before a long GPU run
 
@@ -133,11 +135,14 @@ for tag, alpha in [("m23", -2/3), ("flat", 0.), ("p12", .5)]:
         np.savez_compressed(folder/f"{tag}-{name}.npz", **run)
 PY
 .venv/bin/python examples/parcel_plots.py
+.venv/bin/python -m study.parcel_peaks output/parcels/*.npz
 ```
 
 `bubble` takes mass edges in units of $M_0$. The archive and the lower-level `simulate` use code masses. [The plots](examples/parcel_plots.py) show matched temperatures, first cooling within $0.75R_\star/v_{\rm circ}$ of shock passage, and the masses that cool or delay accretion. The last comparison counts a parcel as delayed if it has accreted in the control and remains outside the wind source.
 
 View the 256-cell examples for [parcel temperatures](examples/parcel_histories.png), [cooling versus $\chi_{\rm fs}$](examples/parcel_efficiency.png) and [the fate of swept gas](examples/parcel_fates.png). These are pilot calculations. Check for gaps in the shock passage times across adjacent mass labels and compare the jump speed with the motion of the front as resolution increases.
+
+[Parcel peaks](study/parcel_peaks.py) selects initially cold parcels that crossed the shock and never entered the source. It reports their mass, the mass that reached $T_{\rm vir}=v_{\rm circ}^2/2$, and the mass-weighted means of $r_{\max}-r(0)$ and $u_{\max}=T_{\max}/(\gamma-1)$. The two maxima are measured independently over the run. The accreted mass includes all ambient gas that reached the sink, even outside the sampled parcel range.
 
 * At every accepted mesh synchronization we check for shock passage and crossings of $1.5T_{\rm cut}$. A heating and cooling cycle within a single synchronization can be missed. `crossing_time`, `crossing_parcel` and `crossing_direction` give time, zero-based parcel index and sign ($+1$ heating, $-1$ cooling). `parcel_t_cold` includes gas already cold at entry. `parcel_t_post` records the first downward crossing after the shock. Missing times are NaN.
 * [The shock finder](rincewind/shock.py) looks for persistent compression in ambient gas with a pressure jump and supersonic upstream flow in the shock frame. It infers speed from mass conservation. Use `shock_radius` for this front. The history file retains its density proxy. `parcel_shock_*` stores conditions at first passage. `T_post` samples the downstream gas, while $J=t_{\rm cool,post}/t_{\rm cool,pre}$ and $\chi_{\rm fs}=t_{\rm cool,post}V_{\rm fs}/R_{\rm fs}$ use the predicted adiabatic jump for hot upstream gas. Only outward shocks have $\chi_{\rm fs}$.
@@ -344,7 +349,7 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | `cfl`, `thermal_peak` | CFL number and the largest accepted fractional temperature changes from cooling and conduction |
 | `thermal_limit`, `subcycle_enabled` | Thermal rejection threshold and whether the solver may advance a fine region separately |
 | `seconds`, `advance_seconds` | Total advance time and cumulative advance time at each output, including history writes and excluding setup and snapshot diagnostics |
-| `inner_flux`, `outer_flux`, `launch_flux` | With `face_budgets=True`, cumulative fluxes toward larger radii at the inner boundary, outer boundary and powered source edge. Only powered winds have `launch_flux` |
+| `inner_flux`, `launch_flux` | With `face_budgets=True`, cumulative fluxes toward increasing radius at the sink and powered source edge. Recover the outer boundary integral as `outward + inner_flux`. Only powered winds have `launch_flux` |
 | `residual`, `steps`, `substeps`, `retries` | Four budget errors and cumulative counts of synchronizations, accepted fine steps and rejected trials |
 
 The residual is $\sum_i[U_i(t)-U_i(0)]-t\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.
@@ -353,7 +358,7 @@ To find the radiating cells, use `numpy.diff(a["shell_radiated"], axis=0)`. Each
 
 ## Timestep history
 
-The `rincewind.wind` CLI appends `.npz` when omitted. Both `--out output/wind` and `--out output/wind.npz` write `output/wind.npz` and `output/wind.hst`. In Python, pass `history="output/wind.hst"` to `simulate`. Reusing an output name replaces the previous files. Use `--frames` to set the number of snapshot intervals independently of the history.
+On either command line, `--out output/flow --history` writes `output/flow.npz` and `output/flow.hst`. Without `--history`, any existing history file is left untouched. In Python, pass `history="output/flow.hst"` to `simulate` or `bubble`. The Python API opens that path for writing, replacing any previous history. Use `--frames` to set the number of snapshot intervals independently of the history.
 
 ```python
 from rincewind.history import read_history

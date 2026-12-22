@@ -1,0 +1,52 @@
+"""Shared solver options and output handling for both wind commands."""
+
+from contextlib import nullcontext
+from pathlib import Path
+
+import numpy as np
+
+
+def common_options(parser):
+    """Shared CLI options for the dimensional and scaled wind sources."""
+    parser.add_argument("--fixed", action="store_true", help="Use a stationary reference grid")
+    for key in ("end", "cfl", "conductivity"):
+        parser.add_argument("--"+key, type=float)
+    parser.add_argument("--diffusivity", type=float, help="El-Badry D in kappa_mix = rho D")
+    parser.add_argument("--spitzer", type=float, help="Coefficient of T^(5/2) in code units")
+    parser.add_argument("--saturation", type=float, nargs="?", const=.3,
+                        help="Limit only Spitzer heat flux to 5 phi rho T^(3/2), optional phi (default 0.3)")
+    parser.add_argument("--inflow-cells", type=float, help="Target cells per inflow cooling length at the cutoff")
+    parser.add_argument("--field-cells", type=float, help="Redistribute faces during launch for this many cells per cold-edge Field length (off by default)")
+    parser.add_argument("--cooling-cells", type=float,
+                        help="Cells per local cooling length through the shocked layer with --field-cells (default 16)")
+    parser.add_argument("--n", type=int, help="Number of spherical shells")
+    parser.add_argument("--frames", type=int, help="Number of output intervals")
+    parser.add_argument("--out", required=True, type=Path, help="Output archive (.npz)")
+    parser.add_argument("--history", action="store_true", help="Save accepted steps alongside the archive (.hst)")
+    parser.add_argument("--overwrite", action="store_true", help="Allow replacing the requested outputs")
+
+
+def run_and_save(parser, solve, args, *, table=None):
+    """Check both paths before starting an expensive solve or opening a history."""
+    path = args.pop("out")
+    if path.suffix != ".npz":
+        path = Path(str(path)+".npz")
+    history = path.with_suffix(".hst") if args.pop("history", False) else None
+    overwrite = args.pop("overwrite", False)
+    for target in (path, history):
+        if target is None:
+            continue
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            parser.error(f"Expected a regular output file at {target}")
+        if table and target.exists() and target.samefile(table):
+            parser.error("Choose an output name that preserves the cooling table")
+        if target.exists() and not overwrite:
+            parser.error(f"{target} already exists. Choose another --out or pass --overwrite.")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "wb" if overwrite else "xb"
+    with (history.open(mode) if history else nullcontext()) as stream:
+        result = solve(**args, history=stream)
+    with path.open(mode) as archive:
+        np.savez_compressed(archive, **result)
+    return path, result

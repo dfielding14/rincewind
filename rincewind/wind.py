@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .advance import THERMAL_LIMIT, State, timestepper
+from .cli import common_options, run_and_save
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
 from .mesh import grid, redistribute, stationary, tracer_contact
@@ -70,9 +71,9 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
-    face_budgets records cumulative fluxes toward increasing radius at the sink,
-    outer boundary and (when powered) the source edge. progress(t, steps, seconds)
-    runs on the host at each output, including the initial state after compilation.
+    face_budgets records cumulative fluxes toward increasing radius at the sink
+    and (when powered) the source edge. progress(t, steps, seconds) runs on the
+    host at each output, including the initial state after compilation.
     """
     off = mdot == pdot == power == 0
     if not (np.isfinite([mdot, pdot, power]).all()
@@ -148,8 +149,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled,
                   advance_seconds=np.asarray(advance_times))
     if face_budgets:
-        inner = np.asarray(budgets)[:, 0]
-        result.update(inner_flux=inner, outer_flux=result["outward"]+inner)
+        result["inner_flux"] = np.asarray(budgets)[:, 0]
         if not off:
             result.update(launch_flux=np.asarray(budgets)[:, 1])
     if observe:
@@ -226,23 +226,6 @@ def snapshot_data(times, rows, src, cfl, seconds, peaks):
     return dict(**data, t=times, seconds=seconds, cfl=cfl, thermal_peak=peaks, radiated=radiated, residual=net)
 
 
-def numerical_options(parser):
-    """Shared CLI options for the dimensional and scaled wind sources."""
-    parser.add_argument("--fixed", action="store_true", help="Use a stationary reference grid")
-    for key in ("end", "cfl", "conductivity"):
-        parser.add_argument("--"+key, type=float)
-    parser.add_argument("--diffusivity", type=float, help="El-Badry D in kappa_mix = rho D")
-    parser.add_argument("--spitzer", type=float, help="Coefficient of T^(5/2) in code units")
-    parser.add_argument("--saturation", type=float, nargs="?", const=.3,
-                        help="Limit only Spitzer heat flux to 5 phi rho T^(3/2), optional phi (default 0.3)")
-    parser.add_argument("--inflow-cells", type=float, help="Target cells per inflow cooling length at the cutoff")
-    parser.add_argument("--field-cells", type=float, help="Redistribute faces during launch for this many cells per cold-edge Field length (off by default)")
-    parser.add_argument("--cooling-cells", type=float,
-                        help="Cells per local cooling length through the shocked layer with --field-cells (default 16)")
-    parser.add_argument("--n", type=int, help="Number of spherical shells")
-    parser.add_argument("--frames", type=int, help="Number of output intervals")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("--mdot", type=float, help="Mass injected per unit time")
@@ -252,26 +235,20 @@ if __name__ == "__main__":
     parser.add_argument("--no-wind", action="store_true", help="Turn off injection and hold the grid fixed")
     for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout"):
         parser.add_argument("--"+key, type=float)
-    numerical_options(parser)
+    common_options(parser)
     parser.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")
     parser.add_argument("--exponent", type=float, default=0.)
     parser.add_argument("--cutoff", type=float, default=.0025)
     parser.add_argument("--table", type=Path, help="Two whitespace-separated columns T and Lambda")
-    parser.add_argument("--out", type=Path, default=Path("output/wind.npz"))
     args = vars(parser.parse_args())
-    path, table = args.pop("out"), args.pop("table", None)
-    if path.suffix != ".npz":
-        path = Path(str(path)+".npz")
-    history = path.with_suffix(".hst")
-    if table and table.resolve() in (path.resolve(), history.resolve()):
-        parser.error("Choose an output name that preserves the cooling table")
+    table = args.pop("table", None)
     amp, index, cutoff = args.pop("amplitude"), args.pop("exponent"), args.pop("cutoff")
     cooling = Cooling(*np.loadtxt(table, unpack=True)) if table else (
         None if amp == 0 else Cooling.power_law(amp, index, cutoff))
     if args.pop("no_wind", False):
         args.update(mdot=0., pdot=0., power=0.)
-    result = simulate(**args, cooling=cooling, history=history)
-    np.savez_compressed(path, **result)
+    args["cooling"] = cooling
+    path, result = run_and_save(parser, simulate, args, table=table)
     print(path, "steps", result["steps"][-1], "substeps", result["substeps"][-1],
           "seconds", result["seconds"], "radiated", result["radiated"][-1],
           "peak cooling and conduction changes", result["thermal_peak"],

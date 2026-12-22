@@ -10,6 +10,7 @@ import numpy as np
 
 from .analyze import analyze, clean, jump_check, read_case
 from .benchmark import same_case
+from .parcel_peaks import measure as parcel_peaks
 
 
 def archive(n, wind):
@@ -38,6 +39,15 @@ def archive(n, wind):
 
 
 class Analysis(unittest.TestCase):
+    def test_parcel_peaks(self):
+        # Only the first two parcels started cold, were shocked and stayed outside.
+        run = archive(8, True)
+        run.update(gamma=1.5, ambient_accreted=[0., 3.], parcel_edges=np.array([0., 2., 8., 9., 10., 11.]),
+                   parcel_t_cold=np.array([0., 0., 1., 0., 0.]), parcel_t_shock=np.array(run["parcel_t_shock"]),
+                   parcel_r_max=np.array([3., 5., 7., 8., 9.]), parcel_T_max=np.array([.25, .75, 9., 9., 9.]))
+        run["parcel_t_source"][3] = 1.
+        np.testing.assert_allclose(parcel_peaks(run), [1.5, 4., 3., 2.5, 1.25])
+
     def test_jump_check(self):
         t = np.linspace(0., 2., 19)
         radius = 2+3*t

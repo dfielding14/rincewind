@@ -14,10 +14,13 @@ BATCH = 4096
 
 
 def history_file(path):
-    """Start one history at wind launch."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stream = path.open("wb")
+    """Start one history at a Python-supplied path or in a stream opened by the CLI."""
+    if hasattr(path, "write"):
+        stream = path
+    else:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.open("wb")
     stream.write((COLUMNS+"\n").encode())
     stream.flush()
     return stream

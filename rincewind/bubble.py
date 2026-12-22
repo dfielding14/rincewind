@@ -1,13 +1,13 @@
 """One cooling-flow wind in units R_star = v_circ = Lambda(T_vir) = 1."""
 
 import argparse
-from pathlib import Path
 
 import numpy as np
 
+from .cli import common_options, run_and_save
 from .inflow import sonic_flow
 from .physics import Cooling
-from .wind import numerical_options, simulate
+from .wind import simulate
 
 
 def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, **options):
@@ -57,17 +57,11 @@ if __name__ == "__main__":
     parser.add_argument("--alpha", type=float, help="Cooling slope (default -2/3)")
     parser.add_argument("--parcels", nargs=2, metavar=("COUNT", "MAX_MASS"),
                         help="Equal mass bins from zero to MAX_MASS in units of Mdot_cf R_star/v_circ")
-    numerical_options(parser)
-    parser.add_argument("--out", required=True, type=Path, help="Output archive (.npz)")
+    common_options(parser)
     args = vars(parser.parse_args())
     if "parcels" in args:
         count, limit = args.pop("parcels")
         args["parcel_edges"] = np.linspace(0., float(limit), int(count)+1)
-    path = args.pop("out")
-    if path.suffix != ".npz":
-        path = Path(str(path)+".npz")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    run = bubble(**args)
-    np.savez_compressed(path, **run)
+    path, run = run_and_save(parser, bubble, args)
     print(path, "Mdot_cf", run["inflow"], "final contact", run["contact"][-1],
           "radiated", run["radiated"][-1], "seconds", run["seconds"])
