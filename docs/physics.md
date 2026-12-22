@@ -18,13 +18,14 @@ With conductive heat flux $\mathbf q$ and radiative loss rate $\rho^2\Lambda(T)$
 
 $$
 \begin{aligned}
-\partial_t\rho+\nabla\cdot(\rho\mathbf v) &= s_m,\\
-\partial_t(\rho\mathbf v)+\nabla\cdot
+\frac{\partial\rho}{\partial t}+\nabla\cdot(\rho\mathbf v) &= s_m,\\
+\frac{\partial(\rho\mathbf v)}{\partial t}+\nabla\cdot
   (\rho\mathbf v\otimes\mathbf v+P\mathbf I)
   &= \mathbf s_p-\rho\nabla\Phi,\\
-\partial_t e+\nabla\cdot[(e+P)\mathbf v+\mathbf q]
+\frac{\partial e}{\partial t}+\nabla\cdot[(e+P)\mathbf v+\mathbf q]
   &= s_E+\Phi s_m-\rho^2\Lambda(T),\\
-\partial_t(\rho X_{\mathrm{w}})+\nabla\cdot(\rho X_{\mathrm{w}}\mathbf v) &= s_m .
+\frac{\partial(\rho X_{\mathrm{w}})}{\partial t}
+  +\nabla\cdot(\rho X_{\mathrm{w}}\mathbf v) &= s_m .
 \end{aligned}
 $$
 
@@ -46,7 +47,7 @@ The same area factor applies to energy and wind mass. Radial momentum needs one 
 
 ### Where does the geometric pressure term come from?
 
-Gas moving radially carries a radial momentum flux $\rho v^2$. Along each radial line $\hat{\mathbf r}$ is constant, so the advective part of the momentum equation has the same area factor as the mass equation. The pressure part satisfies $\nabla\cdot(P\mathbf I)=\nabla P$. Its radial component is simply $\partial_r P$.
+Gas moving radially carries a radial momentum flux $\rho v^2$. Along each radial line $\hat{\mathbf r}$ is constant, so the advective part of the momentum equation has the same area factor as the mass equation. The pressure part satisfies $\nabla\cdot(P\mathbf I)=\nabla P$. Its radial component is simply $\frac{\partial P}{\partial r}$.
 
 The Riemann solver returns the **total** radial momentum flux $\rho v^2+P$ through a stationary face. To put $P$ inside the same radial derivative as $\rho v^2$, use the product rule,
 
@@ -55,16 +56,20 @@ $$
 =\frac{\partial P}{\partial r}+\frac{2P}{r}.
 $$
 
-The extra term comes from differentiating the area of the sphere. Including $P$ in the radial flux adds $2P/r$ to the left side of the equation, so we add the same term to the right. The net pressure force per unit volume remains $-\partial_r P$. The [equations solved on the radial grid](../rincewind/radial.py#L121-L149) are therefore
+The extra term comes from differentiating the area of the sphere. Including $P$ in the radial flux adds $2P/r$ to the left side of the equation, so we add the same term to the right. The net pressure force per unit volume remains $-\frac{\partial P}{\partial r}$. The [equations solved on the radial grid](../rincewind/radial.py#L121-L149) are therefore
 
 $$
 \begin{aligned}
-\partial_t\rho+\frac{1}{r^2}\partial_r(r^2\rho v) &= s_m,\\
-\partial_t(\rho v)+\frac{1}{r^2}\partial_r\!\left[r^2(\rho v^2+P)\right]
+\frac{\partial\rho}{\partial t}
+  +\frac{1}{r^2}\frac{\partial}{\partial r}(r^2\rho v) &= s_m,\\
+\frac{\partial(\rho v)}{\partial t}
+  +\frac{1}{r^2}\frac{\partial}{\partial r}\left[r^2(\rho v^2+P)\right]
   &=s_p-\rho\frac{d\Phi}{dr}+\frac{2P}{r},\\
-\partial_t e+\frac{1}{r^2}\partial_r\!\left[r^2((e+P)v+q)\right]
+\frac{\partial e}{\partial t}
+  +\frac{1}{r^2}\frac{\partial}{\partial r}\left[r^2((e+P)v+q)\right]
   &=s_E+\Phi s_m-\rho^2\Lambda(T),\\
-\partial_t(\rho X_{\mathrm{w}})+\frac{1}{r^2}\partial_r(r^2\rho X_{\mathrm{w}}v)
+\frac{\partial(\rho X_{\mathrm{w}})}{\partial t}
+  +\frac{1}{r^2}\frac{\partial}{\partial r}(r^2\rho X_{\mathrm{w}}v)
   &=s_m .
 \end{aligned}
 $$
