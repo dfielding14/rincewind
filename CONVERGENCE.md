@@ -124,7 +124,7 @@ The inventory below comes from `sinfo`, `scontrol show partition` and `fi-slurm-
 |---|---|---|
 | `gpu` | 103 nodes. 34 with 4× A100 SXM4 80 GB, 2 A100 MIG nodes, 18 with 8× H100 PCIe, 24 with 4× H100 SXM5, 2 with 4× H200, 23 with 8× RTX PRO 6000 Blackwell. User limit 16 GPUs and 16 jobs. | First choice for independent full-GPU runs. Separate model and form factor in timings. |
 | `gpuxl` | 51 nodes. 17 with 4× H100 SXM5, 2 with 4× H200 and 32 with 8× H200. User limit 32 GPUs and 12 jobs. | Reserve for a justified multi-GPU throughput test. The current solver advances one radial problem per call. |
-| `gpupreempt` | Overlaps the two GPU pools. Slurm can requeue jobs. | Only for safely repeatable work. The solver saves the archive at the end and has no full restart. |
+| `gpupreempt` | Overlaps the two GPU pools. Slurm can requeue jobs. | Only with [`--checkpoint`](README.md#continuing-a-stopped-run), so a requeued job can continue its run. |
 | `genx`, `gen`, `cca` | AMD Rome, AMD Genoa and Intel Ice Lake. Shared nodes on `genx`, exclusive on `gen` and `cca`. | Use `genx` for CPU benchmarks, controls and analysis. |
 | `eval` | Two 8× AMD MI300 nodes and one 8× NVIDIA L40S node. | Optional portability tests with separate environments. |
 

@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .advance import THERMAL_LIMIT, State, timestepper
+from .checkpoint import load, save
 from .cli import common_options, run_and_save
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
@@ -70,7 +71,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None, parcel_edges=None,
-             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None):
+             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None, checkpoint=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
@@ -80,6 +81,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     face_budgets records cumulative fluxes toward increasing radius at the sink
     and (when powered) the source edge. progress(t, steps, seconds) runs on the
     host at each output, including the initial state after compilation.
+    checkpoint is a folder from checkpoint.claim(). Outputs already saved there are
+    read instead of computed. bubble() claims the folder for you.
     """
     off = mdot == pdot == power == 0
     if not (np.isfinite([mdot, pdot, power]).all()
@@ -132,7 +135,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                        subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit)
     times = np.linspace(0., end, frames+1)
     snapshots, samples, crossings = [], [], []
-    for state, seconds in integrate(times, state, step, history, crossings):
+    for state, seconds in integrate(times, state, step, history, crossings, checkpoint):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
         q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
@@ -160,7 +163,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def integrate(times, state, step, history, crossings):
+def integrate(times, state, step, history, crossings, checkpoint):
     """Run compiled batches between snapshots. Only the accepted prefix is durable."""
     @jax.jit
     def advance(state, stop, rows):
@@ -178,7 +181,15 @@ def integrate(times, state, step, history, crossings):
         # Reserve room to finish the final group of fine steps in a batch.
         rows = None if stream is None else jnp.empty((BATCH+64, len(COLUMNS.split())))
         for i, stop in enumerate(times):
-            start = perf_counter()
+            path = None if checkpoint is None else checkpoint/f"{i:05d}.npz"
+            if path is not None and path.exists():
+                state, seconds, events = load(path, state)
+                if not np.isclose(state.t, stop, rtol=1.e-12, atol=0.):
+                    raise ValueError(f"{path} is at t={state.t:.9g}, not {stop:.9g}. Keep the original output interval")
+                crossings.append(events)
+                yield state, seconds
+                continue
+            start, drained = perf_counter(), len(crossings)
             while True:
                 updated, rows, used = advance(state, stop, rows)
                 if stream is not None:
@@ -206,6 +217,8 @@ def integrate(times, state, step, history, crossings):
                 seconds += perf_counter()-start
             if host.t != stop:
                 raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host.t:.9g}")
+            if path is not None:
+                save(path, host, seconds=seconds, events=np.concatenate([np.empty((0, 3)), *crossings[drained:]]))
             yield host, seconds
 
 

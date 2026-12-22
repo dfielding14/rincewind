@@ -9,7 +9,7 @@ The [study design](../CONVERGENCE.md) specifies the tolerances and the physical 
 
 ## Read results
 
-Each allocation produces one directory on Ceph, named by backend and Slurm job ID. Each case writes a temporary file and verifies the ZIP checksums before renaming it to a completed archive. The solver keeps its state in memory until the run ends. An interrupted case must start again. The event log records setup through the first compiled output, synchronized advance time, archive costs, and the process memory high-water mark. Events for the smoke test are recorded without a science archive. The per-case wall time excludes Python startup and device discovery. Compare matched pairs at the same resolution and separate compilation from throughput. A single timing per device is preliminary.
+Each allocation produces one directory on Ceph, named by backend and Slurm job ID. Each case writes a temporary file and verifies the ZIP checksums before renaming it to a completed archive. The pilot saves no checkpoints, so an interrupted case must start again. The event log records setup through the first compiled output, synchronized advance time, archive costs, and the process memory high-water mark. Events for the smoke test are recorded without a science archive. The per-case wall time excludes Python startup and device discovery. Compare matched pairs at the same resolution and separate compilation from throughput. A single timing per device is preliminary.
 
 From the repository root, use the CPU analysis environment. Replace the directory names as needed. These commands also work while a job is writing later runs.
 

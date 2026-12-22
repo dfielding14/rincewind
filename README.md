@@ -69,7 +69,7 @@ print(run["q"].dtype, run["steps"][-1], run["seconds"], abs(run["residual"]).max
 PY
 ```
 
-Time a run through shell formation before estimating the cost of a survey. The launch test alone skips the expensive radiative phase. The solver holds snapshots in host memory and writes the archive when the run finishes. At high resolution, start with modest `frames`. Reducing the snapshot count preserves the checks for parcel events at every mesh synchronization.
+Time a run through shell formation before estimating the cost of a survey. The launch test alone skips the expensive radiative phase. The solver holds snapshots in host memory and writes the archive when the run finishes. Use [`--checkpoint`](#continuing-a-stopped-run) for any run that could outlast its job. At high resolution, start with modest `frames`. Reducing the snapshot count preserves the checks for parcel events at every mesh synchronization.
 
 ## Dimensionless winds
 
@@ -112,6 +112,17 @@ excess_radiation, ambient_momentum_change = compare(wind, control)
 ```
 
 `compare` subtracts the control's cumulative radiation and the change in its radial momentum. The wind run counts only the ambient mass in each cell, $p_{\rm amb}=\sum_i (m_i-m_{\rm w,i})v_i$. This measures momentum still on the grid. Gravity, pressure forces and gas crossing the boundaries all contribute to its evolution. Excess radiation can exceed the injected energy if the wind changes how much gravitational energy the inflow releases.
+
+### Continuing a stopped run
+
+Add `--checkpoint DIR` to `rincewind.bubble` (`checkpoint` in Python) to save the full solver state at every output. If the job stops, repeat the same command. It reads the finished outputs and computes the rest, so an interruption costs only the current output interval. On the same CPU the result matches an uninterrupted run bit for bit. This has not been checked on a GPU.
+
+* **Use one folder per run.** The driver refuses to continue with other options, other code or another JAX version, and names what changed. It cannot write a `--history` for these runs.
+* **To extend a run,** raise `--end` and `--frames` in proportion, so the output interval stays the same. Pass `--overwrite` or a new `--out`.
+* **To see a run in progress,** repeat its command with an `--end` it has already passed, `--frames` reduced in proportion and another `--out`.
+* **If an output file is damaged,** delete it and repeat the command.
+
+Each output takes about 4 MB for 65,536 cells and 1,600 parcels.
 
 ### Following the same gas with and without a wind
 
