@@ -93,6 +93,11 @@ class Analysis(unittest.TestCase):
                 self.measure.return_value = {"shell_cells_p50": width}
                 flags = read_case(path)["stats"]["flags"]
                 self.assertEqual("median cold shell width below 4 cells" in flags, warn)
+        # A broad shell late in the run can hide a thin shell during formation.
+        for lower, warn in ((2., True), (4., False)):
+            self.measure.return_value = {"shell_cells_p50": 26., "shell_cells_p10": lower}
+            flags = read_case(path)["stats"]["flags"]
+            self.assertEqual("cold shell width below 4 cells at the 10th percentile" in flags, warn)
 
     def test_upstream_cooling_layer(self):
         path = self.root/"wind.npz"

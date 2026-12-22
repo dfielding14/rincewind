@@ -154,9 +154,13 @@ def read_case(path):
                  contact=contact[-1], shock=shock[-1], radiated=run["radiated"][-1],
                  cold_ambient=cold_mass-ejecta, cold_ejecta=ejecta, max_residual=residual,
                  mesh=measure(run), flags=flags)
-    shell_cells = stats["mesh"].get("shell_cells_p50")
-    if energy and shell_cells is not None and shell_cells < 4:
-        flags.append("median cold shell width below 4 cells")
+    if energy:
+        median = stats["mesh"].get("shell_cells_p50")
+        lower = stats["mesh"].get("shell_cells_p10")
+        if median is not None and median < 4:
+            flags.append("median cold shell width below 4 cells")
+        elif lower is not None and lower < 4:
+            flags.append("cold shell width below 4 cells at the 10th percentile")
     if energy and "shock_speed" in run:
         stats.update(jump_check(t, shock, run["shock_speed"]))
     if "launch_flux" in run:
