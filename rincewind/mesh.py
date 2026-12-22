@@ -49,9 +49,9 @@ def grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off):
     return (x if focus is None else focus(x, n//2)), rc, focus
 
 
-def spacing_at_contact(c, rsrc, rout, inner, outer):
+def spacing_at_contact(c, rsrc, rout, inner, outer, xp=jnp):
     # Keep the same width on both sides, even when the bubble is small.
-    return jnp.minimum(jnp.minimum(.1*c, .8*(c-rsrc))/inner, .04*(rout-c)/outer)
+    return xp.minimum(xp.minimum(.1*c, .8*(c-rsrc))/inner, .04*(rout-c)/outer)
 
 
 def graded(source, c, rout, n):
@@ -135,6 +135,42 @@ def shell_bounds(q, rho0, cutoff, start=0, xp=jnp):
     return swept, a, xp.where(seed[peak], b, 0), shock
 
 
+def field_length(i, formed, target, r, p, v, T, cooling, transport):
+    """Balance conduction against cooling just above the temperature cutoff."""
+    cut = cooling.t[0]
+    # Extrapolate the local pressure to the cooling side of the cutoff.
+    edge_p = jnp.where(formed, p[i-1], p[i])
+    edge_rho = edge_p/cut
+    kappa = transport.background(cut, edge_rho, v[i], target)
+    sp = transport.spitzer*cut**2.5
+    if transport.saturation:
+        grad = abs((T[i-1]-T[i])/(r[i]-r[i-1]))
+        sp /= 1 + sp*grad/transport.limit(edge_rho, cut)
+    kappa += sp
+    return jnp.sqrt(kappa*cut**3/cooling.rate[0])/edge_p
+
+
+def cooling_length(rho, v, tcool, shock, xp=jnp):
+    """Estimate the local shock-frame speed from mass conservation, times tcool."""
+    u = xp.minimum(shock+2, len(rho)-1)
+    relative = abs(v-v[u])*rho[u]/xp.maximum(rho-rho[u], .1*rho[u])
+    return relative*tcool
+
+
+def shell_cells(n):
+    """Cells between the shell faces, to the end of the fine band, and in the cooling layer."""
+    gap, band = n//10, n//4
+    return gap, band, band-gap-n//32  # Keep a buffer ahead of the shock.
+
+
+def layer_spacing(x, r, cold_out, shock, h, local, budget, cooling_cells, xp=jnp):
+    """Widths requested between the outer cold edge and the shock."""
+    # Even a very long cooling length must leave cells across a hot shocked layer.
+    max_width = 2*(x[shock]-x[cold_out])/budget
+    # Start at the cold edge. Limit how quickly spacing increases away from it.
+    return xp.maximum(h, xp.minimum(xp.minimum(local, max_width), h+2.5*(r-x[cold_out])/cooling_cells))
+
+
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None):
     """Follow the wind tracer until a radiative shell requires two thermal targets."""
     n = len(x0)-1
@@ -169,7 +205,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     cut = cooling.t[0]
     # Before collapse use a broad band spanning the predicted shock.
     m = jnp.arange(n-k+1)
-    gap, band = n//10, n//4
+    gap, band, budget = shell_cells(n)
     ramp = gap/5*jnp.minimum(m/gap, 1.)**5 + jnp.maximum(m-gap, 0.)
     wing = (jnp.maximum(m-band, 0.)/(n-k-band))**4
     inside = jnp.arange(k-ns, 0, -1)
@@ -178,28 +214,11 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     z = jnp.clip((m[:gap]/gap-.125)/.75, 0., 1.)
     blend = z**4*(35-84*z+70*z**2-20*z**3)
     outer = m[:-gap]
-    budget = band-gap-n//32  # Keep a buffer ahead of the shock.
-
-    def field_length(i, formed, target, r, p, v, T):
-        """Balance conduction against cooling just above the temperature cutoff."""
-        # Extrapolate the local pressure to the cooling side of the cutoff.
-        edge_p = jnp.where(formed, p[i-1], p[i])
-        edge_rho = edge_p/cut
-        kappa = transport.background(cut, edge_rho, v[i], target)
-        sp = transport.spitzer*cut**2.5
-        if transport.saturation:
-            grad = abs((T[i-1]-T[i])/(r[i]-r[i-1]))
-            sp /= 1 + sp*grad/transport.limit(edge_rho, cut)
-        kappa += sp
-        return jnp.sqrt(kappa*cut**3/cooling.rate[0])/edge_p
 
     def cooling_layer(x, r, cold_out, shock, second_face, h, local):
         """Place faces from the outer cold edge to the shock and on to the boundary."""
-        # Start at the cold edge. Limit how quickly spacing increases away from it.
         layer = (index >= cold_out) & (index < shock)
-        # Even a very long cooling length must leave cells across a hot shocked layer.
-        max_width = 2*(x[shock]-x[cold_out])/budget
-        spacing = jnp.maximum(h, jnp.minimum(jnp.minimum(local, max_width), h+2.5*(r-x[cold_out])/cooling_cells))
+        spacing = layer_spacing(x, r, cold_out, shock, h, local, budget, cooling_cells)
         # Invert the integral of dr / spacing. Relax the target if the layer fills its budget.
         weight = jnp.where(layer, jnp.diff(x)/spacing, 0.)
         count = jnp.cumsum(weight)
@@ -239,17 +258,14 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         drift = v[i]+jnp.clip(gain*error, -.45*speed, .45*speed)
         bulk = jnp.where(active, drift, tracer_speed)
 
-        field = field_length(i, formed, target, r, p, v, T)
+        field = field_length(i, formed, target, r, p, v, T, cooling, transport)
         coarse = spacing_at_contact(c, rsrc, rout, k-ns, n-k)
         # Tighten the mesh as the cooling time falls below half a flow time.
         approach = jnp.where(formed, 0., jnp.minimum(1., cooling_time*2*speed/c)**3)
         h = jnp.where(active & (field > 0),
                       jnp.minimum(coarse, jnp.maximum(field/field_cells, coarse*approach)), coarse)
 
-        # Estimate the local shock-frame speed from mass conservation.
-        u = jnp.minimum(shock+2, n-1)
-        relative = abs(v-v[u])*rho[u]/jnp.maximum(rho-rho[u], .1*rho[u])
-        local = relative*tcool/cooling_cells
+        local = cooling_length(rho, v, tcool, shock)/cooling_cells
         # Before the cold shell forms, sample four cells behind the shock
         # and leave a 35% margin around the measured shocked region.
         initial = local[jnp.maximum(shock-4, 0)]

@@ -53,6 +53,9 @@ class TestResolution(unittest.TestCase):
         self.assertAlmostEqual(m["field_cells_p10"], np.sqrt(.5*.01**2)/.1)
         self.assertAlmostEqual(m["cooling_cells_p10"], 2.5)
         self.assertAlmostEqual(m["warm_loss_fraction_below_target"], 1.)
+        self.assertEqual(m["monitored_layer_frames"], 3)
+        self.assertEqual(m["cooling_floor_frames"], 0)
+        self.assertEqual(m["layer_budget_exceeded_frames"], 3)
 
     def test_transient_and_missing(self):
         run = example()

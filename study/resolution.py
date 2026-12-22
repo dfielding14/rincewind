@@ -7,8 +7,9 @@ import json
 import numpy as np
 
 from rincewind.inflow import sonic_flow
-from rincewind.mesh import shell_bounds
-from rincewind.physics import Cooling, GAMMA
+from rincewind.mesh import (cooling_length, field_length, layer_spacing, shell_bounds, shell_cells,
+                            spacing_at_contact)
+from rincewind.physics import Cooling, GAMMA, Transport
 from rincewind.radial import centers
 
 
@@ -39,9 +40,9 @@ def measure(run):
     cold = 1.5*cut
     rsrc, sonic, rc = map(float, (run["rsrc"], run["sonic"], run["inflow_cut"]))
     nf, nc = float(run["field_cells"]), float(run["cooling_cells"])
-    k0, D, sp, sat = (float(run[k]) for k in ("conductivity", "diffusivity", "spitzer", "saturation"))
+    transport = Transport(*(float(run[k]) for k in Transport._fields))
     n = states.shape[1]
-    budget = n//4 - n//10 - n//32
+    _, _, budget = shell_cells(n)
     front = run.get("shock_radius", np.full_like(times, np.nan, dtype=float))
     losses = run.get("shell_radiated")
     initial = None
@@ -90,31 +91,22 @@ def measure(run):
         if not (0 < a < b < n and T[a-1] >= cold and T[b] >= cold):
             detached += 1
             continue
-        edge_p = p[a-1]
-        kappa = k0 + D*edge_p/cut
-        electron = sp*cut**2.5
-        if sat:
-            grad = abs(T[a]-T[a-1])/(r[a]-r[a-1])
-            electron /= 1 + electron*grad/(5*sat*edge_p*np.sqrt(cut))
-        field = np.sqrt((kappa+electron)*cut**3/rate)/edge_p
+        field = float(field_length(a, True, r[a], r, p, v, T, curve, transport))
         if field > 0:
             samples["field"].append(field/max(dx[a-1], dx[a]))
 
-        # Mirror mesh.redistribute's local length and budget using its density
-        # proxy s. Only a measured jump can delimit the physical warm layer.
-        u = min(s+2, n-1)
-        relative = abs(v-v[u])*rho[u]/np.maximum(rho-rho[u], .1*rho[u])
-        length = relative*T/((GAMMA-1)*rho*curve.rate_at(T, np))
+        # Request the mesh's own spacing using its density proxy s. Only a
+        # measured jump can delimit the physical warm layer.
+        length = cooling_length(rho, v, T/((GAMMA-1)*rho*curve.rate_at(T, np)), s, np)
         if nf and s > b and budget > 0:
             c = x[n//2]
-            coarse = min(min(.1*c, .8*(c-rsrc))/(n//2-start), .04*(x[-1]-c)/(n-n//2))
+            coarse = spacing_at_contact(c, rsrc, x[-1], n//2-start, n-n//2, np)
             h = min(coarse, field/nf)
-            local = length[b:s]/nc
-            width = 2*(x[s]-x[b])/budget
-            target = np.minimum(np.minimum(local, width), h+2.5*(r[b:s]-x[b])/nc)
+            local = length/nc
+            target = layer_spacing(x, r, b, s, h, local, budget, nc, np)
             monitored += 1
-            floor += int(np.any(local < h))
-            over += int(np.sum(dx[b:s]/np.maximum(h, target)) > budget)
+            floor += int(np.any(local[b:s] < h))
+            over += int(np.sum(dx[b:s]/target[b:s]) > budget)
         j = np.searchsorted(x, jump)
         if np.isfinite(jump) and abs(j-s) > 2:
             mismatch += 1
