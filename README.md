@@ -69,6 +69,8 @@ print(run["q"].dtype, run["steps"][-1], run["seconds"], abs(run["residual"]).max
 PY
 ```
 
+Then run `.venv/bin/python -m unittest tests/test_checkpoint.py` on the same node. It kills a wind, continues it in a new process and compares it with an uninterrupted run bit for bit. Set `TMPDIR` to a folder on Ceph to test the file system too.
+
 Time a run through shell formation before estimating the cost of a survey. The launch test alone skips the expensive radiative phase. The solver holds snapshots in host memory and writes the archive when the run finishes. Use [`--checkpoint`](#continuing-a-stopped-run) for any run that could outlast its job. At high resolution, start with modest `frames`. Reducing the snapshot count preserves the checks for parcel events at every mesh synchronization.
 
 ## Dimensionless winds
@@ -117,10 +119,10 @@ excess_radiation, ambient_momentum_change = compare(wind, control)
 
 Add `--checkpoint DIR` to `rincewind.bubble` (`checkpoint` in Python) to save the full solver state at every output. If the job stops, repeat the same command. It reads the finished outputs and computes the rest, so an interruption costs only the current output interval. On the same CPU the result matches an uninterrupted run bit for bit. This has not been checked on a GPU.
 
-* **Use one folder per run.** The driver refuses to continue with other options, other code or another JAX version, and names what changed. It cannot write a `--history` for these runs.
+* **Use one folder per run.** The driver refuses to continue with other options, other code or another JAX version, and names what changed. Only one job can write to a folder at a time. After a node crash, allow a few minutes for Ceph to free the folder. These runs cannot write a `--history`.
 * **To extend a run,** raise `--end` and `--frames` in proportion, so the output interval stays the same. Pass `--overwrite` or a new `--out`.
 * **To see a run in progress,** repeat its command with an `--end` it has already passed, `--frames` reduced in proportion and another `--out`.
-* **If an output file is damaged,** delete it and repeat the command.
+* **If an output is missing or damaged,** the driver recomputes it if it was the last one. Otherwise it stops and names the file. Delete every later output to continue from there.
 
 Each output takes about 4 MB for 65,536 cells and 1,600 parcels.
 

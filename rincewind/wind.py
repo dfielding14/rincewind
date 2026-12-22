@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .advance import THERMAL_LIMIT, State, timestepper
-from .checkpoint import load, save
+from .checkpoint import load, lock, save
 from .cli import common_options, run_and_save
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
@@ -133,7 +133,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         state = state._replace(track=initial)
     step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
                        subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit)
-    times = np.linspace(0., end, frames+1)
+    # Round away the last digits, so that a longer run passes through the same output times.
+    times = np.array([float(f"{t:.12g}") for t in np.linspace(0., end, frames+1)])
     snapshots, samples, crossings = [], [], []
     for state, seconds in integrate(times, state, step, history, crossings, checkpoint):
         if progress is not None:
@@ -176,19 +177,21 @@ def integrate(times, state, step, history, crossings, checkpoint):
 
         return jax.lax.while_loop(more, lambda c: step(c[0], stop, c[1], c[2]), (state, rows, 0))
 
-    seconds = 0.
+    seconds, writing = 0., None
     with (history_file(history) if history is not None else nullcontext()) as stream:
         # Reserve room to finish the final group of fine steps in a batch.
         rows = None if stream is None else jnp.empty((BATCH+64, len(COLUMNS.split())))
         for i, stop in enumerate(times):
-            path = None if checkpoint is None else checkpoint/f"{i:05d}.npz"
-            if path is not None and path.exists():
-                state, seconds, events = load(path, state)
-                if not np.isclose(state.t, stop, rtol=1.e-12, atol=0.):
-                    raise ValueError(f"{path} is at t={state.t:.9g}, not {stop:.9g}. Keep the original output interval")
-                crossings.append(events)
-                yield state, seconds
-                continue
+            if checkpoint is not None and writing is None:
+                saved = load(checkpoint, i, stop, state)
+                if saved is not None:
+                    state, seconds, events = saved
+                    crossings.append(events)
+                    yield state, seconds
+                    continue
+                writing = lock(checkpoint)
+                if i:
+                    advance(state, state.t, rows)  # Compile before the clock starts.
             start, drained = perf_counter(), len(crossings)
             while True:
                 updated, rows, used = advance(state, stop, rows)
@@ -217,8 +220,8 @@ def integrate(times, state, step, history, crossings, checkpoint):
                 seconds += perf_counter()-start
             if host.t != stop:
                 raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host.t:.9g}")
-            if path is not None:
-                save(path, host, seconds=seconds, events=np.concatenate([np.empty((0, 3)), *crossings[drained:]]))
+            if checkpoint is not None:
+                save(checkpoint, i, host, seconds=seconds, events=np.concatenate([np.empty((0, 3)), *crossings[drained:]]))
             yield host, seconds
 
 

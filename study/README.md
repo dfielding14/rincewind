@@ -9,7 +9,7 @@ The [study design](../CONVERGENCE.md) specifies the tolerances and the physical 
 
 ## Read results
 
-Each allocation produces one directory on Ceph, named by backend and Slurm job ID. Each case writes a temporary file and verifies the ZIP checksums before renaming it to a completed archive. The pilot saves no checkpoints, so an interrupted case must start again. The event log records setup through the first compiled output, synchronized advance time, archive costs, and the process memory high-water mark. Events for the smoke test are recorded without a science archive. The per-case wall time excludes Python startup and device discovery. Compare matched pairs at the same resolution and separate compilation from throughput. A single timing per device is preliminary.
+Each allocation produces one directory on Ceph, named by backend and Slurm job ID. Each case writes a temporary file and verifies the ZIP checksums before renaming it to a completed archive. Each case also keeps its [restart files](../README.md#continuing-a-stopped-run) in a folder of the same name, which you can delete once its archive exists. For a continued case, `advance_s` in the event log covers every job but `wall_s` only the last. The event log records setup through the first compiled output, synchronized advance time, archive costs, and the process memory high-water mark. Events for the smoke test are recorded without a science archive. The per-case wall time excludes Python startup and device discovery. Compare matched pairs at the same resolution and separate compilation from throughput. A single timing per device is preliminary.
 
 From the repository root, use the CPU analysis environment. Replace the directory names as needed. These commands also work while a job is writing later runs.
 
@@ -46,7 +46,7 @@ uv pip install --python output/cpu/bin/python -r output/cpu.txt -e .
 output/cpu/bin/python -m unittest discover tests
 ```
 
-The batch entry point is [pilot.sh](pilot.sh), with a single argument `gpu` or `cpu`. It requires a Slurm allocation and a separate approval for each submission. It expects 4 CPU cores, 32 GiB RAM and a two-hour limit. The GPU pilot also requires one full device. The original allocations use `gpu` with `a100-80gb&rocky9` and `genx` with `rocky9`. Slurm logs go to `output/` in the checkout. GPU telemetry is sampled every ten seconds.
+The batch entry point is [pilot.sh](pilot.sh), with the argument `gpu` or `cpu`. After a time limit, add the old job's directory as a second argument to continue there. It skips finished cases and stops if the code has changed. It requires a Slurm allocation and a separate approval for each submission. It expects 4 CPU cores, 32 GiB RAM and a two-hour limit. The GPU pilot also requires one full device. The original allocations use `gpu` with `a100-80gb&rocky9` and `genx` with `rocky9`. Slurm logs go to `output/` in the checkout. GPU telemetry is sampled every ten seconds.
 
 ## Extra solver measurements
 

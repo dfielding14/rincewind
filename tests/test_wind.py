@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -24,6 +24,22 @@ class WindDiagnostics(unittest.TestCase):
             solve.assert_not_called()
             self.assertEqual(history.read_bytes(), b"previous run")
             self.assertFalse(out.with_suffix(".npz").exists())
+
+    def test_archive_appears_only_when_complete(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)/"flow.npz"
+            with patch("numpy.savez_compressed", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                run_and_save(Mock(), lambda history: {}, dict(out=out))
+            self.assertFalse(out.exists())
+
+            def slow_solve(history):
+                out.write_bytes(b"another run")
+                return dict(t=1.)
+
+            with self.assertRaisesRegex(FileExistsError, "flow.partial"):
+                run_and_save(Mock(), slow_solve, dict(out=out))
+            self.assertEqual(out.read_bytes(), b"another run")
+            self.assertEqual(np.load(out.with_suffix(".partial"))["t"], 1.)
 
     def test_face_budgets_and_progress(self):
         outputs = []

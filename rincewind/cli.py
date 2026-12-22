@@ -5,6 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .checkpoint import atomic
+
 
 def common_options(parser):
     """Shared CLI options for the dimensional and scaled wind sources."""
@@ -44,9 +46,8 @@ def run_and_save(parser, solve, args, *, table=None):
             parser.error(f"{target} already exists. Choose another --out or pass --overwrite.")
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = "wb" if overwrite else "xb"
-    with (history.open(mode) if history else nullcontext()) as stream:
+    with (history.open("wb" if overwrite else "xb") if history else nullcontext()) as stream:
         result = solve(**args, history=stream)
-    with path.open(mode) as archive:
+    with atomic(path, overwrite) as archive:
         np.savez_compressed(archive, **result)
     return path, result

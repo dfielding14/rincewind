@@ -79,7 +79,7 @@ def run_case(folder, name, options):
                    elapsed_s=now-start, advance_s=seconds)
             last = now
 
-    run = bubble(**options, progress=progress)
+    run = bubble(**options, progress=progress, checkpoint=None if name == "smoke" else folder/name)
     done = perf_counter()
     check(run)
     if run["t"][-1] != options["end"]:
@@ -88,7 +88,7 @@ def run_case(folder, name, options):
     if name != "smoke":
         path = folder/(name+".npz")
         tmp = path.with_suffix(".partial")
-        with tmp.open("xb") as out:
+        with tmp.open("wb") as out:
             np.savez_compressed(out, **run)
         with ZipFile(tmp) as z:
             if z.testzip() is not None:
@@ -112,8 +112,6 @@ def main():
     args = parser.parse_args()
     folder = args.folder
     folder.mkdir(parents=True, exist_ok=True)
-    if (folder/"events.jsonl").exists():
-        raise FileExistsError("Use a new pilot folder")
     if jax.default_backend() != args.backend or not jax.config.jax_enable_x64 or len(jax.devices()) != 1:
         raise RuntimeError(f"Expected one FP64 {args.backend} device, saw {jax.devices()}")
     record(folder, event="environment", host=platform.node(), device=jax.devices()[0].device_kind,
@@ -130,6 +128,8 @@ def main():
     failures = []
     deadline = int(os.environ.get("SLURM_JOB_END_TIME", 0))
     for name, options in cases(args.backend):
+        if (folder/(name+".npz")).exists():
+            continue  # Finished by an earlier job.
         if deadline and deadline-time() < 150:
             record(folder, event="time_limit_near", next_case=name)
             break
