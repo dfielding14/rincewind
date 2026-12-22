@@ -1,0 +1,38 @@
+"""Find shocks whose gas cools at once, and record every parcel they pass."""
+import unittest
+from unittest.mock import Mock, patch
+
+import jax.numpy as jnp
+import numpy as np
+
+from rincewind.parcels import tracker
+from rincewind.physics import Cooling
+from rincewind.radial import centers, volumes
+from rincewind.shock import Shock, find_shock
+
+
+class ForwardShock(unittest.TestCase):
+    def test_gas_that_cools_at_once(self):
+        # Mach 3 in gas falling inward at 0.5, with upstream sound speed 1. The gas drops straight to the cutoff.
+        x = np.linspace(2.99, 3.01, 2001)
+        q = np.tile([1., -.5, .6, 0.], (2000, 1))
+        rho = (9.6+np.sqrt(9.6**2-4*.01*9))/.02  # Conserve mass and momentum at T = 0.01.
+        q[:1000] = [rho, 2.5-3/rho, .01*rho, 0.]
+        q[999] = [100., 2., 2., 0.]  # The front smears one cell.
+        q[1000:, 2] *= 1-.8*np.exp((3-centers(x)[1000:])/5.e-4)  # Conduction cools the inflow just ahead.
+        shock = find_shock(x, q, 1., Cooling.power_law(1., 0., .01))
+        np.testing.assert_allclose([shock.radius, shock.speed, shock.mach, shock.T_pre], [3., 2.5, 3., .6], rtol=.02)
+
+    def test_front_crosses_a_face_of_a_moving_mesh(self):
+        # The front advances one cell while the mesh moves by 0.3 cells. The parcel at 1.105 lies in between.
+        x = np.linspace(1., 2., 101)
+        moved = np.r_[x[0], x[1:-1]+.003, x[-1]]
+        gas = jnp.array([1., 0., 1.5, 0.])
+        label = 4*np.pi/3*(1.105**3-1)
+        front = Shock(*np.full(9, np.nan))._replace(speed=.1)
+        with patch("rincewind.parcels.find_shock") as find:
+            find.return_value = front._replace(radius=x[10])
+            track, observe = tracker([label-1.e-6, label+1.e-6], Mock(x=x, U=jnp.outer(volumes(x), gas)), .5, (0., 3.), None)
+            find.return_value = front._replace(radius=moved[11])
+            track = observe(track, .01, .01, moved, jnp.outer(volumes(moved), gas), 0., np.zeros((100, 3)))
+        self.assertEqual(track["t_shock"][0], .01)

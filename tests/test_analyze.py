@@ -32,11 +32,12 @@ def archive(n, wind):
                   contact=[np.nan, 2., 3.] if wind else np.full(3, np.nan),
                   parcel_edges=2*np.arange(6.), parcel_t_entry=np.zeros(5),
                   parcel_t_shock=[.25, .5, 1.8, .5, np.nan] if wind else missing,
-                  parcel_t_cold=[.8, 0., 1.95, np.nan, np.nan] if wind else [np.nan, 0., 1., 1., np.nan],
-                  parcel_t_post=[.8, 1.1, 1.95, np.nan, np.nan] if wind else missing,
+                  parcel_t_cold=[.8, .499, 1.8, np.nan, np.nan] if wind else [np.nan, 0., 1., 1., np.nan],
+                  parcel_t_post=[.8, 1.1, 1.8, np.nan, np.nan] if wind else missing,
                   parcel_t_acc=missing if wind else [1., 1.5, np.nan, np.nan, np.nan],
                   parcel_t_source=missing, parcel_t_exit=missing, parcel_r=np.full((3, 5), 2.),
-                  parcel_shock_chi=[1., np.nan, 1., 1., np.nan] if wind else missing)
+                  parcel_shock_chi=[1., np.nan, 1., 1., np.nan] if wind else missing,
+                  parcel_shock_T_pre=[.1, .01, .1, .1, np.nan] if wind else missing)
     return fields
 
 
@@ -51,14 +52,16 @@ class Analysis(unittest.TestCase):
         np.testing.assert_allclose(parcel_peaks(run), [1.5, 4., 3., 2.5, 1.25])
 
     def test_cooling_age_boundaries(self):
-        # At t = 1 the first five parcels have just reached the observation age.
-        run = dict(t=np.array([0., 1.]), parcel_t_shock=np.array([.25]*5 + [.26]),
-                   parcel_shock_chi=np.ones(6), parcel_t_cold=np.array([1., np.nan, .25, .7, .7, .7]),
-                   parcel_t_source=np.array([np.nan]*3 + [1., np.nan, np.nan]),
-                   parcel_t_exit=np.array([np.nan]*4 + [1., np.nan]))
+        # At t = 1 all parcels but the last have just reached the observation age.
+        # The third cools in the step of its shock. The sixth had already cooled in the inflow.
+        run = dict(t=np.array([0., 1.]), parcel_t_shock=np.array([.25]*6 + [.26]), cooling=np.array([[.01, 1.]]),
+                   parcel_shock_chi=np.ones(7), parcel_shock_T_pre=np.ones(7),
+                   parcel_t_cold=np.array([1., np.nan, .25, .7, .7, .24, .7]),
+                   parcel_t_source=np.array([np.nan]*3 + [1.] + [np.nan]*3),
+                   parcel_t_exit=np.array([np.nan]*4 + [1.] + [np.nan]*2))
         eligible, cooled = cooling_masks(run)
-        np.testing.assert_array_equal(np.flatnonzero(eligible), [0, 1])
-        np.testing.assert_array_equal(np.flatnonzero(cooled), [0])
+        np.testing.assert_array_equal(np.flatnonzero(eligible), [0, 1, 2])
+        np.testing.assert_array_equal(np.flatnonzero(cooled), [0, 2])
 
     def test_jump_check(self):
         t = np.linspace(0., 2., 19)

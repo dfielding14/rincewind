@@ -36,13 +36,13 @@ def tracker(edges, state, rsrc, gravity, cooling):
         def first(key, event):
             return jnp.where(event & jnp.isnan(old[key]), t, old[key])
 
-        # A density peak alone is not a shock. Require consecutive jumps
-        # within the distance traveled plus the uncertainty of one face.
+        # A density peak alone is not a shock. Require consecutive jumps within
+        # the distance traveled plus two cells, since the mesh moves too.
         front = find_shock(x, q, rsrc, cooling)
         prev = old["front"]
         k = jnp.searchsorted(x, front.radius).clip(1, len(x)-2)
         width = jnp.maximum(x[k]-x[k-1], x[k+1]-x[k])
-        persistent = abs(front.radius-prev.radius) <= width + abs(front.speed)*dt
+        persistent = abs(front.radius-prev.radius) <= 2*width + abs(front.speed)*dt
         hit = (persistent & here & (old["r"] > prev.radius) & (r <= front.radius)
                & jnp.isnan(old["t_shock"]))
         jump = Shock(*(jnp.where(hit, a, b) for a, b in zip(front, old["jump"])))

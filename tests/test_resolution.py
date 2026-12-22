@@ -89,8 +89,8 @@ class TestResolution(unittest.TestCase):
 
     def test_final_shell_coverage(self):
         run = example()
-        run.update(inflow=2., parcel_edges=np.arange(5.), parcel_t_shock=[np.nan, 1., np.nan, 2.],
-                   parcel_r=np.tile([.8, .91, 1.02, 1.18], (4, 1)))
+        run.update(inflow=2., parcel_edges=np.arange(5.), parcel_t_shock=[np.nan, np.nan, np.nan, 2.],
+                   parcel_t_source=[np.nan, .5, np.nan, np.nan], parcel_r=np.tile([.8, .91, 1.02, 1.18], (4, 1)))
         m = measure(run)
         self.assertEqual(m["shell_labeled_ambient"], 1.)
         self.assertEqual(m["shell_untagged_ambient"], .5)

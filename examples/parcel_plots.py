@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from rincewind.bubble import compare
-from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks
+from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow
 from rincewind.physics import COLD
 
 folder = Path("output/parcels")
@@ -113,9 +113,9 @@ for j, (w, c) in enumerate(pairs):
     dm = np.diff(w["parcel_edges"])/w["inflow"]
     shock = w["parcel_t_shock"]
     swept = (shock <= now) & ~(w["parcel_t_source"] <= now)
-    first = w["parcel_t_cold"]
-    new = swept & (first > shock) & (first <= now)
-    returned = swept & (first < shock) & (w["parcel_t_post"] <= now)
+    first, hot = w["parcel_t_cold"], hot_inflow(w)
+    new = swept & hot & (first <= now)
+    returned = swept & ~hot & (w["parcel_t_post"] <= now)
 
     # Wind mass is measured directly from the tracer outside the starburst.
     T = w["q"][:, :, 2]/w["q"][:, :, 0]

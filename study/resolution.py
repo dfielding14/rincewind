@@ -137,7 +137,9 @@ def measure(run):
         inside = (r >= x[a]) & (r < x[b])
         dm = np.diff(run["parcel_edges"])/float(run["inflow"])
         out["shell_labeled_ambient"] = float(dm[inside].sum())
-        out["shell_untagged_ambient"] = float(dm[inside & ~np.isfinite(run["parcel_t_shock"])].sum())
+        # Gas blown out of the source never met the shock outside it.
+        missed = ~np.isfinite(run["parcel_t_shock"]) & ~np.isfinite(run["parcel_t_source"])
+        out["shell_untagged_ambient"] = float(dm[inside & missed].sum())
     for name, values in samples.items():
         out[name+"_samples"] = len(values)
         for percentile in (10, 50):

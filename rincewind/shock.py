@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from .physics import COLD, GAMMA
+from .radial import centers
 
 
 class Shock(NamedTuple):
@@ -35,10 +36,10 @@ def find_shock(x, q, rsrc, cooling):
     peak = (dv[i-1] > dv[i-2]) & (dv[i-1] >= dv[i])
     compression = (p[i-1] > p[i]) & (rho[i-1] > rho[i])
 
-    # Skip the smeared leading cell. Sample the least accelerated inflow
-    # and the hottest of the first two cells behind the shock.
+    # Skip the smeared cells next to the jump. Sample the least accelerated inflow
+    # and the most accelerated of the first two cells behind the shock.
     pre = jnp.where(v[i+1] <= v[i+2], i+1, i+2)
-    post = jnp.where(T[i-1] >= T[i-2], i-1, i-2)
+    post = jnp.where(v[i-1] >= v[i-2], i-1, i-2)
     ambient = (x[post] >= rsrc) & (wind[post] < .5) & (wind[pre] < .5)
     sound = jnp.sqrt(GAMMA*T[pre])
     jump = v[post]-v[pre]
@@ -49,7 +50,8 @@ def find_shock(x, q, rsrc, cooling):
     drho = rho[post]-rho[pre]
     relative = rho[post]*jump/jnp.where(drho > 0, drho, 1.)
     speed = v[pre]+relative
-    shock = (drho > 0) & (T[post] > T[pre]) & (relative > sound)
+    # Gas that cools at once ends up colder than the inflow, so do not require a temperature rise.
+    shock = (drho > 0) & (relative > sound)
     shock &= speed-v[post] < jnp.sqrt(GAMMA*T[post])
     valid = peak & compression & ambient & sharp & shock
     # A single broadened front can produce two peaks where the mesh coarsens.
@@ -58,8 +60,10 @@ def find_shock(x, q, rsrc, cooling):
     valid &= strength == jax.lax.reduce_window(strength, 0., jax.lax.max, (11,), (1,), "SAME")
     k = jnp.where(valid, i, 0).argmax()
     radius, speed = x[i[k]], speed[k]
-    mach = jnp.where(valid[k], relative[k]/sound[k], 1.)
-    a, b = pre[k], post[k]
+    # Conduction changes the gas just ahead. Report the inflow from where T varies more slowly than r^30.
+    level = abs(jnp.diff(jnp.log(T))) < 30*jnp.diff(jnp.log(centers(x)))
+    a, b = (level & (jnp.arange(len(level)) >= pre[k])).argmax(), post[k]
+    mach = jnp.where(valid[k], (speed-v[a])/jnp.sqrt(GAMMA*T[a]), 1.)
 
     chi = J = jnp.nan
     if cooling is not None:

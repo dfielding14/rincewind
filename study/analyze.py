@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, source_balance
+from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow, source_balance
 from rincewind.physics import COLD
 
 FRACTION_KEY = f"fraction_{POSTSHOCK_AGE:g}".replace(".", "")
@@ -44,10 +44,10 @@ def events(run, summary):
     dm = np.diff(run["parcel_edges"])/run["inflow"]
     hit = shock <= end
     swept = hit & ~(run["parcel_t_source"] <= end)
+    hot = hot_inflow(run)
     eligible, cooled = cooling_masks(run)
-    summary.update(swept=dm[swept].sum(), first=dm[swept & (cold > shock) & (cold <= end)].sum(),
-                   recooled=dm[swept & (cold < shock) & (run["parcel_t_post"] <= end)].sum(),
-                   simultaneous=dm[swept & (cold == shock)].sum(),
+    summary.update(swept=dm[swept].sum(), first=dm[swept & hot & (cold <= end)].sum(),
+                   recooled=dm[swept & ~hot & (run["parcel_t_post"] <= end)].sum(),
                    eligible=dm[eligible].sum(), eligible_labels=eligible.sum())
     summary[FRACTION_KEY] = ratio(dm[cooled].sum(), dm[eligible].sum())
     if eligible.sum() < 100:
