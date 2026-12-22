@@ -15,7 +15,7 @@ from rincewind.radial import centers
 @lru_cache(maxsize=16)
 def _background(rin, rout, vc, sonic, knots):
     """Rebuild wind.density_reference and the exact unperturbed profile once per flow."""
-    profile, _, _ = sonic_flow(rin, rout, vc, sonic, Cooling(*np.reshape(knots, (-1, 2)).T))
+    profile, _ = sonic_flow(rin, rout, vc, sonic, Cooling(*np.reshape(knots, (-1, 2)).T))
     radii = np.geomspace(rin, rout, 1025)
     return profile, np.log(radii), profile(radii)[:, 0]
 

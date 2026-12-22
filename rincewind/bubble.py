@@ -22,7 +22,7 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, **opti
         raise ValueError("Require nonnegative power, positive speed and 0 <= fp <= 1")
     rin, rout, tvir = .05, 100., .5
     cooling = Cooling.power_law(tvir**(-alpha), alpha, tvir*10**-1.5)
-    _, _, accretion = sonic_flow(rin, rout, 1., sonic, cooling)
+    _, accretion = sonic_flow(rin, rout, 1., sonic, cooling)
     power = energy*accretion
     mdot = 2*power/speed**2
     pdot = fp*np.sqrt(2*mdot*power)

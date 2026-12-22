@@ -36,7 +36,7 @@ def reservoir(profile, x, q, vc, mdot, cooling, *, stationary):
 # The dimensionless driver uses the same solution to normalize the wind and initialize the gas.
 @lru_cache(maxsize=1)
 def sonic_flow(rin, rout, vc, sonic, cooling):
-    """Shoot for zero Bernoulli parameter at rout. Return (profile, K, inward mass rate)."""
+    """Shoot for zero Bernoulli parameter at rout. Return the profile and inward mass rate."""
     if not (0 < sonic < rout and 0 < vc < np.inf and cooling is not None and cooling.t[0] < (g-1)*vc**2/g):
         raise ValueError("Need 0 < sonic < rout, positive vc and a cutoff below the outer temperature")
     # x = ln(r/Rsonic), w = u^2/vcirc^2, a = cs^2/vcirc^2.
@@ -89,7 +89,6 @@ def sonic_flow(rin, rout, vc, sonic, cooling):
         raise ValueError("Could not match the outer Bernoulli condition")
     k, slope = launch(a0)
     mdot = 4*np.pi*sonic*vc**4*k/(g-1)
-    scale = np.sqrt(mdot*vc**2/(4*np.pi*cooling(2*vc**2/3)))
     outer = integrate(a0, xmax, True)
     inner = integrate(a0, min(xmin, -eps*2), True)
     xc = inner.t[-1]
@@ -113,4 +112,4 @@ def sonic_flow(rin, rout, vc, sonic, cooling):
         rho = mdot/(4*np.pi*np.asarray(r)**2*u)
         return np.stack((rho, -u, rho*a*vc**2/g), axis=-1)
 
-    return profile, scale, mdot
+    return profile, mdot

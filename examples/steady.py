@@ -20,7 +20,7 @@ def pulse(r, q):
 def check(sonic, n, crossings, alpha=0., inflow_cells=0.):
     tvir = .5
     curve = Cooling.power_law(tvir**(-alpha), alpha, tvir*10**-1.5)
-    flow, _, mdot = sonic_flow(.05, 100., 1., sonic, curve)
+    flow, mdot = sonic_flow(.05, 100., 1., sonic, curve)
     r = np.geomspace(.05, 100., 50001)
     end = crossings*trapezoid(-1/flow(r)[:, 1], r)
     rho, v, p = flow(np.array([.05, sonic, 100.])).T

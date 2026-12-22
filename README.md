@@ -211,15 +211,6 @@ The roundoff balance applies to fixed-grid, nonconducting controls with a single
 
 ## Mesh and contact
 
-For a reference density $\rho=K r^{-\omega}$, the energy-driven thin-shell solution gives a comparison radius ([Geen & de Koter, Appendix A](https://doi.org/10.1093/mnras/stab3245)),
-
-$$
-R_a=Ct^\eta,\quad \eta=\frac{3}{5-\omega},\quad
-C^{5-\omega}=\frac{(3-\omega)L}{2\pi K\eta[(4-\omega)\eta-1](1+2\eta)}.
-$$
-
-For a uniform medium, $\omega=0$, $K=\rho_0$ and $R_a^5=125 L t^3/(154\pi\rho_0)$. For the cooling flow we use the subsonic scaling of [Stern et al.](https://arxiv.org/abs/1906.07737), $\omega=3/2$ and $K=[\dot M_{\rm in}v_{\rm circ}^2/(4\pi\Lambda(2v_{\rm circ}^2/3))]^{1/2}$. We save $R_a$ as `analytic` for comparison. Because it neglects gravity, pressure confinement and radiative losses, it can leave the box while the actual bubble remains near the source.
-
 **Measured contact.** The outermost downward crossing of a wind mass fraction of one half defines $R_{\rm cd}$, interpolated between shell centroids. The saved `contact` is NaN without a crossing. A crossing inside $R_\star$ does not identify an external bubble.
 
 The central moving face $c$ (index `n//2`) follows the gas at this crossing. To correct for numerical drift, it also moves toward the measured position over two local cell crossing times,
@@ -335,7 +326,7 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 
 | Key | Meaning |
 | --- | --- |
-| `t`, `edges`, `analytic`, `contact` | Times, shell faces, reference radius and measured wind radius |
+| `t`, `edges`, `contact` | Times, shell faces and measured contact radius |
 | `sonic`, `inflow`, `fixed` | Sonic radius (NaN for uniform gas), derived accretion rate, and stationary-grid flag |
 | `field_cells`, `cooling_cells` | Requested cells per cold-edge Field length and local cooling length through the postshock layer. Zero Field target disables the two shell trackers |
 | `inflow_cells`, `inflow_cut` | Requested inflow resolution and initial cutoff radius (NaN if disabled or absent) |

@@ -42,7 +42,7 @@ for row, alpha in zip(axes, slopes):
     # Cooling.power_law takes the coefficient of T^alpha, not Lambda(T_vir).
     cooling = Cooling.power_law(Lambda_0 / T_vir**alpha, alpha, T_cut)
     for ax, S in zip(row, sonic_ratios):
-        flow, _, _ = sonic_flow(0.05 * R_star, R_t, v_circ, S * R_star, cooling)
+        flow, _ = sonic_flow(0.05 * R_star, R_t, v_circ, S * R_star, cooling)
 
         # Leave already cold gas out of the hot-gas comparison.
         def temperature_above_threshold(r):

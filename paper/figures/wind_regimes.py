@@ -46,7 +46,7 @@ for row, alpha in zip(axes, slopes):
 
     for ax, S in zip(row, sonic_ratios):
         # Changing the cooling law also changes the accretion rate at fixed S.
-        _, _, Mdot_cf = sonic_flow(0.05 * R_star, R_t, v_circ, S * R_star, cooling)
+        _, Mdot_cf = sonic_flow(0.05 * R_star, R_t, v_circ, S * R_star, cooling)
         E_cool = Edot_cool / (Mdot_cf * v_circ**2)
 
         ax.set(xscale="log", yscale="log", xlim=(1.5, 11), ylim=(0.055, 65))

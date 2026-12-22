@@ -20,13 +20,6 @@ from .radial import centers, primitives, volumes
 from .riemann import conserved
 
 
-def contact_law(power, density_scale, omega):
-    """Energy-driven thin-shell estimate R = C t^eta in rho = K r^-omega."""
-    eta = 3 / (5 - omega)
-    c = (3 - omega)*power / (2*np.pi*density_scale*eta*((4-omega)*eta-1)*(1+2*eta))
-    return c**(1/(5-omega)), eta
-
-
 def density_reference(profile, rin, rout):
     """Tabulate undisturbed inflow density for comparison on the moving grid."""
     density = jnp.asarray(profile(np.geomspace(rin, rout, 1025))[:, 0])
@@ -105,10 +98,10 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     if sonic is None:
         profile, inflow, vc = None, 0., 0.
-        reference, density_scale, omega = rho0, rho0, 0.
+        reference = rho0
     else:
-        profile, density_scale, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
-        reference, omega = density_reference(profile, rin, rout), 1.5
+        profile, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
+        reference = density_reference(profile, rin, rout)
 
     x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off)
     r = np.asarray(centers(x))
@@ -155,10 +148,9 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if observe:
         result.update(parcel_data(parcel_edges, samples, state.track, crossings))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
-    coeff, eta = contact_law(power, density_scale, omega)
     return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
                 field_cells=field_cells, cooling_cells=cooling_cells, inflow_cells=inflow_cells,
-                inflow_cut=np.nan if rc is None else rc, analytic=coeff*times**eta,
+                inflow_cut=np.nan if rc is None else rc,
                 inflow=inflow, sonic=np.nan if sonic is None else sonic, rho0=rho0, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, gamma=GAMMA,
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)

@@ -152,7 +152,7 @@ from rincewind.physics import Cooling, GAMMA
 for S in (0.1, 1., 10.):
     for alpha in (-2/3, 0., 0.5):
         curve = Cooling.power_law(.5**(-alpha), alpha, .5*10**-1.5)
-        profile, _, _ = sonic_flow(.05, 100., 1., S, curve)
+        profile, _ = sonic_flow(.05, 100., 1., S, curve)
         r = np.geomspace(.05, 5., 2001)
         print("S, alpha, M5/M0", S, alpha, trapezoid(-1/profile(r)[:, 1], r))
         tests = [(2048, 8)]
