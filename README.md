@@ -340,7 +340,9 @@ The Python return value and the CLI's compressed NumPy archive have the same key
 | `outward`, `force`, `radiated` | Cumulative net outward boundary fluxes, geometry plus gravity impulse, and total radiated energy |
 | `shell_radiated` | Cumulative energy radiated by each moving shell, summed over both source half steps |
 | `cfl`, `thermal_peak` | CFL number and the largest accepted fractional temperature changes from cooling and conduction |
-| `seconds` | Wall time advancing and writing history, excluding compilation, setup and snapshot output |
+| `thermal_limit`, `subcycle_enabled` | Thermal rejection threshold and whether the solver may advance a fine region separately |
+| `seconds`, `advance_seconds` | Total advance time and cumulative advance time at each output, including history writes and excluding setup and snapshot diagnostics |
+| `inner_flux`, `outer_flux`, `launch_flux` | With `face_budgets=True`, cumulative fluxes toward larger radii at the inner boundary, outer boundary and powered source edge. Only powered winds have `launch_flux` |
 | `residual`, `steps`, `substeps`, `retries` | Four budget errors and cumulative counts of synchronizations, accepted fine steps and rejected trials |
 
 The residual is $\sum_i[U_i(t)-U_i(0)]-t\,\mathrm{source}+\mathrm{outward}-(0,\mathrm{force},-\mathrm{radiated},0)$. Radiation includes the ambient cooling flow. It cannot by itself measure wind energy retention.

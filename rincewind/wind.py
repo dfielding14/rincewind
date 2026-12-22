@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .advance import State, timestepper
+from .advance import THERMAL_LIMIT, State, timestepper
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
 from .mesh import grid, redistribute, stationary, tracer_contact
@@ -62,13 +62,17 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
-             field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None, parcel_edges=None):
+             field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None, parcel_edges=None,
+             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
+    face_budgets records cumulative fluxes toward increasing radius at the sink,
+    outer boundary and (when powered) the source edge. progress(t, steps, seconds)
+    runs on the host at each output, including the initial state after compilation.
     """
     off = mdot == pdot == power == 0
     if not (np.isfinite([mdot, pdot, power]).all()
@@ -84,6 +88,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("Use nonnegative field_cells and positive cooling_cells")
     if not all(0 <= value < np.inf for value in (diffusivity, spitzer, saturation)):
         raise ValueError("Use nonnegative finite diffusivity, Spitzer coefficient and saturation parameter")
+    if not 0 < thermal_limit <= THERMAL_LIMIT:
+        raise ValueError(f"Require 0 < thermal_limit <= {THERMAL_LIMIT}")
     if saturation and not spitzer:
         raise ValueError("Saturation applies only to positive Spitzer conductivity")
     transport = None
@@ -112,6 +118,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     gravity = (vc, rout)
     state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
+    if face_budgets:
+        state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus)
     width = n//2 if field_cells else n//3
@@ -120,16 +128,30 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if parcel_edges is not None:
         initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling)
         state = state._replace(track=initial)
-    step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe)
+    step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
+                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit)
     times = np.linspace(0., end, frames+1)
     snapshots, samples, crossings = [], [], []
+    budgets, advance_times = [], []
     for state, seconds in integrate(times, state, step, history, crossings):
         _, edges, U, rad, out, force, steps, fine, retries, peaks, *_ = state
+        if face_budgets:
+            budgets.append(state.budgets)
+        advance_times.append(seconds)
+        if progress is not None:
+            progress(float(state.t), int(steps), seconds)
         q = np.asarray(primitives(jnp.asarray(U), edges, gravity))
         snapshots.append((edges, q, U, rad, out, force, steps, fine, retries, tracer_contact(edges, q[:, 3])))
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
     result = snapshot_data(times, snapshots, src, cfl, seconds, peaks)
+    result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled,
+                  advance_seconds=np.asarray(advance_times))
+    if face_budgets:
+        inner = np.asarray(budgets)[:, 0]
+        result.update(inner_flux=inner, outer_flux=result["outward"]+inner)
+        if not off:
+            result.update(launch_flux=np.asarray(budgets)[:, 1])
     if observe:
         result.update(parcel_data(parcel_edges, samples, state.track, crossings))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.t, cooling.rate))
