@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from .resolution import measure
+from study.resolution import measure
 
 
 def example():
