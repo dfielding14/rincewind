@@ -59,7 +59,7 @@ This is the **geometric conservation law**. The [hydro update](../rincewind/adva
 
 ### Reconstruct the gas on either side
 
-[Piecewise linear reconstruction](../rincewind/radial.py#L26-L66) (PLM) starts from the cell values $q_i=(\rho_i,v_i,P_i,X_{\mathrm{w},i})$. For each face at $x_f$ we write
+[Piecewise linear reconstruction](../rincewind/radial.py#L26-L68) (PLM) starts from the cell values $q_i=(\rho_i,v_i,P_i,X_{\mathrm{w},i})$. For each face at $x_f$ we write
 
 $$
 q_{i,f}=q_i+\delta q^{\mathrm{eq}}_{i,f}+\sigma_i(x_f-r_i).
@@ -86,7 +86,7 @@ $$
 
 If both bounding waves move in the same direction, the upwind state supplies the flux. Otherwise the sign of $s_\ast$ selects the intermediate state. The solver switches to the two-wave HLLE flux if the contact falls outside the open interval $(s_L,s_R)$ or $P_\ast\le0$.
 
-Let $(f_m',f_p',f_E')$ be the resulting mass, momentum and gas energy fluxes per unit area in the face frame. Transform the momentum and energy carried by each unit of mass back to the lab frame, then [add the potential energy and wind mass](../rincewind/radial.py#L84-L100).
+Let $(f_m',f_p',f_E')$ be the resulting mass, momentum and gas energy fluxes per unit area in the face frame. Transform the momentum and energy carried by each unit of mass back to the lab frame, then [add the potential energy and wind mass](../rincewind/radial.py#L86-L102).
 
 $$
 \begin{aligned}
@@ -115,7 +115,7 @@ The [boundary fluxes and radial impulse](outputs.md) use the same stage weights.
 
 ## How gravity and the boundaries enter
 
-Integrate the [geometric pressure term](physics.md#where-does-the-geometric-pressure-term-come-from) $2P/r$ and gravity $-\rho\,d\Phi/dr$ over the shell volume $dV=4\pi r^2\,dr$. Inside the halo $d\Phi/dr=v_{\mathrm{circ}}^2/r$, so the [radial momentum source](../rincewind/radial.py#L119-L147) apart from injection is
+Integrate the [geometric pressure term](physics.md#where-does-the-geometric-pressure-term-come-from) $2P/r$ and gravity $-\rho\,d\Phi/dr$ over the shell volume $dV=4\pi r^2\,dr$. Inside the halo $d\Phi/dr=v_{\mathrm{circ}}^2/r$, so the [radial momentum source](../rincewind/radial.py#L121-L149) apart from injection is
 
 $$
 S_p=\int_{x_-}^{x_+}\left(8\pi rP-4\pi r\rho v_{\mathrm{circ}}^2\right)dr.
@@ -133,7 +133,17 @@ On a moving mesh the code uses the same mean areas in both terms, so the cancell
 
 **A stratified halo.** In local isothermal equilibrium, $d\ln P=-d\Phi/T_i$ with $T_i=P_i/\rho_i$. We use the factor $\exp(-\Delta\Phi/T_i)$ for the equilibrium changes in density and pressure at both faces and neighboring centers. The difference of the corresponding face pressure forces supplies the background part of $S_p$. A linear pressure perturbation contributes $\sigma_P[2V_i-r_i(A_+-A_-)]$, obtained by integrating $8\pi r\sigma_P(r-r_i)$.
 
-If any of these potential differences exceeds $T_i$ in magnitude, we drop the isothermal extrapolation and evaluate the gravitational force as $F_g=-\rho_i v_{\mathrm{circ}}^2(\bar A_+-\bar A_-)/2$. The energy flux already carries $\Phi F_m$. Subtracting the change of $m_i\Phi_i$ gives the [power available to the gas](../rincewind/radial.py#L103-L116),
+We [drop the isothermal extrapolation](../rincewind/radial.py#L58-L68) if the gas is supersonic in the frame of the galaxy, $v_i^2>\gamma T_i$, or if any of these potential differences exceeds $T_i$ in magnitude. We then evaluate the gravitational force as $F_g=-\rho_i v_{\mathrm{circ}}^2(\bar A_+-\bar A_-)/2$.
+
+**Why stop at Mach 1?** Write $H=T/(d\Phi/dr)$ for the scale height and $\mathcal M$ for the isothermal Mach number. In a steady isothermal flow with $H\ll r$, momentum and mass conservation give
+
+$$
+\frac{d\ln\rho}{dr}\simeq-\frac{1}{H(1-\mathcal M^2)}\qquad(\mathcal M<1).
+$$
+
+Below Mach 1 this is closer to the hydrostatic $-1/H$ than to zero. Above it the density changes only over a distance of order $r$. A hydrostatic extrapolation there changes the mass flux through a face by a fraction of about $\tfrac38(\Delta r/H)^2$. On an uneven mesh the error differs between neighboring faces and gas piles up. In the cold inflow at $S=10$, where $H=0.016r$, this error [moved the time of shell formation](../study/convergence.md#shell-formation-in-the-cold-inflow).
+
+The energy flux already carries $\Phi F_m$. Subtracting the change of $m_i\Phi_i$ gives the [power available to the gas](../rincewind/radial.py#L105-L118),
 
 $$
 W=F_{m,-}(\Phi_--\Phi_i)-F_{m,+}(\Phi_+-\Phi_i)-m_i\dot\Phi_i.
@@ -141,7 +151,7 @@ $$
 
 The last term accounts for motion of the volume centroid. In cold supersonic gas, excess kinetic power $v_iF_g-W$ can consume the thermal energy in less than a cell crossing time. If it exceeds $E_{\mathrm{th}}|v_i|/\Delta r_i$, the solver adjusts the momentum source subject to $F_g\le0$. The energy flux stays fixed.
 
-**Physical boundaries.** Uniform runs reflect at the inner face and transmit at the outer one. In a [cooling flow](../rincewind/radial.py#L69-L100), supersonic accretion leaves freely. For subsonic accretion the Riemann problem against the steady inner state supplies the incoming acoustic characteristic. The sink cannot inject gas.
+**Physical boundaries.** Uniform runs reflect at the inner face and transmit at the outer one. In a [cooling flow](../rincewind/radial.py#L71-L102), supersonic accretion leaves freely. For subsonic accretion the Riemann problem against the steady inner state supplies the incoming acoustic characteristic. The sink cannot inject gas.
 
 At the outer face, let $(\rho_0,v_0,P_0)$ be the steady reservoir state. If the interior supplies pressure $P$ and the gas flows inward, imposing the reservoir entropy and mass flux gives $\rho=\rho_0(P/P_0)^{1/\gamma}$ and $v=\rho_0 v_0/\rho$. Outflow leaves freely.
 
@@ -175,7 +185,7 @@ Cooling a cell before advecting this power would change the pressure seen by the
 
 In hot cells the [reference inflow](../rincewind/inflow.py#L18-L33) sets a fixed weight on $V_i\rho_i^2\Lambda$ so its initial value equals $L_i$, including in a cell spanning the cutoff. For a nonzero slope the solver estimates the midpoint temperature using the net power and evaluates the loss there. The energy available above the cutoff, including $hL_i$, bounds the loss.
 
-The momentum update likewise reconstructs departures from the steady flow and uses the [difference of the steady momentum fluxes](../rincewind/radial.py#L133-L147) for its reference force. The unperturbed, nonconducting control then stays steady to roundoff. Perturbations still evolve. The [perturbation test](validation.md) follows a density enhancement as the inflow carries it inward.
+The momentum update likewise reconstructs departures from the steady flow and uses the [difference of the steady momentum fluxes](../rincewind/radial.py#L135-L149) for its reference force. The unperturbed, nonconducting control then stays steady to roundoff. Perturbations still evolve. The [perturbation test](validation.md) follows a density enhancement as the inflow carries it inward.
 
 ### Conduction between neighboring cells
 

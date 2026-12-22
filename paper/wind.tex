@@ -130,7 +130,7 @@ The total energy source includes the potential energy of the injected mass.
 We use piecewise linear reconstruction and solve the Riemann problem in the frame of each face with HLLC \citep{Toro94}, reverting to HLLE for an unphysical intermediate state.
 We advance the gas and wind sources with a second-order Runge--Kutta scheme.
 In cold supersonic inflow, a small error in the gravitational work can exceed the thermal energy.
-Where the pressure scale height is unresolved we limit the excess kinetic energy gained from the gravitational momentum source to one cell's thermal energy per crossing.
+Where the flow is supersonic or the pressure scale height is unresolved, we limit the excess kinetic energy gained from the gravitational momentum source to one cell's thermal energy per crossing.
 
 We cool and then conduct for half a timestep each, advance the hydrodynamics for a full step, and repeat the two thermal steps in reverse order.
 In calculations with a wind we integrate cooling exactly at fixed density on each power-law segment \citep{Townsend09}.

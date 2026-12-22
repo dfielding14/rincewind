@@ -20,6 +20,21 @@ The $S=10$, $\alpha=-2/3$ wind needs further refinement. For $\alpha=0$, shock d
 
 The [Rusty timings](CPU_SCALING.md) on 21 December 2026 cover launch and a resampled patch of a shell. One pinned core per independent wind gave the highest throughput at 4,096 and 16,384 cells (job `7758312`). At 65,536 cells the A100 launch (job `7758507`) took 3.38 ms per step compared with 61.75 ms for the fastest CPU layout, an 18.29-fold speedup. That sample spanned just 33 steps without subcycling. The speedup through shell formation remains unknown.
 
+### Shell formation in the cold inflow
+
+At $S=10$, $\alpha=-2/3$ the time of shell formation depended on the grid with no clear trend. These winds stopped extrapolating the inflow [hydrostatically](../docs/numerics.md#how-gravity-and-the-boundaries-enter) only where a cell exceeded one scale height. The resulting errors in mass flux built up density errors of up to 30% ahead of the shock. They were largest at 2,048 cells, where the cells lie just under that limit. The solver now drops the extrapolation in all supersonic gas.
+
+| Cells | Before | After |
+|---:|---:|---:|
+| 1,024 | 0.7750 | 1.0125 |
+| 2,048 | 0.6625 | 0.9500 |
+| 4,096 | 0.8000 | 0.9250 |
+| 8,192 | 0.8875 | |
+
+Each entry is the first of two consecutive outputs, 0.0125 apart, with a cold shell. At $\alpha=0$ and 1,024 cells the correction moves the contact at $t=1$ from 2.055 to $2.129R_\star$ and shell formation from $t=0.2875$ to $0.325$.
+
+**Rerun every $S=10$ wind**, including the pilot's. The wind-off controls follow the steady profile and do not change. At 256 cells the $S=1$ wind changed by less than 0.1% in radius.
+
 ## Initial mesh resolution
 
 At $S=1$ and $\alpha=-2/3$ the inflow cools at $0.414R_\star$, inside the source. The [mesh](../rincewind/mesh.py) can move only $N/8$ cells from the free wind into the source. The stationary control can redistribute cells across the whole domain. At $N=2048$ a request for eight cells per inflow cooling length gives the wind 3.17 and its control 8.00.

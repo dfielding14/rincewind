@@ -55,7 +55,7 @@ $$
 =\frac{\partial P}{\partial r}+\frac{2P}{r}.
 $$
 
-The extra term comes from differentiating the area of the sphere. Including $P$ in the radial flux adds $2P/r$ to the left side of the equation, so we add the same term to the right. The net pressure force per unit volume remains $-\partial_r P$. The [equations solved on the radial grid](../rincewind/radial.py#L119-L147) are therefore
+The extra term comes from differentiating the area of the sphere. Including $P$ in the radial flux adds $2P/r$ to the left side of the equation, so we add the same term to the right. The net pressure force per unit volume remains $-\partial_r P$. The [equations solved on the radial grid](../rincewind/radial.py#L121-L149) are therefore
 
 $$
 \begin{aligned}

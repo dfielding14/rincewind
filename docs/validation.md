@@ -13,7 +13,7 @@ From the repository root, after [installation](getting-started.md), run
 .venv/bin/python examples/validate.py
 ```
 
-The [tests](../tests) include a [restart check](../tests/test_checkpoint.py) that kills a calculation and resumes it in another process. On CPU all 30 tests passed and every array except the timings matched the uninterrupted calculation exactly. GPU restarts still need verification on the [target machine and filesystem](running.md#before-a-long-gpu-run).
+The [tests](../tests) include a [restart check](../tests/test_checkpoint.py) that kills a calculation and resumes it in another process. They also pass the exact cold inflow through cells of different sizes, which must all carry the same [mass flux](numerics.md#how-gravity-and-the-boundaries-enter). On CPU all 32 tests passed and every array except the timings matched the uninterrupted calculation exactly. GPU restarts still need verification on the [target machine and filesystem](running.md#before-a-long-gpu-run).
 
 [The second command](../examples/validate.py) checks four aspects of the solution.
 
@@ -22,7 +22,7 @@ The [tests](../tests) include a [restart check](../tests/test_checkpoint.py) tha
 | Heat exchange between unequal masses | The electron heat flux saturates. The mixing flux can raise the total above the electron limit. Heat gained by one cell balances heat lost by its neighbor. |
 | A Mach 3 shock in an inflow | With $v_{\mathrm{pre}}=-0.5$ and sound speed 1, the shock travels outward at $2.5$. Replacing the jump with a pressure-balanced contact removes the detection. |
 | The [128-cell radiative shell](getting-started.md) | Over $0.5<t\leq 0.7$ the mean powers near the contact and forward shock are about 0.143 and 0.309 in units of the wind power. |
-| A confined wind | The exterior face tracking the contact stays within one local cell width. The maximum offset here was 0.096 cell widths. |
+| A confined wind | The exterior face tracking the contact stays within one local cell width. The maximum offset here was 0.102 cell widths. |
 
 The 2% tolerance on the two powers checks repeatability at 128 cells. The [history file](outputs.md#read-the-timestep-history) divides the losses in space, so movement of the dividing surface affects the answer. Check the total radiation independently. For an analytic test of the dynamics, compare the [adiabatic expansion exponent](examples.md#two-controlled-experiments) with $3/5$.
 
@@ -56,9 +56,9 @@ Both wind pairs below use $\mathcal V=2$, a moving grid with 192 cells and a fix
 | $S$ | $\mathcal E$ | $f_p$ | End time | Peak $R_{\mathrm{cd}}/R_\star$ (moving, fixed) | Return time (moving, fixed) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0.1 | 4 | 0 | 10 | 1.164, 1.152 | 4.05, 4.05 |
-| 4 | 10 | 1 | 6 | 1.705, 1.645 | 5.60, 5.35 |
+| 4 | 10 | 1 | 6 | 1.719, 1.655 | 5.65, 5.40 |
 
-Both grids capture the reversal in the second pair. The moving grid gives a 3.6% larger peak radius and returns five output intervals later. Grid motion and cell count both change in this comparison. A resolution sequence on each grid would help separate their effects.
+Both grids capture the reversal in the second pair. The moving grid gives a 3.9% larger peak radius and returns five output intervals later. Grid motion and cell count both change in this comparison. A resolution sequence on each grid would help separate their effects.
 
 ## Where does the gas radiate?
 
@@ -76,7 +76,7 @@ The run asks for two cells per Field length at the inner edge of the shell and e
 | `field_cells_p50` | 2.00 | Median number of cells per Field length at the inner cold edge |
 | `shell_cells_p50` | 25 | Median number of cells across the cold band |
 | `layer_budget_exceeded_frames` | 29 | Times the desired warm layer required more cells than available, out of 32 monitored outputs |
-| `cooling_cells_p50` | 381 | Median $\ell_{\mathrm{cool}}/\Delta r$ over warm cells and outputs |
+| `cooling_cells_p50` | 392 | Median $\ell_{\mathrm{cool}}/\Delta r$ over warm cells and outputs |
 | `warm_loss_fraction_below_target` | 0.51 | Estimated fraction of warm layer radiation in cells with $\ell_{\mathrm{cool}}/\Delta r<8$ |
 
 How can the median exceed the target by so much while half the radiation comes from cells below target? The median counts each cell once per output. The last row instead weights each cell by the energy it radiates. A few rapidly cooling cells can dominate that sum.
@@ -90,6 +90,6 @@ For each output interval the report assigns the energy lost by a moving cell to 
 3. Compare the total radiation and the [radiation in each layer](outputs.md#read-the-timestep-history). Check the source and boundary budgets. For initially hot gas, compare the mass that cools at a [common age after shock passage](outputs.md#which-hot-parcels-cooled).
 4. At fixed spatial resolution tighten the thermal limit and reduce the CFL number. Compare with a shared timestep using `subcycle_enabled=False` in Python. This separates sensitivity to the timestep from sensitivity to grid spacing.
 
-In the [earlier pilot](../study/convergence.md#pilot-results), doubling the grid from 512 to 1,024 cells at $S=10$, $\alpha=0$ changed total radiation by only 0.05%. Both calculations missed the late shock. The original finder rejected jumps when rapid cooling left the downstream gas colder than the inflow. The current finder allows those jumps. Recovering the missing passage times requires rerunning those cases.
+In the [earlier pilot](../study/convergence.md#pilot-results), doubling the grid from 512 to 1,024 cells at $S=10$, $\alpha=0$ changed total radiation by only 0.05%. Both calculations missed the late shock. The original finder rejected jumps when rapid cooling left the downstream gas colder than the inflow. The current finder allows those jumps. Both runs also shared an [error in the cold inflow](../study/convergence.md#shell-formation-in-the-cold-inflow). Correcting it moves the contact out by 3.6% at $t=1$, far more than the two grids differed. Those cases need rerunning.
 
 > **Test the quantity you want to publish.** Agreement on the radius does not establish the cooling rate. Even agreement on total cooling can hide a change in which gas cooled. The [study notes](../study/convergence.md) give the resolution measurements and the remaining checks for the wind survey.

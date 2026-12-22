@@ -52,6 +52,23 @@ class CoolingFlow(unittest.TestCase):
         rhs = rate(q, x, 4*np.pi*x**2, jnp.zeros(17), (1., 100.), None)[0]
         np.testing.assert_allclose(rhs[:, 1], -2.*2*np.pi*np.diff(x**2), rtol=1.e-10)
 
+    def test_halo_at_rest(self):
+        # An isothermal halo in equilibrium must not start to move, even with cells of 0.4 scale heights.
+        x, T = jnp.asarray(np.geomspace(1., 4., 17)), .2
+        rho = centers(x)**(-1/T)
+        q = jnp.column_stack((rho, 0*rho, rho*T, 0*rho))
+        rhs = rate(q, x, 4*np.pi*x**2, jnp.zeros(17), (1., 100.), None)[0]
+        weight = rho*2*np.pi*jnp.diff(x**2)
+        np.testing.assert_allclose((rhs[:, 1]/weight)[1:-1], 0., atol=1.e-12)
+
+    def test_cold_inflow_on_an_uneven_mesh(self):
+        # The exact inflow at Mach 13 must carry one mass flux through cells of 0.1 to 0.9 scale heights.
+        profile, mdot = sonic_flow(.05, 100., 1., 10., CURVE)
+        x = jnp.asarray(1.5*np.exp(np.r_[0., np.cumsum(CUT*np.linspace(.1, .9, 40))]))
+        q = jnp.column_stack((profile(np.asarray(centers(x))), jnp.zeros(40)))
+        flux = rate(q, x, 4*np.pi*x**2, jnp.zeros(41), (1., 100.), None)[1]
+        np.testing.assert_allclose(flux[2:-2, 0], -mdot, rtol=1.e-3)
+
     def test_control_stays_steady(self):
         run = bubble(1., 0., 1., n=64, end=.5, frames=2, parcel_edges=PARCELS)
         np.testing.assert_allclose(run["q"][-1], run["q"][0], rtol=1.e-10, atol=1.e-12)

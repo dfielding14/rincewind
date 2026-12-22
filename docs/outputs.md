@@ -171,7 +171,7 @@ with np.load("output/parcels/flat-wind.npz") as w:
     print("Fraction cooled", dm[cooled].sum() / mass if mass else np.nan)
 ```
 
-In this 256-shell example, $1.25M_0$ of the eligible $3.16M_0$ cooled, about 40%. Late arrivals drop out of both sums. Repeat at higher resolution and check the [validation tests](validation.md) before inferring a physical transition.
+In this 256-shell example, $1.05M_0$ of the eligible $3.21M_0$ cooled, about 33%. Late arrivals drop out of both sums. Repeat at higher resolution and check the [validation tests](validation.md) before inferring a physical transition.
 
 ## Compare with a wind-off control
 

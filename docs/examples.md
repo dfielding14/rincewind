@@ -66,11 +66,11 @@ If you already made `output/inflow.npz` with the [same command](running.md#set-t
 
 The two dots on the left mark the same mass of ambient gas in the two runs. To locate it, count outward from the inner boundary in units of $M_0=\dot M_{\mathrm{cf}}R_\star/v_{\mathrm{circ}}$. The selected parcel initially has $2.995M_0$ interior to it. A fixed cell index would follow different gas as the grids move.
 
-Read the right panel in units of $R_\star/v_{\mathrm{circ}}$. The shock reaches this parcel at $t=1.117$. In the control the parcel first cools below $1.5T_{\mathrm{cut}}$ at $t=1.189$. By $t=2.1$ it is near $2.12R_\star$ in the control and $5.53R_\star$ in the wind. In the wind it is still hot, at about $135T_{\mathrm{cut}}$. Following it longer could change that conclusion.
+Read the right panel in units of $R_\star/v_{\mathrm{circ}}$. The shock reaches this parcel at $t=1.124$. In the control the parcel first cools below $1.5T_{\mathrm{cut}}$ at $t=1.189$. By $t=2.1$ it is near $2.12R_\star$ in the control and $5.58R_\star$ in the wind. In the wind it is still hot, at about $133T_{\mathrm{cut}}$. Following it longer could change that conclusion.
 
 ![The inflow initially moves toward the center. The wind reverses the velocity of the swept gas, leaving a hot region between a cold density peak and the forward shock.](../examples/inflow_profiles.png)
 
-Find the parcel at $5.53R_\star$ in the enlarged profiles. The contact lies near $5.02R_\star$ and the forward shock near $6.80R_\star$. The parcel has passed through the shock and lies outside the cold density peak. The [parcel view](../examples/overview.py) is saved as `output/inflow.png` and the [full profiles](../examples/profiles.py) as `output/inflow_profiles.png`. See the [resolution report](validation.md#where-does-the-gas-radiate) for the fraction of radiative losses in poorly resolved gas.
+Find the parcel at $5.58R_\star$ in the enlarged profiles. The contact lies near $5.04R_\star$ and the forward shock near $6.86R_\star$. The parcel has passed through the shock and lies outside the cold density peak. The [parcel view](../examples/overview.py) is saved as `output/inflow.png` and the [full profiles](../examples/profiles.py) as `output/inflow_profiles.png`. See the [resolution report](validation.md#where-does-the-gas-radiate) for the fraction of radiative losses in poorly resolved gas.
 
 ## Which parcels cooled?
 
@@ -110,9 +110,9 @@ The horizontal coordinate is $\chi_{\mathrm{fs}}=t_{\mathrm{cool,post}}V_{\mathr
 
 | $\alpha$ | Eligible hot mass in $M_0$ | Mass cooled by that age in $M_0$ |
 | ---: | ---: | ---: |
-| $-2/3$ | 3.94 | 0.00 |
-| $0$ | 3.16 | 1.25 |
-| $+1/2$ | 4.02 | 2.36 |
+| $-2/3$ | 3.84 | 0.00 |
+| $0$ | 3.21 | 1.05 |
+| $+1/2$ | 3.74 | 2.03 |
 
 The [selection rules](outputs.md#which-hot-parcels-cooled) exclude late arrivals and allow a small uncertainty in the order of shock passage and cooling. These numbers describe the 256-cell runs. The slopes sample different inflows and different ranges of $\chi_{\mathrm{fs}}$.
 

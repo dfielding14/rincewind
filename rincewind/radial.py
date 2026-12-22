@@ -60,10 +60,12 @@ def halo_offsets(q, phi, face_phi):
     dphi = jnp.stack((face_phi[:-1]-phi, face_phi[1:]-phi,
                       jnp.r_[0., -jnp.diff(phi)], jnp.r_[jnp.diff(phi), 0.]))
     depth = -dphi * (q[:, 0] / q[:, 2])
-    resolved = jnp.max(abs(depth), axis=0) <= 1.
-    offset = jnp.expm1(jnp.where(resolved, depth, 0.))
+    # Above Mach 1 a steady flow is closer to unstratified than to hydrostatic.
+    subsonic = q[:, 0]*q[:, 1]**2 < GAMMA*q[:, 2]
+    hydrostatic = subsonic & (jnp.max(abs(depth), axis=0) <= 1.)
+    offset = jnp.expm1(jnp.where(hydrostatic, depth, 0.))
     offset = offset[:, :, None] * (q * jnp.array([1., 0., 1., 0.]))
-    return offset, dphi, resolved
+    return offset, dphi, hydrostatic
 
 
 def inflow_fluxes(flux, lo, hi, outer):
@@ -101,7 +103,7 @@ def face_fluxes(lo, hi, area, w, face_phi, reservoir):
 
 
 def halo_gravity(q, x, area, w, *, r, vc, F, dphi):
-    """Limit the gravitational force where hydrostatic balance is unresolved."""
+    """Limit the gravitational force where the gas is supersonic or its scale height unresolved."""
     rho, v, p, _ = q.T
     gravity_force = -.5*vc**2*rho*jnp.diff(area)
     # The energy flux advects Phi at the faces. Subtract the change of
@@ -126,7 +128,7 @@ def rate(q, x, area, w, gravity, reservoir):
     if balance is not None:
         offset = inflow_offsets(q, balance)
     else:
-        offset, dphi, resolved = halo_offsets(q, phi, face_phi)
+        offset, dphi, hydrostatic = halo_offsets(q, phi, face_phi)
     lo, hi, dp = reconstruct(q, x, r, offset)
     F = face_fluxes(lo, hi, area, w, face_phi, reservoir)
 
@@ -141,7 +143,7 @@ def rate(q, x, area, w, gravity, reservoir):
     else:
         force = area[1:] * (q[:, 2]+offset[1, :, 2]) - area[:-1] * (q[:, 2]+offset[0, :, 2])
         gravity_force = halo_gravity(q, x, area, w, r=r, vc=vc, F=F, dphi=dphi)
-        force += jnp.where(resolved, 0., gravity_force)
+        force += jnp.where(hydrostatic, 0., gravity_force)
     force += moment * dp
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)
     return rhs, F, force
