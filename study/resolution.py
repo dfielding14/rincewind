@@ -7,7 +7,7 @@ import json
 import numpy as np
 
 from rincewind.inflow import sonic_flow
-from rincewind.mesh import (cooling_scales, field_length, field_spacing, layer_spacing,
+from rincewind.mesh import (cooling_scales, field_length, field_spacing, layer_spacing, precursor_grid, precursor_scale,
                             shell_bounds, shell_cells, spacing_at_contact)
 from rincewind.physics import COLD, GAMMA, Cooling, Transport
 from rincewind.radial import centers
@@ -42,7 +42,8 @@ def measure(run):
     nf, nc = float(run["field_cells"]), float(run["cooling_cells"])
     transport = Transport(*(float(run[k]) for k in Transport._fields))
     n = states.shape[1]
-    _, _, budget = shell_cells(n)
+    gap, _, budget = shell_cells(n)
+    precursor = int(run.get("precursor_cells", 0))
     front = run.get("shock_radius", np.full_like(times, np.nan, dtype=float))
     losses = run.get("shell_radiated")
     initial = None
@@ -57,7 +58,13 @@ def measure(run):
         uniform = float(run["rho0"])
 
     shell = np.zeros(len(times), dtype=bool)
-    samples = {name: [] for name in ("inflow_edge", "field", "shell", "warm", "cooling")}
+    samples = {name: [] for name in ("inflow_edge", "field", "shell", "warm", "cooling",
+                                     "precursor_upstream", "precursor_downstream")}
+    thermal = None
+    if (transport.diffusivity and not transport.conductivity and not transport.spitzer
+            and "shock_speed" in run and "shock_v_pre" in run):
+        relative = run["shock_speed"]-run["shock_v_pre"]
+        thermal = (GAMMA-1)*transport.diffusivity/np.where(relative > 0, relative, np.nan)
     ambiguous = detached = missing = mismatch = floor = over = monitored = 0
     below = total = 0.
     for i, (x, q, jump) in enumerate(zip(edges, states, front)):
@@ -66,7 +73,7 @@ def measure(run):
         T = p/rho
         ref = np.interp(np.log(r), log_r, density) if np.isfinite(sonic) else uniform
         start = np.searchsorted(x, rsrc)
-        _, a, b, s = shell_bounds(q, ref, cut, start, xp=np)
+        swept, a, b, s = shell_bounds(q, ref, cut, start, xp=np)
         a, b = int(a), int(b)
         # A displaced inflow front can be inside the source. Reject swept gas.
         if i and np.isfinite(sonic):
@@ -106,13 +113,30 @@ def measure(run):
             target = layer_spacing(x, r, b, s, h, local, budget, nc, xp=np)
             monitored += 1
             floor += int(np.any(local[b:s] < h))
-            over += int(np.sum(dx[b:s]/target[b:s]) > budget)
+            exceeded = np.sum(dx[b:s]/target[b:s]) > budget
+            if precursor:
+                face, target_length, _, found = precursor_scale(x, q, swept, b, transport.diffusivity, xp=np)
+                _, fits, stretched = precursor_grid(x, r, b, face, h, local, nc, target_length, precursor,
+                                                    x[n//2+gap], xp=np)
+                if found and fits:
+                    exceeded = stretched
+            over += int(exceeded)
         j = np.searchsorted(x, jump)
         if np.isfinite(jump) and abs(j-s) > 2:
             mismatch += 1
         if j >= n or j < b or x[j] != jump or np.any(T[b:j] < cold):
             missing += 1
             continue
+        # A single small cell at the front can conceal a coarsening just
+        # upstream. Include every cell intersecting the estimated length.
+        if thermal is not None and thermal[i] > 0:
+            lo, hi = jump-thermal[i], jump+thermal[i]
+            if jump < hi <= x[-1]:
+                stop = np.searchsorted(x, hi)
+                samples["precursor_upstream"].append(thermal[i]/dx[j:stop].max())
+            if x[b] <= lo < jump:
+                start_face = np.searchsorted(x, lo, side="right")-1
+                samples["precursor_downstream"].append(thermal[i]/dx[start_face:j].max())
         samples["warm"].append(j-b)
         cells = length[b:j]/dx[b:j]
         samples["cooling"].extend(cells)

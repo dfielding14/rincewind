@@ -165,7 +165,7 @@ class Analysis(unittest.TestCase):
         data["parcel_edges"] *= 1. + 2.e-15
         np.savez(path, **data)
         self.assertTrue(same_case(reference, read_case(path)))
-        for key, value in (("inflow", 2.001), ("parcel_edges", np.arange(6.)),
+        for key, value in (("inflow", 2.001), ("parcel_edges", np.arange(6.)), ("precursor_cells", 4),
                            ("alpha", 1.e-16), ("t", np.array([0., 1., 2.1]))):
             np.savez(path, **dict(data, **{key: value}))
             self.assertFalse(same_case(reference, read_case(path)), key)

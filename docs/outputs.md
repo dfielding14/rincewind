@@ -128,7 +128,9 @@ Missing event times are NaN. The tracker checks each accepted synchronization. A
 
 ## Identify the forward shock
 
-Parcel tracking also saves `shock_*` at output times and `parcel_shock_*` at each label's first passage. The [shock finder](../rincewind/shock.py) selects the outermost sharp velocity drop with pressure and density jumps in ambient gas. In the shock frame the upstream gas must be supersonic and the downstream gas subsonic. Rapid cooling can leave the downstream gas colder. The tracker requires the jump to persist across consecutive synchronizations and records NaN for missing detections.
+Parcel tracking also saves `shock_*` at output times and `parcel_shock_*` at each label's first passage. The [shock finder](../rincewind/shock.py) looks for sharp velocity drops with pressure and density jumps in ambient gas. In the shock frame the upstream gas must be supersonic and the downstream gas subsonic. Rapid cooling can leave the downstream gas colder. The tracker requires the jump to persist across consecutive synchronizations and records NaN for missing detections.
+
+A steep change in cell width can produce a second apparent velocity jump in the thermal precursor. Starting at the outermost candidate, the finder groups candidates where velocity and pressure both decrease continuously outward and takes the largest velocity drop across the sampling stencil. A plateau or reversal in either quantity separates the groups. Two physical shocks embedded in one continuous compression can still be mistaken for one.
 
 Mass conservation across the jump fixes its speed. For local upstream and downstream states 1 and 2,
 
@@ -210,6 +212,7 @@ The [parcel plots](../examples/parcel_plots.py) count delayed accretion when a s
 | `energy`, `speed`, `fp`, `alpha` | Dimensionless wind power, wind speed, direct momentum fraction and cooling slope for `bubble` |
 | `cooling`, `conductivity`, `diffusivity`, `spitzer`, `saturation` | Temperature and cooling-rate columns (empty when disabled), constant conductivity or the label `callable`, and heat transport coefficients |
 | `fixed`, `field_cells`, `cooling_cells`, `inflow_cells`, `inflow_cut` | Fixed-grid flag, requested resolution of the Field and cooling lengths and the inflow, and initial cutoff radius (NaN if absent or disabled). Zero `field_cells` disables the two shell trackers. |
+| `precursor_cells` | Requested cells per thermal precursor length. Zero or absent in older files means the separate shock refinement is off. |
 | `cfl`, `thermal_limit`, `thermal_peak`, `subcycle_enabled` | CFL number, thermal rejection limit, peak accepted fractions for radiation and conduction, and whether fine steps are enabled |
 | `steps`, `substeps`, `retries` | Cumulative counts of synchronizations, accepted fine steps and rejected trials |
 | `seconds`, `advance_seconds` | Total advance time and cumulative seconds per output, including history writes and excluding setup and snapshot diagnostics |

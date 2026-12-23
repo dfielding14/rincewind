@@ -70,7 +70,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
-             field_cells=0., cooling_cells=16., inflow_cells=0., perturb=None, parcel_edges=None,
+             field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, perturb=None, parcel_edges=None,
              face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
@@ -106,6 +106,10 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("A stationary grid cannot track the Field length")
     if field_cells and (cooling is None or transport is None):
         raise ValueError("On-the-fly refinement needs cooling and conduction")
+    if not isinstance(precursor_cells, (int, np.integer)) or not 0 <= precursor_cells <= n//32:
+        raise ValueError("precursor_cells must be an integer between zero and n//32")
+    if precursor_cells and (off or not field_cells or not diffusivity or conductivity or spitzer):
+        raise ValueError("precursor_cells needs a powered wind, field_cells and pure thermal diffusivity")
     if not 0 <= inflow_cells < np.inf or (inflow_cells and sonic is None):
         raise ValueError("inflow_cells requires a cooling flow and a nonnegative finite target")
 
@@ -128,7 +132,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if face_budgets:
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
-        x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus)
+        x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus, precursor_cells=precursor_cells)
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
@@ -162,6 +166,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.T, cooling.rate))
     return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
                 field_cells=field_cells, cooling_cells=cooling_cells, inflow_cells=inflow_cells,
+                precursor_cells=precursor_cells,
                 inflow_cut=np.nan if rc is None else rc,
                 inflow=inflow, sonic=np.nan if sonic is None else sonic, rho0=rho0, injection=np.array([mdot, pdot, power]),
                 source=np.asarray(src).sum(0), rsrc=rsrc, vc=vc, gamma=GAMMA,

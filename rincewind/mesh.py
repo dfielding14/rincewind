@@ -178,7 +178,55 @@ def layer_spacing(x, r, cold_out, shock, h, local, budget, cooling_cells, xp=jnp
     return xp.maximum(h, xp.minimum(xp.minimum(local, max_width), h+2.5*(r-x[cold_out])/cooling_cells))
 
 
-def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None):
+def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp):
+    """Find the strongest swept velocity drop and estimate its upstream thermal length."""
+    rho, v, p, wind = q.T
+    # The outer density proxy can lie in the conductive precursor itself.
+    keep = (swept[:-1] & (wind[1:] < .5) & (xp.arange(1, len(q)) >= cold_out)
+            & (p[:-1] > p[1:]) & (rho[:-1] > rho[1:]))
+    drop = xp.where(keep, v[:-1]-v[1:], 0.)
+    j = drop.argmax()+1
+    # Use the shell speed for a thin radiative layer. Sample upstream at
+    # a physical offset, so finer cells don't move the sample into the jump.
+    shell = v[xp.maximum(cold_out-1, 0)]
+    sound = xp.sqrt(GAMMA*p[j]/rho[j])
+    thermal = (GAMMA-1)*diffusivity
+    trial = thermal/xp.maximum(shell-v[j], sound)
+    upstream = xp.interp(x[j]+5*trial, centers(x), v)
+    relative = xp.maximum(shell-upstream, sound)
+    return j, thermal/relative, relative, drop[j-1] > 0
+
+
+def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells,
+                   second_face, xp=jnp):
+    """Grade the cooling layer into a fine band on both sides of the velocity jump."""
+    n = len(r)
+    gap, band, _ = shell_cells(n)
+    # Keep the same cooling-layer budget for different precursor targets.
+    # Reserve the other half for the thermal precursor and postshock gas.
+    budget = (band-gap)//2
+    m = xp.arange(n-n//2-gap+1)
+    width = length/cells
+    end = xp.maximum(x[cold_out], x[front]-1.25*length)
+    spacing = layer_spacing(x, r, cold_out, front, h, local, budget, cooling_cells, xp)
+    spacing = xp.minimum(spacing, width+.15*xp.maximum(end-r, 0.))
+    # Integrate right up to the band, even when it cuts through a cell.
+    edges = xp.clip(x, x[cold_out], end)
+    count = xp.cumsum(xp.diff(edges)/spacing)
+    # Spend any shortfall in the middle, preserving the two end spacings.
+    z = xp.minimum(m/budget, 1.)
+    goal = m+xp.maximum(count[-1]-budget, 0.)*z*z*(3-2*z)
+    cell = xp.minimum(xp.searchsorted(count, goal, side='right'), n-1)
+    rad = edges[cell+1]-(count[cell]-goal)*spacing[cell]
+    y = xp.where(goal < count[-1], rad, end+(goal-count[-1])*width)-x[cold_out]
+    room = x[-1]-second_face-y[-1]
+    wing = (xp.maximum(m+gap-band, 0.)/(n-n//2-band))**4
+    fits = (room > 0) & (end > x[cold_out])
+    return second_face+y+room*wing, fits, count[-1] > budget
+
+
+def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
+                 *, precursor_cells=0):
     """Follow the wind tracer until a radiative shell requires two thermal targets."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
@@ -189,7 +237,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         c = x[k]
         bulk, speed, tau = follow_contact(x, q, start)
         if field_cells:
-            bulk, speed, tau, desired, second, formed, focus_start = shell_motion(t, x, q, bulk, speed)
+            bulk, speed, tau, desired, second, formed, focus_start, shock_tau = shell_motion(t, x, q, bulk, speed)
         else:
             desired = graded(x[:ns+1], c, rout, n)
             second, formed, focus_start = 0., False, k
@@ -202,8 +250,16 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         stretch = jnp.minimum((x-rsrc)/(c-rsrc), (rout-x)/(rout-c))
         relax = jnp.where(formed & (x > c), tau/8, tau)
         adjust = jnp.clip((desired-x)/relax, -1.5*speed, 1.5*speed)
+        if precursor_cells:
+            # The front can cross its thermal precursor much faster than
+            # the shell relaxes. Bring in distant faces on the slower clock.
+            limit = 1.5*speed+abs(desired-x)/tau
+            fast = jnp.clip((desired-x)/shock_tau, -limit, limit)
+            adjust = jnp.where((x > x[k+gap]) & jnp.isfinite(shock_tau), fast, adjust)
         w = jnp.where((x > rsrc) & (x < rout), stretch*bulk + second + adjust, 0.)
         horizon = jnp.where(formed, tau/32, tau/4) if field_cells else tau
+        if precursor_cells:
+            horizon = jnp.minimum(horizon, .5*shock_tau)
         return w, horizon, lambda dt: x+dt*w
 
     if not field_cells:
@@ -295,13 +351,23 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         drift = jnp.clip(v[last]-bulk+gain*offset, jnp.maximum(closing, -.6*speed), .6*speed)
 
         postshock = cooling_layer(x, r, cold_out, shock, second_face, h, local)
+        shock_tau = jnp.inf
+        focus_start = jnp.minimum(n, jnp.maximum(k+gap, shock+2))
+        if precursor_cells:
+            front, thermal, relative, found = precursor_scale(x, q, swept, cold_out, transport.diffusivity)
+            refined, fits, _ = precursor_grid(x, r, cold_out, front, h, local, cooling_cells, thermal,
+                                              precursor_cells, second_face)
+            use = formed & found & fits
+            postshock = jnp.where(use, refined, postshock)
+            shock_tau = jnp.where(use, jnp.minimum(tau/8, thermal/relative), jnp.inf)
+            focus_start = jnp.where(use, k+band, focus_start)
         bridge_h = jnp.minimum(h, (second_face-c)/gap)
         bridge = bridge_h*m[:gap]+(second_face-c-gap*bridge_h)*blend
         resolved = jnp.concatenate((c+bridge, postshock))
         desired = jnp.concatenate((x[:ns], c-left, jnp.where(formed, resolved, c+right)))
         # No inflow focus may displace either shell edge or its cooling layer.
-        focus_start = jnp.where(formed, jnp.minimum(n, jnp.maximum(k+gap, shock+2)), k)
+        focus_start = jnp.where(formed, focus_start, k)
         track = jnp.clip(jnp.minimum((x-c)/(second_face-c), (rout-x)/(rout-second_face)), 0., 1.)
-        return bulk, speed, tau, desired, jnp.where(formed, track*drift, 0.), formed, focus_start
+        return bulk, speed, tau, desired, jnp.where(formed, track*drift, 0.), formed, focus_start, shock_tau
 
     return motion

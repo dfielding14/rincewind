@@ -102,6 +102,7 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--inflow-cells` | `0` | Target cells per inflow cooling length where the initial flow reaches the cutoff. Requires a cooling flow |
 | `--field-cells` | `0` | Target cells per cold-edge Field length. A positive value activates thermal refinement and requires cooling and heat transport |
 | `--cooling-cells` | `16` | Target cells per local cooling length behind the shock when thermal refinement is active |
+| `--precursor-cells` | `0` | Experimental [shock refinement](numerics.md#resolve-the-conductive-precursor). Request an integer up to `n//32` cells per thermal length. Requires a powered wind, `--field-cells` and positive `--diffusivity` with no other conductivity |
 | `--conductivity`, `--diffusivity` | Both `0` | Background conductivity $\kappa$ and mixing coefficient $D$, giving $\kappa+\rho D$ |
 | `--spitzer`, `--saturation` | Both `0` | Coefficient of $T^{5/2}$ and flux limiter $\phi$. Bare `--saturation` sets $\phi=0.3$ and requires positive `--spitzer` |
 | `--history` | Off | Write a step history beside the archive, with suffix `.hst` |

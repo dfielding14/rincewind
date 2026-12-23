@@ -190,8 +190,10 @@ def read_case(path):
     inputs = (tuple((k, v) for k, v in physics.items() if k != "inflow"),
               t.tobytes(), run["cooling"].tobytes(), float(run["inflow_cells"])/n)
     base = (inputs, m0, run["parcel_edges"].astype(np.float64, copy=False).tobytes() if parcels else None)
+    stats["precursor_cells"] = int(run.get("precursor_cells", 0))
     model = (energy, stats["speed"], stats["fp"], bool(run["fixed"]),
-             float(run["field_cells"])/n, float(run["cooling_cells"])/n) if energy else ()
+             float(run["field_cells"])/n, float(run["cooling_cells"])/n,
+             stats["precursor_cells"]/n) if energy else ()
     return dict(stats=stats, base=base, model=model, parcels=parcels, contact=contact,
                 shock=shock, injected=run["injection"][2]*end, dp=(momentum[-1]-momentum[0])/m0)
 

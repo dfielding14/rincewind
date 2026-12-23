@@ -75,6 +75,18 @@ class TestResolution(unittest.TestCase):
         self.assertEqual(m["cooling_floor_frames"], 0)
         self.assertEqual(m["layer_budget_exceeded_frames"], 3)
 
+    def test_precursor_checks_widest_cell_on_each_side(self):
+        run = example()
+        run.update(diffusivity=.225, shock_speed=np.ones(4), shock_v_pre=np.zeros(4))
+        # Nominal length .15, with the widest upstream cell one away from the jump.
+        run["edges"][:, 13] = 1.35
+        m = measure(run)
+        self.assertEqual(m["precursor_upstream_samples"], 2)
+        self.assertAlmostEqual(m["precursor_upstream_cells_p50"], 1.)
+        self.assertAlmostEqual(m["precursor_downstream_cells_p50"], 1.5)
+        run["diffusivity"] = .45  # The shell truncates the downstream interval.
+        self.assertIsNone(measure(run)["precursor_downstream_cells_p50"])
+
     def test_transient_and_missing(self):
         run = example()
         run["q"][2:] = run["q"][0]

@@ -83,9 +83,11 @@ How can the median exceed the target by so much while half the radiation comes f
 
 For each output interval the report assigns the energy lost by a moving cell to its **final** location. A cell can have crossed the cooling layer in the meantime. Repeat with more frequent outputs to check the sensitivity of the estimate. Check `missing_warm_layer_frames` and `shock_proxy_mismatch_frames` too. A gap in shock detections can remove precisely the intervals of interest.
 
+For pure thermal diffusivity the report also estimates the [precursor length](numerics.md#resolve-the-conductive-precursor) from `shock_speed - shock_v_pre`. The keys `precursor_upstream_cells_p10` and `precursor_downstream_cells_p10` give the 10th percentile of that length divided by the widest cell it intersects on each side of the measured shock. Check the sample counts. The downstream sample requires a full length between the shock and the cold gas. If the shock speed or upstream state looks unreliable, repeat the estimate with the slope of the shock trajectory and a matched wind-off profile.
+
 ## Design a resolution comparison
 
-1. Hold the physical parameters, output times and parcel masses fixed. Double $N$ and each active resolution target (`--inflow-cells`, `--field-cells` and `--cooling-cells`) together. Run the wind and its control at each resolution. Check how many cells actually span each cooling layer in both calculations.
+1. Hold the physical parameters, output times and parcel masses fixed. Double $N$ and each active resolution target (`--inflow-cells`, `--field-cells`, `--cooling-cells` and `--precursor-cells`) together. Run the wind and its control at each resolution. Omit shell and shock refinement in the stationary control. Check how many cells actually span each cooling layer in both calculations.
 2. Compare contact and shock radii at common times. Report missed detections separately. Examine shell formation and turnaround directly, since a small timing shift can produce a large difference at fixed time.
 3. Compare the total radiation and the [radiation in each layer](outputs.md#read-the-timestep-history). Check the source and boundary budgets. For initially hot gas, compare the mass that cools at a [common age after shock passage](outputs.md#which-hot-parcels-cooled).
 4. At fixed spatial resolution tighten the thermal limit and reduce the CFL number. Compare with a shared timestep using `subcycle_enabled=False` in Python. This separates sensitivity to the timestep from sensitivity to grid spacing.

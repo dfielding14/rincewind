@@ -22,7 +22,7 @@ class Shock(NamedTuple):
 
 
 def find_shock(x, q, rsrc, cooling):
-    """Find the outermost resolved shock in ambient gas. Return NaNs if absent.
+    """Find the main jump in the outermost ambient shock. Return NaNs if absent.
 
     T_post samples the gas behind the jump. J and chi instead predict cooling
     immediately after an adiabatic jump, before any downstream losses.
@@ -58,7 +58,13 @@ def find_shock(x, q, rsrc, cooling):
     # Within one stencil width keep the stronger compression.
     strength = jnp.where(valid, dv[i-1], 0.)
     valid &= strength == jax.lax.reduce_window(strength, 0., jax.lax.max, (11,), (1,), "SAME")
-    k = jnp.where(valid, i, 0).argmax()
+    # A resolved precursor can extend many cells beyond the jump. A coarse
+    # cell at its edge can create another peak in dv. While v and p both fall
+    # continuously outward, use the largest velocity jump across the stencil.
+    outer = jnp.where(valid, i, 0).max()
+    connected = (dv[i-1] > 0) & (p[i-1] > p[i])
+    inner = jnp.where((i < outer) & ~connected, i, 0).max()
+    k = jnp.where(valid & (i > inner), jump, 0.).argmax()
     radius, speed = x[i[k]], speed[k]
     # Conduction changes the gas just ahead. Report the inflow from where T varies more slowly than r^30.
     # If there is none (argmax gives 0) or the front is subsonic there, keep the gas next to the jump.

@@ -12,6 +12,27 @@ from rincewind.shock import Shock, find_shock
 
 
 class ForwardShock(unittest.TestCase):
+    def test_precursor_crosses_a_change_in_cell_width(self):
+        # A Mach 3 jump at face 10 followed by a linear precursor. At face 20
+        # the mesh coarsens by 100 and the velocity difference peaks again.
+        x = 2.+np.r_[np.arange(21)*1.e-4, .002+np.arange(1, 11)*.01]
+        r = centers(x)
+        q = np.tile([1., -2., .4, 0.], (30, 1))
+        slope = (r[20]-r[10:20])/(r[20]-r[19])
+        q[10:20, :3] += slope[:, None]*[1/3, .25, .25]
+        rho, v, p = q[10, :3]
+        q[:10] = [3*rho, v+2*np.sqrt(5*p/(3*rho)), 11*p, 0.]
+        shock = find_shock(x, q, 1., None)
+        np.testing.assert_allclose([shock.radius, shock.T_post], [x[10], 11*p/(3*rho)])
+
+        # Separate the outer jump with uniform gas. It is now a genuine weak
+        # shock of Mach sqrt(1.5). Keep it even when it stalls.
+        q[16:20] = q[19]
+        q[:, 1] += 1.
+        shock = find_shock(x, q, 1., None)
+        np.testing.assert_allclose([shock.radius, shock.speed, shock.mach],
+                                   [x[20], 0., np.sqrt(1.5)], atol=1.e-12)
+
     def test_gas_that_cools_at_once(self):
         # Mach 3 in gas falling inward at 0.5, with upstream sound speed 1. The gas drops straight to the cutoff.
         x = np.linspace(2.99, 3.01, 2001)
