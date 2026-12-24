@@ -1,5 +1,7 @@
 """Graded radial mesh and continuous tracking of the radiative shell."""
 
+from functools import partial
+
 import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import brentq
@@ -21,7 +23,7 @@ def stationary(t, x, q):
     return jnp.zeros_like(x), jnp.inf, lambda dt: x
 
 
-def grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off):
+def grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off, *, precursor_cells=0):
     """Keep source faces fixed. Each exterior mesh starts at exactly R_star."""
     rc = focus = None
     if inflow_cells:
@@ -46,6 +48,8 @@ def grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off):
     # Reserve a finite interval for the free wind on launch and recollapse.
     start = rsrc + .05*min(rsrc, rout-rsrc)
     x = graded(source, start, rout, n)
+    if precursor_cells and focus is not None:
+        focus = partial(focus, protect=n//2+shell_cells(n)[0])
     return (x if focus is None else focus(x, n//2)), rc, focus
 
 
@@ -96,13 +100,21 @@ def inflow_focus(profile, rin, rout, cooling, cells):
     # Cover the displaced front as well as its initial position. Taper both wings.
     h = length/(rc*cells)
     lo, hi = np.log([.94, 1.22])
+    # Leave half a core width in log radius for the inner taper.
+    inner_wing = rc*np.exp(lo-.5*(hi-lo))
     wing = np.geomspace(1.e-5, .5, 32)
     y = np.r_[lo-wing[::-1], lo, hi, hi+wing]
     density = 1/(h+.15*np.maximum(0., np.maximum(lo-y, y-hi)))
     count = np.r_[0., np.cumsum(np.diff(y)*.5*(density[1:]+density[:-1]))]
     knots, count = jnp.asarray(rc*np.exp(y)), jnp.asarray(count)
 
-    def focus(x, start=0, fraction_limit=.6):
+    def focus(x, start=0, fraction_limit=.6, *, protect=0):
+        if protect:
+            # The inflow monitor can pull the future outer shell face past
+            # the shock. Preserve the grading up to the inner taper.
+            first = jnp.minimum(protect, jnp.searchsorted(x, inner_wing)-1)
+            reserved = jnp.maximum(first-start, 0)
+            start += reserved
         # Integrate both monitors on their union so a coarse cell can span the front.
         index = jnp.arange(len(x), dtype=float)
         radii = jnp.sort(jnp.concatenate((x, knots)))
@@ -111,8 +123,18 @@ def inflow_focus(profile, rin, rout, cooling, cells):
         extra = jnp.interp(radii, knots, count) - first
         total = jnp.interp(x[-1], knots, count) - first
         budget = index[-1]-start
-        fraction = jnp.minimum(fraction_limit, total/jnp.maximum(budget, 1.))
-        target = start + (1-fraction)*(base-start) + fraction*budget*extra/jnp.maximum(total, 1.e-30)
+        if protect:
+            # Retain the original inflow allowance. Ramp up the fraction of
+            # cells taken from the remaining grid to avoid a width jump.
+            ramp = reserved/4
+            z = jnp.clip(base-start, 0., ramp)
+            removed = base-start-z+.5*z*z/jnp.maximum(ramp, 1.e-30)
+            share = removed/jnp.maximum(budget-.5*ramp, 1.)
+            allocated = jnp.minimum(fraction_limit*(budget+reserved), total)
+            target = base + allocated*(extra/jnp.maximum(total, 1.e-30)-share)
+        else:
+            fraction = jnp.minimum(fraction_limit, total/jnp.maximum(budget, 1.))
+            target = start + (1-fraction)*(base-start) + fraction*budget*extra/jnp.maximum(total, 1.e-30)
         result = jnp.interp(index, target, radii)
         return jnp.where((index > start) & (index < index[-1]) & (total > 0), result, x)
 
@@ -179,27 +201,47 @@ def layer_spacing(x, r, cold_out, shock, h, local, budget, cooling_cells, xp=jnp
 
 
 def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp):
-    """Find the strongest swept velocity drop and estimate its upstream thermal length."""
+    """Find the outermost swept shock and estimate its upstream thermal length."""
     rho, v, p, wind = q.T
-    # The outer density proxy can lie in the conductive precursor itself.
-    keep = (swept[:-1] & (wind[1:] < .5) & (xp.arange(1, len(q)) >= cold_out)
-            & (p[:-1] > p[1:]) & (rho[:-1] > rho[1:]))
-    drop = xp.where(keep, v[:-1]-v[1:], 0.)
-    j = drop.argmax()+1
-    # Use the shell speed for a thin radiative layer. Sample upstream at
-    # a physical offset, so finer cells don't move the sample into the jump.
-    shell = v[xp.maximum(cold_out-1, 0)]
-    sound = xp.sqrt(GAMMA*p[j]/rho[j])
+    i = xp.arange(2, len(q)-2)
+    dv = -xp.diff(v)
+    drop = dv[1:-2]  # across face i
+    peak = (drop > dv[:-3]) & (drop >= dv[2:-1])
+    connected = (drop > 0) & (p[1:-3] > p[2:-2])
+    ambient = swept[1:-3] & (wind[2:-2] < .5) & (wind[:-4] < .5) & (wind[4:] < .5)
+    keep = (i >= cold_out) & ambient & peak & connected & (rho[1:-3] > rho[2:-2])
+
+    # Like the parcel diagnostic, reject gradual compression and require a
+    # supersonic to subsonic transition in the shock frame, even at stall.
+    # Use fixed samples at i-2 and i+2 for the mesh update.
+    jump = v[:-4]-v[4:]
+    drho = rho[:-4]-rho[4:]
+    sound = xp.sqrt(GAMMA*p/rho)
+    sharp = (drop > .025*sound[4:]) & (drop > .3*jump)
+    sonic = (drho > 0) & (rho[:-4]*jump > drho*sound[4:]) & (rho[4:]*jump < drho*sound[:-4])
+    valid = keep & sharp & sonic
+    # A stronger, separate shell compression can trail the shock. Group
+    # overlapping stencils and peaks along a continuous precursor ramp.
+    outer = xp.where(valid, i, 0).max()
+    inner = xp.where((i < outer) & ~connected, i, 0).max()
+    k = xp.where(valid & ((i > inner) | (i > outer-5)), jump, 0.).argmax()
+    j, pre = k+2, k+4
+
+    # Mass conservation gives the speed relative to cell pre. Sample farther
+    # ahead on fine meshes without ever interpolating through a coarse jump.
+    floor = xp.maximum(sound[pre], 1.e-30)
+    incoming = rho[k]*jump[k]/xp.where(valid[k], drho[k], 1.)
     thermal = (GAMMA-1)*diffusivity
-    trial = thermal/xp.maximum(shell-v[j], sound)
-    upstream = xp.interp(x[j]+5*trial, centers(x), v)
-    relative = xp.maximum(shell-upstream, sound)
-    return j, thermal/relative, relative, drop[j-1] > 0
+    trial = thermal/xp.maximum(incoming, floor)
+    r = centers(x)
+    upstream = xp.interp(xp.maximum(x[j]+5*trial, r[pre]), r, v)
+    relative = xp.maximum(incoming+(v[pre]-upstream), floor)
+    return j, thermal/relative, relative, valid[k]
 
 
 def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells,
                    second_face, xp=jnp):
-    """Grade the cooling layer into a fine band on both sides of the velocity jump."""
+    """Grade from the shell tracking face to both sides of the measured jump."""
     n = len(r)
     gap, band, _ = shell_cells(n)
     # Keep the same cooling-layer budget for different precursor targets.
@@ -207,22 +249,30 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
     budget = (band-gap)//2
     m = xp.arange(n-n//2-gap+1)
     width = length/cells
-    end = xp.maximum(x[cold_out], x[front]-1.25*length)
-    spacing = layer_spacing(x, r, cold_out, front, h, local, budget, cooling_cells, xp)
+    # The tracking face x[n//2+gap] can lie on either side of the cold
+    # edge. Keep shell spacing until both are passed, and anchor the fine
+    # band to the measured jump in physical radius.
+    start = xp.maximum(cold_out, n//2+gap)
+    # Leave at least one cell for a fractional crossing of the band edge.
+    behind = xp.maximum(1.25*cells, cells+1)
+    end = x[front]-behind*width
+    spacing = layer_spacing(x, r, start, front, h, local, budget, cooling_cells, xp)
     spacing = xp.minimum(spacing, width+.15*xp.maximum(end-r, 0.))
     # Integrate right up to the band, even when it cuts through a cell.
-    edges = xp.clip(x, x[cold_out], end)
+    edges = xp.clip(x, second_face, xp.maximum(second_face, end))
     count = xp.cumsum(xp.diff(edges)/spacing)
     # Spend any shortfall in the middle, preserving the two end spacings.
     z = xp.minimum(m/budget, 1.)
     goal = m+xp.maximum(count[-1]-budget, 0.)*z*z*(3-2*z)
     cell = xp.minimum(xp.searchsorted(count, goal, side='right'), n-1)
     rad = edges[cell+1]-(count[cell]-goal)*spacing[cell]
-    y = xp.where(goal < count[-1], rad, end+(goal-count[-1])*width)-x[cold_out]
-    room = x[-1]-second_face-y[-1]
+    used = xp.minimum(count[-1], budget)
+    y = xp.where(m < used, rad, x[front]+(m-used-behind)*width)
+    room = x[-1]-y[-1]
     wing = (xp.maximum(m+gap-band, 0.)/(n-n//2-band))**4
-    fits = (room > 0) & (end > x[cold_out])
-    return second_face+y+room*wing, fits, count[-1] > budget
+    fits = (room > 0) & (end > xp.maximum(second_face, x[cold_out]))
+    grid = xp.concatenate((xp.asarray(second_face)[None], (y+room*wing)[1:-1], x[-1:]))
+    return grid, fits, count[-1] > budget
 
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,

@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import jax.numpy as jnp
 import numpy as np
 
+from rincewind.mesh import precursor_scale
 from rincewind.parcels import tracker
 from rincewind.physics import Cooling
 from rincewind.radial import centers, volumes
@@ -22,14 +23,22 @@ class ForwardShock(unittest.TestCase):
         q[10:20, :3] += slope[:, None]*[1/3, .25, .25]
         rho, v, p = q[10, :3]
         q[:10] = [3*rho, v+2*np.sqrt(5*p/(3*rho)), 11*p, 0.]
-        shock = find_shock(x, q, 1., None)
+
+        def detect():
+            shock = find_shock(x, q, 1., None)
+            front, _, _, found = precursor_scale(x, q, q[:, 0] > 1.1, 0, .001, xp=np)
+            self.assertTrue(found)
+            self.assertEqual(x[front], shock.radius)
+            return shock
+
+        shock = detect()
         np.testing.assert_allclose([shock.radius, shock.T_post], [x[10], 11*p/(3*rho)])
 
         # Separate the outer jump with uniform gas. It is now a genuine weak
         # shock of Mach sqrt(1.5). Keep it even when it stalls.
         q[16:20] = q[19]
         q[:, 1] += 1.
-        shock = find_shock(x, q, 1., None)
+        shock = detect()
         np.testing.assert_allclose([shock.radius, shock.speed, shock.mach],
                                    [x[20], 0., np.sqrt(1.5)], atol=1.e-12)
 

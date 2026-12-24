@@ -85,6 +85,16 @@ For each output interval the report assigns the energy lost by a moving cell to 
 
 For pure thermal diffusivity the report also estimates the [precursor length](numerics.md#resolve-the-conductive-precursor) from `shock_speed - shock_v_pre`. The keys `precursor_upstream_cells_p10` and `precursor_downstream_cells_p10` give the 10th percentile of that length divided by the widest cell it intersects on each side of the measured shock. Check the sample counts. The downstream sample requires a full length between the shock and the cold gas. If the shock speed or upstream state looks unreliable, repeat the estimate with the slope of the shock trajectory and a matched wind-off profile.
 
+For runs with `--precursor-cells`, the report also replays the current mesh rule on the saved states. The following counts partition `monitored_layer_frames`.
+
+| Key | Meaning |
+| --- | --- |
+| `precursor_active_frames` | The mesh requests a separate fine band at the shock |
+| `precursor_no_jump_frames` | No sharp, transonic compression passed the mesh tests |
+| `precursor_no_room_frames` | The band would overlap the cold gas or tracking face, or extend beyond the grid |
+
+Among active frames, `precursor_mismatch_frames` counts those where the target lies more than two faces from a measured shock. Check the actual widths even if this count is zero. A single coarse cell can span many precursor lengths, and mesh motion takes time. When analyzing older archives, these replay counts describe what the current solver would request.
+
 ## Design a resolution comparison
 
 1. Hold the physical parameters, output times and parcel masses fixed. Double $N$ and each active resolution target (`--inflow-cells`, `--field-cells`, `--cooling-cells` and `--precursor-cells`) together. Run the wind and its control at each resolution. Omit shell and shock refinement in the stationary control. Check how many cells actually span each cooling layer in both calculations.

@@ -66,6 +66,7 @@ def measure(run):
         relative = run["shock_speed"]-run["shock_v_pre"]
         thermal = (GAMMA-1)*transport.diffusivity/np.where(relative > 0, relative, np.nan)
     ambiguous = detached = missing = mismatch = floor = over = monitored = 0
+    active = no_jump = no_room = off_front = 0
     below = total = 0.
     for i, (x, q, jump) in enumerate(zip(edges, states, front)):
         dx, r = np.diff(x), centers(x)
@@ -105,6 +106,7 @@ def measure(run):
         # Request the mesh's own spacing using its density proxy s. Only a
         # measured jump can delimit the physical warm layer.
         _, length = cooling_scales(rho, v, T, s, curve, xp=np)
+        j = np.searchsorted(x, jump)
         if nf and s > b and budget > 0:
             c = x[n//2]
             coarse = spacing_at_contact(c, rsrc, x[-1], n//2-start, n-n//2, xp=np)
@@ -118,10 +120,15 @@ def measure(run):
                 face, target_length, _, found = precursor_scale(x, q, swept, b, transport.diffusivity, xp=np)
                 _, fits, stretched = precursor_grid(x, r, b, face, h, local, nc, target_length, precursor,
                                                     x[n//2+gap], xp=np)
-                if found and fits:
+                if not found:
+                    no_jump += 1
+                elif not fits:
+                    no_room += 1
+                else:
+                    active += 1
+                    off_front += int(np.isfinite(jump) and abs(face-j) > 2)
                     exceeded = stretched
             over += int(exceeded)
-        j = np.searchsorted(x, jump)
         if np.isfinite(jump) and abs(j-s) > 2:
             mismatch += 1
         if j >= n or j < b or x[j] != jump or np.any(T[b:j] < cold):
@@ -154,6 +161,11 @@ def measure(run):
                monitored_layer_frames=monitored,
                cooling_floor_frames=floor, layer_budget_exceeded_frames=over,
                warm_loss_fraction_below_target=float(below/total) if total > 0 else None)
+    if precursor:
+        # Replay the mesh request on saved states. The widths below measure
+        # the actual grid, including the time it takes to approach a target.
+        out.update(precursor_active_frames=active, precursor_no_jump_frames=no_jump,
+                   precursor_no_room_frames=no_room, precursor_mismatch_frames=off_front)
     if b > a and "parcel_t_shock" in run and "parcel_r" in run and float(run["inflow"]) > 0:
         # A time series can lose the front altogether without internal gaps
         # in the recorded labels. Compare to the actual cold band at the end.

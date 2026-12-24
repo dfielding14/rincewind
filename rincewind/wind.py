@@ -120,7 +120,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         profile, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
         reference = density_reference(profile, rin, rout)
 
-    x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off)
+    x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off,
+                        precursor_cells=precursor_cells)
     r = np.asarray(centers(x))
     q = profile(r) if profile else np.tile([rho0, 0., p0], (n, 1))
     boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off) if profile else None

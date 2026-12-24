@@ -87,6 +87,24 @@ class TestResolution(unittest.TestCase):
         run["diffusivity"] = .45  # The shell truncates the downstream interval.
         self.assertIsNone(measure(run)["precursor_downstream_cells_p50"])
 
+    def test_precursor_requests_and_fallbacks(self):
+        run = example()
+        x = np.tile(np.linspace(1., 3., 129), (4, 1))
+        q = np.tile([1., -1., .1, 0.], (4, 128, 1))
+        # The shell tracker is at face 76. The second shock is behind it.
+        for i, front in enumerate((90, 74, 90, 90)):
+            q[i, 62:70] = [20., .5, .2, 0.]
+            q[i, 70:front] = [4., .5, 4., 0.]
+        q[2, :, 1] = 0.  # No velocity jump.
+        run.update(q=q, edges=x, U=np.zeros_like(q), shock_radius=x[0, [90, 74, 90, 86]],
+                   shell_radiated=np.zeros((4, 128)), diffusivity=.003, precursor_cells=4)
+        m = measure(run)
+        self.assertEqual(m["monitored_layer_frames"], 4)
+        self.assertEqual(m["precursor_active_frames"], 2)
+        self.assertEqual(m["precursor_no_jump_frames"], 1)
+        self.assertEqual(m["precursor_no_room_frames"], 1)
+        self.assertEqual(m["precursor_mismatch_frames"], 1)
+
     def test_transient_and_missing(self):
         run = example()
         run["q"][2:] = run["q"][0]
