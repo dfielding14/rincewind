@@ -2,6 +2,75 @@
 
 The [convergence study](convergence.md) reports the measurements from 21 December 2026 and the proposed tests for dynamics, radiative losses and parcel cooling. The [timing experiments](CPU_SCALING.md) compare CPU and GPU performance over short intervals. This guide covers the pilot archives and how to repeat the calculations on Rusty.
 
+## Adaptive stopping for the survey
+
+The [survey driver](adaptive.py) advances winds with the same inflow, power and
+speed together. Include both diffusivities at each resolution, with one
+control name per inflow, diffusivity and numerical setup. The driver creates
+the wind-off controls and can reuse them across powers and speeds. A small
+example for an allocated worker follows.
+
+```python
+import numpy as np
+from study.adaptive import run_family
+
+settings = dict(sonic=.1, energy=30., speed=8., alpha=-2/3, n=128,
+                inflow_cells=1, field_cells=1, cooling_cells=4, precursor_cells=2,
+                parcel_edges=np.linspace(0., 256., 513))
+winds = {f"s01-e30-v8-{tag}": (f"s01-control-{tag}", dict(settings, diffusivity=d))
+         for tag, d in (("dm4", 1.e-4), ("dm3", 1.e-3))}
+decision = run_family("output/adaptive-example", winds)
+print(decision["action"], decision["end"], decision["reason"])
+```
+
+This example checks execution at low resolution. Use the survey mesh and
+mass labels for science. Repeating the call resumes interrupted cases.
+Keep the same inputs, solver, JAX version and case names. Choose parcel
+edges that can cover the longest run before starting. The driver sets
+the end time, interval count, and checkpoint location. It enables flux
+budgets and defaults to 15-minute backup checkpoints between outputs.
+
+The [stopping policy](stopping.py) uses $t_w=r_{\rm out}/v_w$ and a nominal
+age $\max(6.25,t_w/4)$ rounded up to the output grid. For $r_{\rm out}=100$
+the review ages in units of $R_\star/v_{\rm circ}$ are
+
+| Wind speed | Shared comparisons | Nominal end | Maximum end |
+| ---: | ---: | ---: | ---: |
+| 2 | 3, 6.25 | 12.5 | 25 |
+| 4 | 3, 6.25 | 6.25 | 12.5 |
+| 8 | 3, 6.25 | 6.25 | 12.5 |
+
+* **Stop early** at 6.25 only if every wind is confined through that age.
+  During the last time unit the exterior must be quiet relative to its
+  control, with no exterior contact, active shock or new shock passages.
+  Source fluxes and contact position must settle, the escaping flux
+  fractions must stay below 1%, and wind accumulation inside the source
+  must stay within 5% of the injection rate.
+* **Extend once** at the nominal age if any wind has a recent front
+  appearance, disappearance, reversal, sonic passage, shell transition,
+  compression without a detected shock, unsettled source without a front,
+  or a young postshock cohort needing follow-up. During steady expansion
+  the [cooling fraction](../docs/outputs.md#which-hot-parcels-cooled) uses
+  only parcels observed to shock age 0.75. The review reports younger
+  candidates separately. Check `unresolved_at_cap` before interpreting a stop.
+  A jump to the next mesh face can mimic a slowing shock. The policy
+  checks a drop in fitted radial speed against median shock speeds from
+  the jump conditions. With missing speed data it requires a near stall
+  or reversal.
+* **Hold for review** takes priority. A disturbance reaching 80% of the
+  outer radius, a parcel exiting, an outer flux discrepancy above 1%, or
+  use of at least 95% of the mass label range stops the whole family
+  from advancing. These checks cover the saved history at each review.
+  They cannot interrupt an integration between reviews.
+
+Each review directory (`t3/`, `t6.25/`, etc.) contains full archives at
+interval 0.0125 and a `*.decision.json` file per family. Each entry in
+`reviews` corresponds to the same position in `cases`. Use the directory
+for the comparison age with `study.analyze`. Slicing a longer archive's
+profiles would leave future parcel events in the analysis. The thresholds
+are survey heuristics. A stop alone establishes neither convergence nor
+permanent confinement.
+
 ## Read the pilot archives
 
 Run the commands from the repository root with the CPU environment described below. The paths refer to the original CPU and GPU jobs. Substitute the corresponding directories for a new run. Each job stores completed cases as `.npz` files on Ceph. You can analyze these while the job advances the remaining cases.
