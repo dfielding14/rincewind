@@ -42,6 +42,19 @@ def both(review):
     return [dict(review, diffusivity=d) for d in DIFFUSIVITIES]
 
 
+def edge_pair(end=3.):
+    """Subsonic inflow sampled on a wider final wind cell than in the control."""
+    w, c = pair(end=end)
+    for run, face in ((w, 94.), (c, 99.)):
+        run["edges"][:, -2] = face
+        rho = 1/(4*np.pi*centers(run["edges"][0])**2)
+        run["q"][:, :, 0] = rho
+        run["q"][:, :, 1] = -.1
+        run["q"][:, :, 2] = .1*rho
+    w["q"][-5:, -1, 0] *= .985
+    return w, c
+
+
 class Stopping(unittest.TestCase):
     def test_schedule_and_common_age(self):
         self.assertEqual(schedule(2.), (3., 6.25, 12.5, 25.))
@@ -183,6 +196,64 @@ class Stopping(unittest.TestCase):
         danger = assess(w, c)
         self.assertEqual(danger["guards"], ["outer boundary margin", "outer flux differs from control"])
         self.assertEqual(decide([danger, both(clean)[1]])["action"], "hold")
+
+    def test_isolated_edge_deficit_is_reported_separately(self):
+        r = assess(*edge_pair(end=6.25))
+        self.assertEqual(r["edge_density_advisory_frames"], 5)
+        self.assertAlmostEqual(r["edge_density_advisory_peak"], .015)
+        self.assertEqual(r["leading_radius"], 1.)
+        self.assertTrue(r["quiet_exterior"] and r["confined"])
+        self.assertFalse(r["guards"])
+        self.assertEqual(decide(both(r))["action"], "stop")
+
+    def test_edge_exception_is_limited_to_ambient_inflow(self):
+        for feature in ("compression", "large deficit", "pressure", "velocity",
+                        "tracer", "neighbor", "outflow", "supersonic", "matched grid",
+                        "outside control range"):
+            w, c = edge_pair()
+            q = w["q"][-1]
+            if feature == "compression":
+                q[-1, 0] *= 1.03
+            elif feature == "large deficit":
+                q[-1, 0] *= .99
+            elif feature == "pressure":
+                q[-1, 2] *= 1.015
+            elif feature == "velocity":
+                q[-1, 1] += .015
+            elif feature == "tracer":
+                q[-1, 3] = .001
+            elif feature == "neighbor":
+                q[-2, 0] *= .985
+            elif feature in ("outflow", "supersonic"):
+                q[:, 1] = c["q"][-1, :, 1] = .1 if feature == "outflow" else -1.
+            elif feature == "matched grid":
+                w["edges"][-1] = c["edges"][-1]
+                q[:] = c["q"][-1]
+                q[-1, 0] *= .985
+            else:
+                # Even in a wider cell, reject a deficit that also exceeds
+                # 1% relative to the outermost control sample.
+                for run in (w, c):
+                    run["q"][-1, -2:, 0] = c["q"][-1, -1, 0]
+                q[-1, 0] *= .985
+            with self.subTest(feature=feature):
+                self.assertIn("outer boundary margin", assess(w, c)["guards"])
+
+    def test_edge_advisory_cannot_mask_independent_holds(self):
+        for feature in ("parcel", "flux", "shock", "contact", "interior"):
+            w, c = edge_pair()
+            if feature == "parcel":
+                w["parcel_t_exit"][0] = 2.9
+            elif feature == "flux":
+                w["outward"][-1, 2] += .02*CADENCE
+            elif feature == "interior":
+                w["q"][10, -2, 0] *= 1.02
+            else:
+                w["contact" if feature == "contact" else "shock_radius"][-1] = 80.
+            with self.subTest(feature=feature):
+                r = assess(w, c)
+                self.assertEqual(r["edge_density_advisory_frames"], 5)
+                self.assertEqual(decide(both(r))["action"], "hold")
 
     def test_label_guard_includes_missed_passages_and_control_sink(self):
         for change in ("passage", "compression", "sink"):
