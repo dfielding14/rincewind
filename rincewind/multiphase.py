@@ -98,7 +98,7 @@ def _condensation(Mh, Th, Tc, hh, slip, predicted, transfer):
     # Recovering comoving velocities can introduce roundoff in stripping and
     # drag. Require negligible heating at both stages and keep all fluxes.
     heat = (2*l+L)*(Tc + slip**2) + (2*abs(d)+abs(D))*abs(slip)
-    pure = _sum_classes(heat) <= 64*jnp.finfo(Mh.dtype).eps * _sum_classes(2*g+G)*Tc
+    pure = _sum_classes(heat) <= TEMPERATURE_RTOL * _sum_classes(2*g+G)*Tc
     # Crossing the switch in the predictor would erase the entire transfer.
     # Include the equality tolerance on Tc and the mixed cooling threshold.
     stopped = (_sum_classes(G) == 0.) & (hh <= CP*Tc*(1.+4*TEMPERATURE_RTOL))

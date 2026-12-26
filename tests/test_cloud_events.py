@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rincewind.clouds import Clouds, Exchange, rates
+from rincewind.clouds import Clouds, Exchange, Sizes, rates
 from rincewind.multiphase import CP, exchange, population
 from rincewind.physics import GAMMA, Cooling, potential
 from rincewind.radial import centers, primitives, volumes
@@ -70,6 +70,21 @@ class Condensation(unittest.TestCase):
         self.assertGreater(c[0, 3], C[0, 3])
         q = primitives(h, self.x, self.gravity)
         self.assertGreater(q[0, 2]/q[0, 0], model.temperature)
+
+    def test_roundoff_in_comoving_classes_preserves_stop(self):
+        # With slow cooling, even a roundoff slip gives a measurable L/G.
+        Tc = .01
+        model = Clouds(0., 0., Sizes([1.e-7, 1.e-5], [.3, .7]), Tc, law="dutta25")
+        table = Cooling.power_law(3.e-8, 0., Tc)
+        step = jax.jit(lambda h, c: exchange(h, c, self.x, .074, self.gravity, model, table))
+        for v in (0., .35, .72):
+            h, _ = self.pair(1.0002*Tc, v, v)
+            c = population(.05*self.V, v, self.x, self.gravity, model)
+            after, _, tally, peak = step(h, c)
+            self.assertLess(peak, model.step_fraction)
+            self.assertGreater(tally.cloud_grown, 0.)
+            q = primitives(after, self.x, self.gravity)
+            self.assertAlmostEqual(float(q[0, 2]/q[0, 0]), Tc, delta=1.e-13)
 
     def test_midpoint_can_switch_off_away_from_cutoff(self):
         model = replace(self.model, law=lambda s, m, table: Exchange(grow=s.M*(s.time == 0.)))
