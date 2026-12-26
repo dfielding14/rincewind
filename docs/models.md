@@ -55,3 +55,5 @@ The photons change the predicted ionization and spectra. They do not change the 
 - [Can a narrow outflow explain the Chandra temperature profile of M82?](m82.md) Change the area profile or the viewing angle in [the example](../examples/m82.py).
 - [Can different clouds produce the same wind?](cloud-scale.md) Change the cloud size and two exchange coefficients together in [the example](../examples/cloud_scale.py). Predict the mass, column and line depth before running it.
 - [How much cloud light falls inside an aperture?](balmer.md) Predict the Hβ spectrum while varying the supply of ionizing photons in [the example](../examples/balmer.py).
+
+For a longer project, use the [CLASSY inference study](../study/classy/README.md) to fit a steady wind to data. Then [bound the absorption depth](../study/classy/BOUND.md) by counting clouds in front of the source.

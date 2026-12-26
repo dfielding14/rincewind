@@ -1,4 +1,8 @@
-# Running the Rincewind pilot
+# Studies with Rincewind
+
+For fits to UV absorption and inferred hydrogen columns, use the [CLASSY guide](classy/README.md). For simulations of expanding bubbles, follow the pilot below.
+
+## Run the numerical pilot
 
 The [convergence study](convergence.md) reports the measurements from 21 December 2026 and the proposed tests for dynamics, radiative losses and parcel cooling. The [timing experiments](CPU_SCALING.md) compare CPU and GPU performance over short intervals. This guide covers the pilot archives and how to repeat the calculations on Rusty.
 

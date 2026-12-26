@@ -12,6 +12,8 @@ Start with the example below. To vary the wind's opening angle, drive turbulent 
 - [Can clouds of different sizes give identical dynamics but different spectra?](docs/cloud-scale.md)
 - [How much of a wind can we see in Hβ?](docs/balmer.md)
 
+For an observational project, [fit cloud winds to CLASSY spectra](study/classy/README.md). Start with an analytical wind, then run an MCMC fit to one galaxy.
+
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
 ## How thin is the shell?
