@@ -13,15 +13,14 @@ the radiation field. Here the stellar spectrum and abundance are examples.
 
 ```python
 import numpy as np
-from rincewind import radiation as rt
+from rincewind import radiation as rad
 from rincewind.radiation import oxygen
 
 # Extend beyond 1 keV to include harder photons that ionize O VII and O VIII.
-bins = np.unique(np.r_[rt.groups(8), oxygen.EDGES, np.geomspace(1.e3, 1.e4, 25)])
-stars = rt.blackbody(bins, 4.e4, 1.e54)  # K, photons/s
-gas = rt.evolve(data, units, bins, stars, cooling=rt.free_free,
-                rays=2, substeps=2, save_flux=True)
-x = oxygen.evolve(data, gas, substeps=2)  # [time, shell, charge]
+bins = np.unique(np.r_[rad.groups(4), oxygen.EDGES, np.geomspace(1.e3, 1.e4, 13)])
+stars = rad.blackbody(bins, 4.e4, 4.e50)  # K, photons/s
+gas = rad.evolve(data, units, bins, stars, remap_order=2, save_flux=True)
+x = oxygen.evolve(data, gas)  # [time, shell, charge]
 
 # One-sided radial columns through the entire grid at the last snapshot.
 O_H = 4.9e-4
@@ -44,31 +43,53 @@ much bound-free absorption the passive approximation omits.
 
 ```python
 sigma = oxygen.cross_sections(gas["energy"])               # [8, group], cm^2
-inner = oxygen.cross_sections(gas["energy"], inner=True)
-gamma = gas["flux"][-1].sum(axis=0) @ sigma.T              # [shell, 8], s^-1
-fixed = oxygen.equilibrium(gas["temperature"][-1], ne=gas["ne"][-1], photo=gamma)
-tau = N[:8] @ (sigma + inner)                              # radial depth per group
+sigma_K = oxygen.cross_sections(gas["energy"], inner=True)
+field = gas["flux"][-1].sum(axis=0)                       # add both sources
+fixed = oxygen.equilibrium(gas["temperature"][-1], ne=gas["ne"][-1],
+                           photo=field @ sigma.T, inner=field @ sigma_K.T)
+tau = N[:8] @ (sigma + sigma_K)                           # radial depth per group
 ```
 
 The equilibrium comparison requires positive electron densities. Large
 oxygen optical depths at relevant energies invalidate the trace approximation.
 Check other sightlines separately. Columns alone do not give line luminosities.
 
+For the 128-cell, 700-interval wind of the H/He guide, keeping every
+tenth profile gives these radial columns at 2.94 Myr in cm⁻².
+
+| Oxygen calculation | O VI | O VII | O VIII |
+|---|---:|---:|---:|
+| Evolved | $1.91\times10^{11}$ | $6.61\times10^{11}$ | $4.90\times10^{11}$ |
+| Local equilibrium with both sources | $2.65\times10^{11}$ | $6.02\times10^{12}$ | $5.05\times10^{12}$ |
+| Collisional equilibrium | $2.63\times10^{11}$ | $6.03\times10^{12}$ | $5.03\times10^{12}$ |
+
+Here the O VII and O VIII columns depend more on the ionization history
+than on the equilibrium response to the present light. The peak oxygen
+optical depth is 0.18 near 60 eV and 0.042 above the O V edge. Use the
+table to check the example. Keeping every fifth profile lowers the
+evolved O VI column by 13% and changes O VII and O VIII by less than 1%.
+The assumed composition of the injected material also matters.
+
 ## How the fractions evolve
 
-For charge $q=0,\ldots,7$ the net transition rate per oxygen nucleus is
+Let $J_q$ count the net rate per oxygen nucleus at which charge crosses
+the boundary between $q$ and $q+1$. Then
 
 $$
-J_q=(n_e C_q + \Gamma_q)x_q - n_e A_{q+1}x_{q+1}, \qquad
+J_q=(n_e C_q+\Gamma_q+D_q)x_q +D_{q-1}x_{q-1}
+      - n_e A_{q+1}x_{q+1}, \qquad
 \dot x_q = J_{q-1}-J_q ,
 $$
 
-with $J_{-1}=J_8=0$. Here $C$ and $A$ are impact and recombination
-coefficients in cm³/s. The scalar photon flux integrated over each group
-times its cross section gives that group's contribution to $\Gamma$.
-`oxygen.step(T, ne, x, dt, photo=gamma)` advances one or more parcels
+with $J_{-1}=J_8=0$ and no contribution from charge $-1$. Here $C$ and
+$A$ are impact and recombination coefficients in cm³/s. A photon can remove
+one electron (rate $\Gamma$) or two (rate $D$), in s⁻¹. A jump by two stages
+can cross the boundary from either $q$ or $q-1$.
+
+`oxygen.step(T, ne, x, dt, photo=field @ sigma.T, inner=field @ sigma_K.T)`
+advances one or more parcels
 at fixed conditions in K, cm⁻³ and seconds. It returns a two-dimensional
-array even for one parcel. Backward Euler gives a tridiagonal system.
+array even for one parcel. Backward Euler gives a banded system.
 The elimination uses nonnegative terms and conserves the sum of the fractions.
 
 `oxygen.evolve` uses the H/He mass remap and assumes a uniform oxygen
@@ -119,12 +140,15 @@ can create O VI from O V. Above 138.1 eV they can also destroy O VI.
 Producing O VIII from O VII requires 739.3 eV and stripping O VIII requires
 871.4 eV. These are the fitted edges.
 
-K ionization of O VI leaves bound O VII and is included. K absorption
-by O I–V can eject additional electrons through Auger decay. This model
-omits those events. Multiply the scalar flux by `inner.T` to estimate
-their rates. Compare the resulting exposure over a flow time with the
-fractions of interest. The omission can matter in a hard radiation field
-even when the total oxygen optical depth is small.
+K ionization of O VI leaves bound O VII and is included in `photo`.
+K absorption by O I–V is counted separately in `inner`. The solver
+splits it into $\Gamma$ and $D$ using [Kaastra & Mewe (1993), Table 2](https://articles.adsabs.harvard.edu/pdf/1993A%26AS...97..443K#page=8).
+As in [Cloudy C17.03](https://data.nublado.org/cloudy_releases/c17/),
+the probability of ejecting a second electron by Auger decay is
+0.9906, 0.9891, 0.9871, 0.9904 and 1 for O I–V, respectively.
+These are approximate yields. For example, [Gorczyca et al. (2006)](https://doi.org/10.1086/501003)
+find a small single-electron yield for O V. The model also omits
+resonances and events ejecting three or more electrons.
 
 ## Checks
 

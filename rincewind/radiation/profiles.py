@@ -62,7 +62,7 @@ def shell_source(bins, temperature, luminosity, cooling):
 
 
 def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, rays=2,
-           substeps=1, remap_order=1, initial=None, wind=None, reservoir=None,
+           substeps=1, remap_order=2, initial=None, wind=None, reservoir=None,
            save_flux=False, rtol=1.e-8):
     """Postprocess an open wind NPZ or simulate() result without modifying the hydro.
 
@@ -74,8 +74,9 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
     composition. Override each with a five-stage vector, or initial with
     [N,5]. Require inner_flux for a cooling flow with an accreting sink.
 
-    Use remap_order=2 for limited linear profiles in mass. Use substeps
-    to refine the time integration, which remains first order. The cooling
+    By default a limited linear profile in each cell transports the ions.
+    Use remap_order=1 for constant profiles. Increase substeps to refine
+    the time integration, which remains first order. The cooling
     spectrum stays fixed throughout each interval. Positive rays sets the
     angular order for isotropic shell emission. See docs/radiation.md.
     """
@@ -131,8 +132,10 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
         stellar = weights*stars[i]
         shells = shell_source(bins, .5*(T[i]+T[i+1]), loss[i]/dt, cooling)
         m_old = mass[i]
-        total = dict(advected=np.zeros((n, 5)), bolometric=loss[i],
-                     unmodeled=loss[i]-dt*(shells @ (energy*EV)))
+        # shell_source checked the power. Roundoff can leave a small
+        # negative remainder when every photon falls within the groups.
+        missing = np.maximum(loss[i]-dt*(shells @ (energy*EV)), 0.)
+        total = dict(advected=np.zeros((n, 5)), bolometric=loss[i], unmodeled=missing)
         for k in range(1, substeps+1):
             f = k/substeps
             radius = (1-f)*edges[i] + f*edges[i+1]

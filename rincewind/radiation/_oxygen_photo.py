@@ -44,7 +44,7 @@ def cross_sections(energy, inner=False):
 
     By default count channels assigned to adjacent ion stages. K ionization
     of Li-like O VI leaves bound He-like 1s2s and is included. inner=True
-    returns only the omitted O I–V K channels, which can eject Auger
+    returns only the separate O I–V K channels, which can eject Auger
     electrons. Add the two arrays for total fitted absorption. Resonances
     are smoothed and there are no final-state branching probabilities.
     """

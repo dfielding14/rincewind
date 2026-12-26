@@ -21,9 +21,9 @@ class OxygenTests(unittest.TestCase):
         mb = oxygen.cross_sections(1000.)[:, 0]*1.e18
         np.testing.assert_allclose(mb, [.00544835, .00625876, .00689298, .00731553,
                                        .00764060, .12307517, .11227662, .06834433], rtol=1.e-6)
-        omitted = oxygen.cross_sections(1000., inner=True)
-        self.assertTrue((omitted[:5] > 0).all())
-        np.testing.assert_array_equal(omitted[5:], 0.)
+        inner = oxygen.cross_sections(1000., inner=True)
+        self.assertTrue((inner[:5] > 0).all())
+        np.testing.assert_array_equal(inner[5:], 0.)
 
     def test_published_cie_peaks(self):
         # Bryans, Landi & Savin (2009), Table 2. Evaluate on their 0.1-dex grid.
@@ -40,11 +40,18 @@ class OxygenTests(unittest.TestCase):
 
     def test_stiff_limit(self):
         T = np.geomspace(1.e3, 10**8.5)
-        photo = 1.e6*oxygen.cross_sections(120.)[:, 0]
-        x = oxygen.step(T, 1., np.eye(9)[8], 1.e24, photo=photo)
+        photo = dict(photo=1.e6*oxygen.cross_sections(800.)[:, 0],
+                     inner=1.e6*oxygen.cross_sections(800., inner=True)[:, 0])
+        x = oxygen.step(T, 1., np.eye(9)[8], 1.e24, **photo)
         self.assertGreaterEqual(x.min(), 0.)
         np.testing.assert_allclose(x.sum(axis=1), 1., rtol=2.e-15)
-        np.testing.assert_allclose(x, oxygen.equilibrium(T, photo=photo), atol=1.e-10)
+        np.testing.assert_allclose(x, oxygen.equilibrium(T, **photo), atol=1.e-10)
+
+    def test_auger(self):
+        # One O IV K vacancy. With no further reactions the adopted
+        # yields split the products into 0.96% O V and 99.04% O VI.
+        x = oxygen.step(1.e5, 0., np.eye(9)[3], 1., inner=np.eye(8)[3])
+        np.testing.assert_allclose(x[0, 3:6], [.5, .0048, .4952])
 
     def test_relaxation_time(self):
         # Slowest e-folding time times ne, Smith & Hughes (2010), Fig. 1.
@@ -59,18 +66,23 @@ class OxygenTests(unittest.TestCase):
                                    rtol=.12)
 
     def test_transient(self):
-        T, dt = 1.e6, 1.e12
-        photo = 1.e7*oxygen.cross_sections(800.)[:, 0]
+        T, dt = 1.e5, 1.e10
+        photo = 1.e9*oxygen.cross_sections(800.)[:, 0]
+        inner = 1.e9*oxygen.cross_sections(800., inner=True)[:, 0]
+        double = inner * [.9906, .9891, .9871, .9904, 1., 0., 0., 0.]
         ion, rec = oxygen.rates(T)
-        Q = np.diag(ion[0]+photo, -1) + np.diag(rec[0], 1)
+        Q = np.diag(ion[0]+photo+inner-double, -1) + np.diag(rec[0], 1)
+        Q += np.diag(double[:-1], -2)
         Q -= np.diag(Q.sum(axis=0))
-        start = np.eye(9)[8]
+        start = np.eye(9)[3]
         exact = expm(Q*dt) @ start
+        balanced = oxygen.equilibrium(T, photo=photo, inner=inner)[0]
+        np.testing.assert_allclose(dt*Q @ balanced, 0., atol=1.e-13)
         errors = []
         for n in (32, 64, 128):
             x = start
             for _ in range(n):
-                x = oxygen.step(T, 1., x, dt/n, photo=photo)[0]
+                x = oxygen.step(T, 1., x, dt/n, photo=photo, inner=inner)[0]
             errors.append(np.max(abs(exact-x)))
         self.assertTrue(np.all(np.array(errors[:-1]) > 1.8*np.array(errors[1:])))
         self.assertLess(errors[-1], .004)
