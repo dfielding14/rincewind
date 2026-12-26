@@ -91,7 +91,7 @@ Gas can carry energy through an open [hydrodynamic boundary](../rincewind/radial
 
 ## Shared options
 
-Python keywords replace hyphens with underscores, as in `field_cells=2`. The [mesh and timestep rules](numerics.md) determine which spacings the run can achieve.
+For a list of all options, run `python -m rincewind.wind --help` or `python -m rincewind.bubble --help`. Mesh options use underscores in Python, as in `field_cells=2`. The [mesh and timestep rules](numerics.md) determine which spacings the run can achieve.
 
 | Option | Default | What it controls |
 | --- | --- | --- |
@@ -99,6 +99,8 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--end`, `--frames` | `1`, `50` | End time and number of equal output intervals. The initial state gives 51 snapshots at the defaults |
 | `--cfl` | `.35` | Courant number, positive and at most 0.5 |
 | `--fixed` | Off | Hold the powered wind's grid fixed. The exterior spacing starts uniform in static gas and logarithmic in an inflow. Omit `--field-cells` |
+| `--omega`, `--flared`, `--fluted`, `--area-table` | Full sphere | Choose a [flow tube](geometry.md). In Python pass the model as `geometry` |
+| `--clouds MDOT VELOCITY MASS TEMPERATURE` | Off | [Launch cold clouds](multiphase.md#command-line-and-checkpoints). In Python pass a `Clouds` model as `clouds`. Cloud runs disable subcycling and exclude `--parcels`, `--history` and `compare()`. Use the [cloud budgets](outputs.md#account-for-cold-clouds). |
 | `--inflow-cells` | `0` | Target cells per inflow cooling length where the initial flow reaches the cutoff. Requires a cooling flow |
 | `--field-cells` | `0` | Target cells per cold-edge Field length. A positive value activates thermal refinement and requires cooling and heat transport |
 | `--cooling-cells` | `16` | Target cells per local cooling length behind the shock when thermal refinement is active |

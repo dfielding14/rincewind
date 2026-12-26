@@ -8,7 +8,7 @@ We follow one update of the [wind equations](physics.md), then ask how finely th
 
 ## What a cell carries
 
-We divide the domain into $N$ spherical cells. The faces of cell $i$ are at $x_-$ and $x_+$, ordered by increasing radius. Its [volume and volume centroid](../rincewind/radial.py#L9-L23) are
+We divide the domain into $N$ spherical cells. The faces of cell $i$ are at $x_-$ and $x_+$, ordered by increasing radius. [`volumes` and `centers`](../rincewind/radial.py) give its volume and volume centroid,
 
 $$
 V_i=\frac{4\pi}{3}(x_+^3-x_-^3),\qquad
@@ -16,7 +16,7 @@ r_i=\frac{\int r\,dV}{V_i}
 =\frac{3}{4}\frac{x_+^4-x_-^4}{x_+^3-x_-^3}.
 $$
 
-The [stored quantities](../rincewind/wind.py#L36-L53) are shell integrals. With wind mass fraction $X_{\mathrm{w},i}$ and $\Phi_i=\Phi(r_i)$,
+[`initial_state`](../rincewind/wind.py) stores the gas variables as shell integrals. With wind mass fraction $X_{\mathrm{w},i}$ and $\Phi_i=\Phi(r_i)$,
 
 $$
 U_i=\left(m_i,\ m_i v_i,\ \frac{P_iV_i}{\gamma-1}+\frac{m_iv_i^2}{2}+m_i\Phi_i,\ m_iX_{\mathrm{w},i}\right).
@@ -30,7 +30,7 @@ $$
 
 $S_i$ includes geometry, gravity and injection. Each unit of injected mass brings its local $\Phi_i$ in addition to the supplied gas energy. Summing the update over cells cancels every internal flux provided both cells use the same $F$.
 
-[`split_step`](../rincewind/advance.py#L89-L101) advances the gas in the following order, with $h=\Delta t/2$.
+For a single fluid with cooling and conduction, [`_split_step`](../rincewind/advance.py) advances the state in the following order, with $h=\Delta t/2$.
 
 $$
 \mathrm{cool}(h)\ \to\ \mathrm{conduct}(h)\ \to
@@ -55,11 +55,11 @@ $$
 \Delta m_i=\rho\Delta t(\bar A_+w_+-\bar A_-w_-)=\rho\Delta V_i.
 $$
 
-This is the **geometric conservation law**. The [hydro update](../rincewind/advance.py#L72-L86) uses the same swept volume in both Runge–Kutta stages.
+This is the **geometric conservation law**. [`hydro_step`](../rincewind/advance.py) uses the same swept volume in both Runge–Kutta stages.
 
 ### Reconstruct the gas on either side
 
-[Piecewise linear reconstruction](../rincewind/radial.py#L26-L68) (PLM) starts from the cell values $q_i=(\rho_i,v_i,P_i,X_{\mathrm{w},i})$. For each face at $x_f$ we write
+[`reconstruct`](../rincewind/radial.py) applies piecewise linear reconstruction (PLM) to the cell values $q_i=(\rho_i,v_i,P_i,X_{\mathrm{w},i})$. For each face at $x_f$ we write
 
 $$
 q_{i,f}=q_i+\delta q^{\mathrm{eq}}_{i,f}+\sigma_i(x_f-r_i).
@@ -77,7 +77,7 @@ This changes only the extrapolation to the face. The stored energy stays fixed.
 
 ### Solve in the face frame
 
-[The HLLC solver](../rincewind/riemann.py#L18-L50) sees velocities $v_L'=v_L-w$ and $v_R'=v_R-w$. It bounds the fan of waves by $s_L=\min(v_L'-c_L,v_R'-c_R)$ and $s_R=\max(v_L'+c_L,v_R'+c_R)$, where $c^2=\gamma P/\rho$. The two intermediate states share a contact speed $s_\ast$ and pressure $P_\ast$. Momentum conservation gives
+The Riemann solver [`hllc`](../rincewind/riemann.py) sees velocities $v_L'=v_L-w$ and $v_R'=v_R-w$. It bounds the fan of waves by $s_L=\min(v_L'-c_L,v_R'-c_R)$ and $s_R=\max(v_L'+c_L,v_R'+c_R)$, where $c^2=\gamma P/\rho$. The two intermediate states share a contact speed $s_\ast$ and pressure $P_\ast$. Momentum conservation gives
 
 $$
 P_\ast = P_L+\rho_L(s_L-v_L')(s_\ast-v_L')
@@ -86,7 +86,7 @@ $$
 
 If both bounding waves move in the same direction, the upwind state supplies the flux. Otherwise the sign of $s_\ast$ selects the intermediate state. The solver switches to the two-wave HLLE flux if the contact falls outside the open interval $(s_L,s_R)$ or $P_\ast\le0$.
 
-Let $(f_m',f_p',f_E')$ be the resulting mass, momentum and gas energy fluxes per unit area in the face frame. Transform the momentum and energy carried by each unit of mass back to the lab frame, then [add the potential energy and wind mass](../rincewind/radial.py#L86-L102).
+Let $(f_m',f_p',f_E')$ be the resulting mass, momentum and gas energy fluxes per unit area in the face frame. `hllc` transforms momentum and energy back to the lab frame. Then [`face_fluxes`](../rincewind/radial.py) adds the fluxes of potential energy and wind mass.
 
 $$
 \begin{aligned}
@@ -101,7 +101,7 @@ At a contact moving with the face, $f_m'=f_E'=0$ and $f_p'=P_\ast$. The mass flu
 
 ### Advance the cell and its neighbors
 
-Let $\mathcal L(U,x)$ denote the flux difference plus sources on the grid with faces $x$. Starting just after the first two thermal operations, [RK2](../rincewind/advance.py#L72-L86) predicts a state on the moved grid $y$ and averages the two rates,
+Let $\mathcal L(U,x)$ denote the flux difference plus sources on the grid with faces $x$. After the first two thermal operations, [`hydro_step`](../rincewind/advance.py) uses a second-order Runge–Kutta method (RK2). It predicts a state on the moved grid $y$ and averages the two rates,
 
 $$
 \begin{aligned}
@@ -115,7 +115,7 @@ The [boundary fluxes and radial impulse](outputs.md) use the same stage weights.
 
 ## How gravity and the boundaries enter
 
-Integrate the [geometric pressure term](physics.md#where-does-the-geometric-pressure-term-come-from) $2P/r$ and gravity $-\rho\,d\Phi/dr$ over the shell volume $dV=4\pi r^2\,dr$. Inside the halo $d\Phi/dr=v_{\mathrm{circ}}^2/r$, so the [radial momentum source](../rincewind/radial.py#L121-L149) apart from injection is
+Integrate the [geometric pressure term](physics.md#where-does-the-geometric-pressure-term-come-from) $2P/r$ and gravity $-\rho\,d\Phi/dr$ over the shell volume $dV=4\pi r^2\,dr$. Inside the halo $d\Phi/dr=v_{\mathrm{circ}}^2/r$, so [`rate`](../rincewind/radial.py) evaluates the following radial momentum source before we add wind injection,
 
 $$
 S_p=\int_{x_-}^{x_+}\left(8\pi rP-4\pi r\rho v_{\mathrm{circ}}^2\right)dr.
@@ -133,7 +133,7 @@ On a moving mesh the code uses the same mean areas in both terms, so the cancell
 
 **A stratified halo.** In local isothermal equilibrium, $d\ln P=-d\Phi/T_i$ with $T_i=P_i/\rho_i$. We use the factor $\exp(-\Delta\Phi/T_i)$ for the equilibrium changes in density and pressure at both faces and neighboring centers. The difference of the corresponding face pressure forces supplies the background part of $S_p$. A linear pressure perturbation contributes $\sigma_P[2V_i-r_i(A_+-A_-)]$, obtained by integrating $8\pi r\sigma_P(r-r_i)$.
 
-We [drop the isothermal extrapolation](../rincewind/radial.py#L58-L68) if the gas is supersonic in the frame of the galaxy, $v_i^2>\gamma T_i$, or if any of these potential differences exceeds $T_i$ in magnitude. We then evaluate the gravitational force as $F_g=-\rho_i v_{\mathrm{circ}}^2(\bar A_+-\bar A_-)/2$.
+[`halo_offsets`](../rincewind/radial.py) drops the isothermal extrapolation if the gas is supersonic in the frame of the galaxy, $v_i^2>\gamma T_i$, or if any of these potential differences exceeds $T_i$ in magnitude. We then evaluate the gravitational force as $F_g=-\rho_i v_{\mathrm{circ}}^2(\bar A_+-\bar A_-)/2$.
 
 **Why stop at Mach 1?** Write $H=T/(d\Phi/dr)$ for the scale height. In a steady flow with $H\ll r$, momentum and mass conservation give
 
@@ -143,7 +143,7 @@ $$
 
 Here $\mathcal M$ is the adiabatic Mach number if the gas does not radiate and the isothermal one if radiation fixes its temperature. We test the adiabatic value. The cold inflow at $S=10$ exceeds Mach 10, and switching to the isothermal test moved the contact by less than 0.05% at 512 cells. Below Mach 1 the gradient is closer to the hydrostatic $-1/H$ than to zero. Above it the pressure and density change only over a distance of order $r$. A hydrostatic extrapolation there changes the mass flux through a face by a fraction of about $\tfrac38(\Delta r/H)^2$. On an uneven mesh the error differs between neighboring faces and gas piles up. In the cold inflow at $S=10$, where $H=0.016r$, this error [moved the time of shell formation](../study/convergence.md#shell-formation-in-the-cold-inflow).
 
-The energy flux already carries $\Phi F_m$. Subtracting the change of $m_i\Phi_i$ gives the [power available to the gas](../rincewind/radial.py#L105-L118),
+The energy flux already carries $\Phi F_m$. [`halo_gravity`](../rincewind/radial.py) subtracts the rate of change of $m_i\Phi_i$ to find the power available to the gas,
 
 $$
 W=F_{m,-}(\Phi_--\Phi_i)-F_{m,+}(\Phi_+-\Phi_i)-m_i\dot\Phi_i.
@@ -151,7 +151,7 @@ $$
 
 The last term accounts for motion of the volume centroid. In cold supersonic gas, excess kinetic power $v_iF_g-W$ can consume the thermal energy in less than a cell crossing time. If it exceeds $E_{\mathrm{th}}|v_i|/\Delta r_i$, the solver adjusts the momentum source subject to $F_g\le0$. The energy flux stays fixed.
 
-**Physical boundaries.** Uniform runs reflect at the inner face and transmit at the outer one. In a [cooling flow](../rincewind/radial.py#L71-L102), supersonic accretion leaves freely. For subsonic accretion the Riemann problem against the steady inner state supplies the incoming acoustic characteristic. The sink cannot inject gas.
+**Physical boundaries.** [`face_fluxes` and `inflow_fluxes`](../rincewind/radial.py) set the boundary fluxes. Uniform runs reflect at the inner face and transmit at the outer one. In a cooling flow, supersonic accretion leaves freely. For subsonic accretion the Riemann problem against the steady inner state supplies the incoming acoustic characteristic. The sink cannot inject gas.
 
 At the outer face, let $(\rho_0,v_0,P_0)$ be the steady reservoir state. If the interior supplies pressure $P$ and the gas flows inward, imposing the reservoir entropy and mass flux gives $\rho=\rho_0(P/P_0)^{1/\gamma}$ and $v=\rho_0 v_0/\rho$. Outflow leaves freely.
 
@@ -171,7 +171,7 @@ bh=\int_{T_1}^{T_0}\frac{dT}{T^\alpha}
 \end{cases}
 $$
 
-Insert the lower temperature of the interval for $T_1$ to find the time to the next break. If there is time left, [`Cooling.cooled`](../rincewind/physics.py#L50-L73) continues down the table. It stops at $T_{\mathrm{cut}}$ and leaves colder gas alone. The shell radiates $C_i(T_0-T_1)$ over the whole cooling operation.
+Insert the lower temperature of the interval for $T_1$ to find the time to the next break. If there is time left, [`Cooling.cooled`](../rincewind/physics.py) continues down the table. It stops at $T_{\mathrm{cut}}$ and leaves colder gas alone. The shell radiates $C_i(T_0-T_1)$ over the whole cooling operation.
 
 ### Why a steady inflow needs special treatment
 
@@ -181,11 +181,11 @@ $$
 L_i=F_{E,-}-F_{E,+}=\dot M_{\mathrm{cf}}(B_+-B_-).
 $$
 
-Cooling a cell before advecting this power would change the pressure seen by the Riemann solver. In a wind-off control with a single power law, we [subtract $L_i$ from the hydro energy rate](../rincewind/advance.py#L77-L82) and [include it in both thermal half-steps](../rincewind/advance.py#L37-L54). The cooling operation in each half-step gives $C_i\Delta T=hL_i-\Delta E_{\mathrm{rad}}$.
+Cooling a cell before advecting this power would change the pressure seen by the Riemann solver. In a wind-off control with a single power law, [`hydro_step`](../rincewind/advance.py) subtracts $L_i$ from the energy rate. `thermal_step` adds the power back in both half-steps. The cooling operation in each half-step gives $C_i\Delta T=hL_i-\Delta E_{\mathrm{rad}}$.
 
-In hot cells the [reference inflow](../rincewind/inflow.py#L18-L33) sets a fixed weight on $V_i\rho_i^2\Lambda$ so its initial value equals $L_i$, including in a cell spanning the cutoff. For a nonzero slope the solver estimates the midpoint temperature using the net power and evaluates the loss there. The energy available above the cutoff, including $hL_i$, bounds the loss.
+In hot cells, [`reservoir`](../rincewind/inflow.py) sets a fixed weight on $V_i\rho_i^2\Lambda$ so its initial value equals $L_i$, including in a cell spanning the cutoff. For a nonzero slope the solver estimates the midpoint temperature using the net power and evaluates the loss there. The energy available above the cutoff, including $hL_i$, bounds the loss.
 
-The momentum update likewise reconstructs departures from the steady flow and uses the [difference of the steady momentum fluxes](../rincewind/radial.py#L135-L149) for its reference force. The unperturbed, nonconducting control then stays steady to roundoff. Perturbations still evolve. The [perturbation test](validation.md) follows a density enhancement as the inflow carries it inward.
+For momentum, [`rate`](../rincewind/radial.py) likewise reconstructs departures from the steady flow and uses the difference of the steady momentum fluxes for its reference force. The unperturbed, nonconducting control then stays steady to roundoff. Perturbations still evolve. The [perturbation test](validation.md) follows a density enhancement as the inflow carries it inward.
 
 ### Conduction between neighboring cells
 
@@ -195,7 +195,7 @@ $$
 G_{ij}^{\mathrm{bg}}=\frac{4\pi x_f^2}{(x_f-r_i)/k_i+(r_j-x_f)/k_j}.
 $$
 
-If either $k$ vanishes this contribution is zero. For [electron conduction](../rincewind/physics.py#L93-L119) we integrate the temperature dependence between the two cells,
+If either $k$ vanishes this contribution is zero. For electron conduction, [`conductance`](../rincewind/physics.py) integrates the temperature dependence between the two cells,
 
 $$
 G_{ij}^{\mathrm{cl}}=\frac{4\pi x_f^2\kappa_0}{r_j-r_i}
@@ -204,7 +204,7 @@ $$
 
 The last two factors approach $T_i^{5/2}$ as $T_j\to T_i$. We apply any [saturation limit](physics.md#where-does-heat-go) to this electron contribution and add it to $G_{ij}^{\mathrm{bg}}$.
 
-With the conductances fixed, define $(LT)_i=C_i^{-1}\sum_{j=i\pm1}G_{ij}(T_j-T_i)$. The [singly diagonally implicit Runge–Kutta scheme](../rincewind/physics.py#L122-L146) (SDIRK2) uses the same tridiagonal matrix in both stages, with $a=1-1/\sqrt{2}$,
+With the conductances fixed, define $(LT)_i=C_i^{-1}\sum_{j=i\pm1}G_{ij}(T_j-T_i)$. [`conduct`](../rincewind/physics.py) uses a singly diagonally implicit Runge–Kutta scheme (SDIRK2). Both stages use the same tridiagonal matrix with $a=1-1/\sqrt{2}$,
 
 $$
 \begin{aligned}
@@ -217,7 +217,7 @@ For a callable conductivity or Spitzer conduction, an implicit step of duration 
 
 ## Which cells need short steps?
 
-[`timestepper`](../rincewind/advance.py#L125-L163) limits the timestep by the speed of sound relative to the two moving faces,
+[`timestepper`](../rincewind/advance.py) calls `wave_limits` to compute the timestep limit from the signal speed relative to the two moving faces,
 
 $$
 \Delta t_{{\mathrm{wave}},i}=C_{\mathrm{CFL}}
@@ -234,15 +234,15 @@ The default limit is $f_i\le0.05$. After an accepted step of duration $\Delta t_
 
 Let $\delta t$ be the smallest cell limit. The candidate fine region covers all cells with limits below $2\delta t$ and, once a cold band forms, the swept gas and wind contact. Its interior spans `n//2` cells with thermal refinement and `n//3` otherwise. If the region fits outside the source with room for its buffers, and the exterior can advance at least $3\delta t$, the solver can take a large step of up to $16\delta t$. Otherwise the whole grid shares one step. Wind-off controls always use a shared step.
 
-1. **Predict the exterior.** [Merge the fine interior](../rincewind/advance.py#L185-L207) into one temporary shell, replacing $\sum_i m_i\Phi_i$ with $m_{\mathrm{merged}}\Phi(r_{\mathrm{merged}})$ to preserve the gas energy. Leave five overlap cells on each side between this shell and the two faces where the solutions will join.
-2. **Advance the fine region.** [Recompute the timestep](../rincewind/advance.py#L209-L243) until the interior and its overlap reach the exterior time. Five more guard cells on each side interpolate between old and predicted exterior states. All faces follow the same paths on both levels. Both levels use the physical $R_{\mathrm{t}}$ in $\Phi$, and only the physical boundary sees the reservoir.
+1. **Predict the exterior.** Inside `timestepper`, [`subcycle`](../rincewind/advance.py) merges the fine interior into one temporary shell, replacing $\sum_i m_i\Phi_i$ with $m_{\mathrm{merged}}\Phi(r_{\mathrm{merged}})$ to preserve the gas energy. Leave five overlap cells on each side between this shell and the two faces where the solutions will join.
+2. **Advance the fine region.** The inner function [`substep`](../rincewind/advance.py) recomputes the timestep until the interior and its overlap reach the exterior time. Five more guard cells on each side interpolate between old and predicted exterior states. All faces follow the same paths on both levels. Both levels use the physical $R_{\mathrm{t}}$ in $\Phi$, and only the physical boundary sees the reservoir.
 3. **Match the fluxes.** Replace the interior and overlap with their fine solution. At each joining face form the difference between the time integrals of the fine and predicted fluxes,
 
 $$
 \delta I=\sum_k F_{{\mathrm{fine}},k}\Delta t_k-F_{\mathrm{pred}}\Delta t.
 $$
 
-[Refluxing](../rincewind/advance.py#L245-L261) subtracts $\delta I$ from the exterior cell at the inner join and adds it to the exterior cell at the outer join. An excess outward flux leaves the first cell and enters the second. This correction includes potential energy, wind mass and [conducted heat](../rincewind/advance.py#L115-L122). Each conduction solve has insulated ends. Outward conduction through the inner join equals the heat lost by all cells to its left. At the outer join it equals the heat gained by all cells to its right.
+This correction is called **refluxing**. [`subcycle`](../rincewind/advance.py) subtracts $\delta I$ from the exterior cell at the inner join and adds it to the exterior cell at the outer join. An excess outward flux leaves the first cell and enters the second. The fluxes include potential energy and wind mass. `cuts` adds the conducted heat. Each conduction solve has insulated ends. Outward conduction through the inner join equals the heat lost by all cells to its left. At the outer join it equals the heat gained by all cells to its right.
 
 A failed synchronization discards both tentative updates and their history rows. The retry uses a single timestep for the whole mesh.
 
@@ -252,13 +252,13 @@ A failed synchronization discards both tentative updates and their history rows.
 
 *Schematic, not to scale.* Follow the ambient gas from right to left in the shock frame. It crosses the forward shock and cools on its way to the outer edge of the cold shell (green). At the inner edge (orange), conduction brings heat from the shocked wind. The dotted line marks the wind tracer contact, which can lie between the two thermal interfaces.
 
-The [fixed source](../rincewind/mesh.py#L26-L53) of a powered wind normally occupies $\lfloor N/4\rfloor$ logarithmically spaced cells in a cooling flow or $\max(2,\lfloor N/32\rfloor)$ uniform cells in a static atmosphere. The exterior faces can move. The swept fluxes carry gas across them without a separate remapping step.
+For the fixed source of a powered wind, [`grid`](../rincewind/mesh.py) normally allocates $\lfloor N/4\rfloor$ logarithmically spaced cells in a cooling flow or $\max(2,\lfloor N/32\rfloor)$ uniform cells in a static atmosphere. The exterior faces can move. The swept fluxes carry gas across them without a separate remapping step.
 
 ### Follow the wind tracer
 
-The [measured contact](../rincewind/mesh.py#L13-L19) $R_{\mathrm{cd}}$ is the outermost downward crossing of $X_{\mathrm{w}}=1/2$, interpolated between cell centroids. The saved `contact` is NaN if there is no crossing. A crossing inside $R_\star$ tells us little about the size of an external bubble.
+[`tracer_contact`](../rincewind/mesh.py) finds the contact radius $R_{\mathrm{cd}}$ as the outermost downward crossing of $X_{\mathrm{w}}=1/2$, interpolated between cell centroids. The saved `contact` is NaN if there is no crossing. A crossing inside $R_\star$ tells us little about the size of an external bubble.
 
-In a moving run, the [central face](../rincewind/mesh.py#L56-L83) $c=x_{\lfloor N/2\rfloor}$ follows the exterior contact. Let $a=|v_{\mathrm{cd}}|+c_s$ and let $\Delta r$ be the cell width just outside $c$. To correct drift over two local crossing times we request
+In a moving run, the central face $c=x_{\lfloor N/2\rfloor}$ follows the exterior contact. Let $a=|v_{\mathrm{cd}}|+c_s$ and let $\Delta r$ be the cell width just outside $c$. To correct drift over two local crossing times, [`follow_contact`](../rincewind/mesh.py) requests
 
 $$
 w_c=v_{\mathrm{cd}}+\operatorname{clip}\left(\frac{R_{\mathrm{cd}}-c}{\tau},-a,a\right),
@@ -269,11 +269,11 @@ The face can reverse direction. During launch and fallback we keep a buffer of $
 
 ### Follow the two thermal interfaces
 
-With `--field-cells` enabled, a [compressed layer](../rincewind/mesh.py#L144-L157) can take priority over the tracer. The mesh estimates the shock radius $R_s$ from the outer edge of the last cell outside the source with $X_{\mathrm{w}}<1/2$ and $\rho>1.1\rho_0(r)$. Here $\rho_0(r)$ is the undisturbed density at the current radius. This proxy can differ from the [shock located by the velocity and pressure jumps](outputs.md#identify-the-forward-shock).
+With `--field-cells` enabled, a compressed layer can take priority over the tracer. [`shell_bounds`](../rincewind/mesh.py) estimates the shock radius $R_s$ from the outer edge of the last cell outside the source with $X_{\mathrm{w}}<1/2$ and $\rho>1.1\rho_0(r)$. Here $\rho_0(r)$ is the undisturbed density at the current radius. This proxy can differ from the [shock located by the velocity and pressure jumps](outputs.md#identify-the-forward-shock).
 
 The mesh begins to follow the hot compression peak in swept gas when $\rho/\rho_0>4.1$ and the cooling time falls below the age. Once a dense band drops below $1.5T_{\mathrm{cut}}$, we select the band containing the largest compression among cold swept cells, including contiguous cold, dense wind material.
 
-While the band has a hot inner neighbor and ends inside the grid, the [central face](../rincewind/mesh.py#L368-L404) follows the inner temperature drop. The [second face](../rincewind/mesh.py#L413-L447) follows the outer temperature rise when it lies inside the swept gas. If the band ends at the shock proxy or the gas just outside it is cold, the second face targets the outer face of the compressed band. The inner edge keeps its Field spacing target through this transition. A limit on the closing speed protects the $\lfloor N/10\rfloor$ cells between the two faces.
+Inside `redistribute`, [`shell_motion`](../rincewind/mesh.py) sets the targets for two faces. While the band has a hot inner neighbor and ends inside the grid, the central face follows the inner temperature drop. The second face follows the outer temperature rise when it lies inside the swept gas. If the band ends at the shock proxy or the gas just outside it is cold, the second face targets the outer face of the compressed band. The inner edge keeps its Field spacing target through this transition. A limit on the closing speed protects the $\lfloor N/10\rfloor$ cells between the two faces.
 
 **Inner edge.** To estimate the Field length, balance conduction over a distance $\lambda_F$ against radiation just above the cutoff. Estimate the edge density using the pressure on the hot side,
 
@@ -284,7 +284,7 @@ $$
 \lambda_F=\frac{\sqrt{\kappa_{\mathrm{eff}}T_{\mathrm{cut}}^3/\Lambda(T_{\mathrm{cut}}^+)}}{P_{\mathrm{hot}}}.
 $$
 
-[The estimate](../rincewind/mesh.py#L165-L183) uses the combined conductivity at $T_{\mathrm{cut}}$, with the local temperature gradient for the Spitzer limiter. For a formed shell the target $h_F$ is the finer of the graded spacing at the current radius and $\lambda_F/N_F$, where $N_F$ is `--field-cells`.
+[`field_length`](../rincewind/mesh.py) uses the combined conductivity at $T_{\mathrm{cut}}$, with the local temperature gradient for the Spitzer limiter. For a formed shell the target $h_F$ is the finer of the graded spacing at the current radius and $\lambda_F/N_F$, where $N_F$ is `--field-cells`.
 
 **Postshock cooling layer.** Take the upstream state to be $(\rho_1,v_1)$. In a thin steady layer behind a shock moving at $V_s$, mass conservation gives $\rho_i(V_s-v_i)=\rho_1(V_s-v_1)$. Eliminate $V_s$ to estimate how far each cell's gas travels in one cooling time,
 
@@ -294,7 +294,7 @@ $$
 \frac{T_i}{(\gamma-1)\rho_i\Lambda(T_i)}.
 $$
 
-The mesh samples the upstream state two cells beyond the shock proxy where possible. The denominator floor bounds the speed estimate at weak compression. Let $N_c$ be the requested number of cells per cooling length (`--cooling-cells`). From the outer face $r_b$ of the cold band to $R_s$, the [requested spacing](../rincewind/mesh.py#L186-L205) is
+[`cooling_scales`](../rincewind/mesh.py) samples the upstream state two cells beyond the shock proxy where possible. The denominator floor bounds the speed estimate at weak compression. Let $N_c$ be the requested number of cells per cooling length (`--cooling-cells`). From the outer face $r_b$ of the cold band to $R_s$, `layer_spacing` requests
 
 $$
 h_i=\max\left(h_F,\min\left[
@@ -303,11 +303,11 @@ h_F+\frac{2.5(r_i-r_b)}{N_c}
 \right]\right).
 $$
 
-The three inner terms target the cooling length, keep cells across a slowly cooling layer and limit how rapidly spacing grows away from the cold gas. The floor $h_F$ limits the timestep cost. The [mesh](../rincewind/mesh.py#L352-L366) relaxes toward equal increments of $\int dr/h_i$. If the requested count exceeds the layer budget $N_{\mathrm{layer}}$, given by `n//4 - n//10 - n//32`, it scales up the spacings together, reserving a buffer ahead of the shock.
+The three inner terms target the cooling length, keep cells across a slowly cooling layer and limit how rapidly spacing grows away from the cold gas. The floor $h_F$ limits the timestep cost. The function [`cooling_layer`](../rincewind/mesh.py) inside `redistribute` sets target faces at equal increments of $\int dr/h_i$. If the requested count exceeds the layer budget $N_{\mathrm{layer}}$, given by `n//4 - n//10 - n//32`, it scales up the spacings together, reserving a buffer ahead of the shock.
 
 ### Resolve the conductive precursor
 
-When a forward shock pulls away from the cold gas, increasing $N_F$ can leave the spacing at the shock almost unchanged. With $\kappa=\rho D$, the optional [precursor refinement](../rincewind/mesh.py#L208-L290) looks for the outermost sharp compression of swept ambient gas. Across a candidate face $j$, velocity, pressure and density must decrease outward. Gas must enter supersonically and leave subsonically in the frame of the jump. This rejects a large velocity drop near the cold edge when a separate shock lies farther out. For overlapping stencils or a continuous decline in pressure and velocity, the mesh uses the largest velocity jump across the stencil. Two unresolved shocks can still merge. Parcel passages use the separate [shock diagnostic](outputs.md#identify-the-forward-shock).
+When a forward shock pulls away from the cold gas, increasing $N_F$ can leave the spacing at the shock almost unchanged. With $\kappa=\rho D$, [`precursor_scale`](../rincewind/mesh.py) looks for the outermost sharp compression of swept ambient gas. Across a candidate face $j$, velocity, pressure and density must decrease outward. Gas must enter supersonically and leave subsonically in the frame of the jump. This rejects a large velocity drop near the cold edge when a separate shock lies farther out. For overlapping stencils or a continuous decline in pressure and velocity, the mesh uses the largest velocity jump across the stencil. Two unresolved shocks can still merge. Parcel passages use the separate [shock diagnostic](outputs.md#identify-the-forward-shock).
 
 In a steady, strong shock the upstream temperature excess decays over roughly
 
@@ -327,7 +327,7 @@ Set `--precursor-cells` to $N_p>0$ to request spacing $\ell_{\rm pre}/N_p$ on bo
 
 The target band begins at least one thermal length plus $\max(0.25,1/N_p)\ell_{\rm pre}$ behind the jump. Its inner end must clear both the cold gas and its tracking face. A retreating shock can cross into the coarser cooling layer while the grid adjusts. Where the radial extent and cell budget allow, the mesh reserves up to one more thermal length behind the jump. This extra buffer uses at most half the remaining gap to the shell and leaves at least as many fine cells ahead as behind.
 
-The forward shock can move inward while the cold shell expands. The gas can then cross the moving grid faster than it enters the shock. To [move the fine band](../rincewind/mesh.py#L311-L332), let $w_j^{(0)}$ be the mesh velocity at the jump due to shell motion alone. Use the faster of the two crossing speeds,
+The forward shock can move inward while the cold shell expands. The gas can then cross the moving grid faster than it enters the shock. Let $w_j^{(0)}$ be the mesh velocity at the jump due to shell motion alone. To move the fine band, `motion` inside [`redistribute`](../rincewind/mesh.py) uses the faster of the two crossing speeds,
 
 $$
 u_{\rm move}=\max\left(V_{\rm fs}-v_1,\ \left|v_{j+2}-w_j^{(0)}\right|\right).
@@ -339,7 +339,7 @@ For a convergence test hold $N_F$, $N_c$ and the physical parameters fixed while
 
 ### Resolve the initial inflow
 
-A separate option, [`--inflow-cells`](../rincewind/mesh.py#L86-L141), concentrates faces near the radius $r_c$ where the undisturbed inflow reaches $T_{\mathrm{cut}}$. For $N_{\mathrm{in}}$ cells per inflow cooling length the target is
+With `--inflow-cells`, [`inflow_focus`](../rincewind/mesh.py) concentrates faces near the radius $r_c$ where the undisturbed inflow reaches $T_{\mathrm{cut}}$. For $N_{\mathrm{in}}$ cells per inflow cooling length the target is
 
 $$
 \Delta r\simeq\frac{|v_r|T_{\mathrm{cut}}}
@@ -350,6 +350,6 @@ The concentration extends from $0.94r_c$ to $1.22r_c$ with tapered edges and use
 
 With precursor refinement enabled, the inflow concentration can otherwise pull the future outer shell face beyond the shock before a shell forms. Starting at launch, we preserve the grading out to that face or the inner taper of the inflow concentration, whichever comes first. We leave half the logarithmic core width for the taper. The inflow keeps its original cell allowance, taken gradually from the remaining exterior mesh.
 
-This option also works without conduction and on a [stationary grid](../rincewind/mesh.py#L26-L53). For a `--fixed` comparison omit `--field-cells`. The fixed exterior of a powered run is logarithmic in a cooling flow and uniform in a static atmosphere. A wind-off control starts with logarithmic spacing throughout.
+[`grid`](../rincewind/mesh.py) can also apply this option without conduction and on a stationary mesh. For a `--fixed` comparison omit `--field-cells`. The fixed exterior of a powered run is logarithmic in a cooling flow and uniform in a static atmosphere. A wind-off control starts with logarithmic spacing throughout.
 
 > **Conservation and resolution need separate checks.** The swept volume fixes how much gas a moving face collects, and refluxing makes both neighbors use the same integrated flux. The finite cell budget can still leave the cooling layer unresolved. Scale both thermal targets with $N$ and [check the actual widths](validation.md), including $\ell_i/\Delta r_i$ and the number of cells across the warm layer.

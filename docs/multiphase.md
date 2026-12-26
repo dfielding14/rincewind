@@ -10,7 +10,7 @@ Pass `clouds` to [`simulate`](../rincewind/wind.py) to evolve both phases on the
 
 - Keep the default rates below, try a [different exchange law](cloud-laws.md) or [supply a Python function](cloud-api.md). All use the same transfer of momentum, energy and tracer mass.
 - [Launch several cloud sizes](cloud-sizes.md) and let each class accelerate separately.
-- Allow [fragmentation and coagulation](population.md) to change the cloud number at fixed mass. Each launch class has a single mean size per cell.
+- With a single launch mass, allow [fragmentation and coagulation](population.md) to change cloud number at fixed total mass. Multiple launch classes require `population="fixed"`.
 - Predict [absorption profiles](absorption.md) or [emission as a function of radius and velocity](emission.md) from a saved frame. Compare [rates inferred from the blue wing](inference.md) with the actual cold mass flux through the grid.
 
 Both phases use the same [flow tube](geometry.md) when you set `geometry`. Check which [projections](projections.md) the area law permits. You can also switch on [turbulent heat transport](turbulence.md). Its evolved gas variance is separate from `f_turb`, which sets the mixing speed at each cloud surface.

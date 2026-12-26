@@ -20,11 +20,13 @@ run = bubble(sonic=.1, energy=50., speed=5., n=64, end=.5, frames=10,
              clouds=clouds, moving_budgets=True)
 
 print("Total cold mass by launch class", run["cold_classes"][-1, :, :, 0].sum(axis=1))
-print("Peak cloud volume fraction", run["cloud_filling"].max())
+print("Peak sampled cloud volume fraction", run["cloud_filling"].max())
 print("Largest moving budget error / injection", max(check_budgets(run).values()))
 ```
 
-In `bubble`, $S$ selects a cooling inflow through the tube. Power is in units of the inflow mass rate times the square of the circular speed. The hot injection rate follows from power and speed. `clouds.mdot` supplies additional cold mass per unit time. The two `weights` divide that mass between the launch classes. These choices are illustrative.
+In [`bubble`](running.md#set-the-wind-relative-to-the-inflow), `sonic` sets $S=R_{\mathrm{sonic}}/R_\star$ for the cooling inflow through the tube. Power is in units of the inflow mass rate times the square of the circular speed. The hot injection rate follows from power and speed. `clouds.mdot` supplies additional cold mass per unit time in code units.
+
+**Did the clouds gain mass?** The two `weights` split the cold supply equally. By $t=0.5$ we have injected $0.02\times0.5/2=0.005$ mass units in each class. The final masses on the grid are about 0.0100 and 0.0087. Both classes have gained mass from the diffuse gas. Check the [cloud budgets](outputs.md#account-for-cold-clouds) to separate exchange from losses through the boundaries.
 
 ## Which combinations work?
 
@@ -33,9 +35,10 @@ In `bubble`, $S$ selects a cooling inflow through the tube. Power is in units of
 | How does collimation change the wind? | [Flow tube](geometry.md) with analytic or measured area | Inflow also depends on area. Compare `injection[2]` when holding absolute power fixed. |
 | How much heat crosses the resolved shell? | [Turbulent transport](turbulence.md), `shell_cells` and [moving budgets](outputs.md#follow-moving-boundaries) | Turbulence replaces constant diffusivity. Test the driving scale, shock guard, spacing and timestep. |
 | How much cold gas survives? | [Cloud exchange](multiphase.md) and [launch classes](cloud-sizes.md) | Check filling, pressure balance, radiative losses and kinetic energy removed when clouds share a velocity. |
-| What can I see from Earth? | [Absorption and emission](projections.md) | For a tube, only the intrinsic emission and a central absorption ray are defined. Off-axis viewing needs a three-dimensional shape. |
-| Can cooling gas ionize the inflow? | [Starlight and cooling radiation](radiation.md), [oxygen](radiation-oxygen.md) | Reprocess a spherical wind. Check the photon budget, cumulative heating and time between snapshots. |
-| How much light escapes a cloudy wind? | [Cloud shielding](radiation-clouds.md) and [line scattering](radiation-lines.md) | Both require a sphere. Cloud ionization may be fixed or in hydrogen equilibrium. Line scattering requires the lower-state population and a choice of aperture. |
+| What can I see from Earth? | [Absorption and emission](projections.md) | A tube gives intrinsic emission and absorption along a central ray. Off-axis viewing needs a three-dimensional shape. |
+| Can cooling gas ionize the inflow? | [Starlight and cooling radiation](radiation.md), [oxygen](radiation-oxygen.md) | Use a spherical, single-fluid wind with `face_budgets=True` to track accretion. Check the photon budget, cumulative heating and time between snapshots. |
+| How much ionizing light escapes a cloudy wind? | [Cloud shielding](radiation-clouds.md) or [direct starlight along the tube axis](radiation-axis.md) | Choose fixed ion fractions or stationary hydrogen balance. A sphere gives total escape. A tube gives transmission along one ray from a central point source. |
+| How much light returns to the aperture after absorption? | [Resonant scattering and fluorescence](radiation-lines.md) | Use a spherical wind with clouds. Specify the lower-state population and the aperture. |
 
 The photons change the predicted ionization and spectra. They do not change the pressure or the cooling of the calculated wind. A pressure-confined cloud can exchange mass with the gas and radiate at its surface. The turbulent diffusivity models heat transport through the **resolved** gas. Decide which interfaces each model represents before using both in one calculation.
 
@@ -43,8 +46,8 @@ The photons change the predicted ionization and spectra. They do not change the 
 
 1. [`bubble`](../rincewind/bubble.py) sets the cooling inflow. [`simulate`](../rincewind/wind.py) assembles the mesh, injection and initial state and requests snapshots.
 2. [`advance`](../rincewind/advance.py) moves cell faces and evolves the diffuse gas. In each snapshot, `q` contains density, velocity, pressure and wind mass fraction. `U` contains cell integrals of mass, momentum, energy including the potential and wind mass. Turbulent variables have their own output keys.
-3. [`multiphase`](../rincewind/multiphase.py) couples the gas to the [cold streams](../rincewind/cold_flow.py). In `cold_classes` the first four fields have the same meaning as in `U`. The fifth is cloud number. Fragmentation and coagulation change that number within a class. Two clouds from the same class share one velocity per cell. Different classes keep their own velocities.
-4. [Check conservation](outputs.md#close-the-budgets), then compare resolutions. If a cold layer barely spans a few cells, do not interpret its mass or temperature as a resolved measurement. The [entropy test](entropy.md) can constrain numerical mixing in a spherical wind with heat exchange disabled.
+3. [`multiphase`](../rincewind/multiphase.py) couples the gas to the [cold streams](../rincewind/cold_flow.py). The five fields in `cold_U` are mass, radial momentum, energy (kinetic, potential and cloud enthalpy), wind mass and count. A single launch mass allows [fragmentation and coagulation](population.md). `Sizes` requires `population="fixed"` and saves each class separately in `cold_classes`. Each class has its own velocity per cell.
+4. [Check conservation](outputs.md#close-the-budgets), then compare resolutions. If a cold layer barely spans a few cells, do not interpret its mass or temperature as a resolved measurement. For a single-fluid wind with heat exchange disabled, the [entropy test](entropy.md) can constrain numerical mixing.
 5. Give the wind physical units and construct an observable. [`Units`](../rincewind/observables.py) takes length in kpc, velocity in km/s and mass in solar masses. `units.to_radiation(X=.75, mu=.62)` passes the same scales to the radiation code. Compare with a measurement through the same aperture and in the same velocity bins.
 
 ## Two short investigations

@@ -8,13 +8,17 @@ After absorbing a Si II 1260 photon, an ion can return to the ground state or em
 
 ## Compute one pair
 
-Supply a coupled wind `run` or an open NumPy archive. These scales and abundances are illustrative. Use `Units` from `rincewind.observables`, with scales in kpc, km/s and solar masses.
+Here is a spherical wind like the one in the [cloud size experiment](cloud-scale.md). You can replace `run` with an open NumPy archive. These scales and abundances are illustrative. Use `Units` from `rincewind.observables`, with scales in kpc, km/s and solar masses.
 
 ```python
 import numpy as np
+from rincewind.bubble import bubble
+from rincewind.clouds import Clouds
 from rincewind.observables import Units
 from rincewind.radiation.resonance import SI1260, SI1526, resonance
 
+clouds = Clouds(mdot=.2, velocity=.3, mass=1.e-5, temperature=.5 * 10**-1.5)
+run = bubble(.1, 50., 5., n=64, end=1., frames=20, clouds=clouds)
 edges = np.arange(-550., 551., 5.)
 x = resonance(run, edges, frame=-1, pair=SI1260, units=Units(.5, 100., 1.e7),
               X=1/1.4, mu=.61, ion_per_h=3.2e-6,

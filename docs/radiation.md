@@ -69,7 +69,7 @@ print("Photoheat / initial thermal energy in the band", heat/thermal)
 
 ## Choose the physical scales and spectra
 
-`rad.evolve` also accepts an open archive or the dictionary returned by `simulate` or `bubble`. A cooling flow needs `inner_flux` to account for accretion. Run with `face_budgets=True` in Python or `--moving-budgets` for a powered wind on the command line. An archive with a cloud population or a nonspherical flow tube cannot use the single-phase ion advection.
+`rad.evolve` also accepts an open archive or the dictionary returned by `simulate` or `bubble`. A cooling flow needs `inner_flux` to account for accretion. Enable `face_budgets=True` in Python or `--face-budgets` on the command line for both the wind and its control. In a powered wind, `--moving-budgets` also saves these fluxes. An archive with a cloud population or a nonspherical flow tube cannot use the single-phase ion advection.
 
 **Units.** If a code length, speed and mass correspond to $L$, $v$ and $M$ in cgs, one time unit is $L/v$ and one energy unit is $Mv^2$. Use scales appropriate to your cooling law. With helium abundance $y=n_{\rm He}/n_{\rm H}$,
 

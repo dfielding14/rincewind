@@ -8,6 +8,7 @@ The area $A(r)$ sets a cell's volume $V=\int A\,dr$ and center $r_i=\int rA\,dr/
 | --- | --- | --- |
 | [Intrinsic emission](emission.md) per cell | `shell_luminosity` | `shell_luminosity` |
 | Emission in annuli and velocity bins | `emission` | Requires a spatial model and viewing angle |
+| [Ionizing starlight](radiation-axis.md) | Point source or [distributed light](radiation-clouds.md) | Direct light along the central ray from a point source |
 | [Absorption](absorption.md) | Central or offset ray, or centered disk, with optional far side | Central near-side ray with `view="axis"` |
 | [Local and inferred rates](inference.md) | `snapshot_rates`, optionally for a sector | `snapshot_rates` with `view="axis"` and an explicit `omega` |
 

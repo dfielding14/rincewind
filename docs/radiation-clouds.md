@@ -11,14 +11,14 @@ Both methods keep wind temperatures, densities and dynamics fixed.
 
 ## Read a coupled wind
 
-In a checkout with cloud dynamics enabled, generate a small spherical wind archive.
+Use `output/cloud-short.npz` from the [cloud restart example](multiphase.md), or generate it with the following command if you have not run that example.
 
 ```sh
 python -m rincewind.bubble .1 50 5 --n 32 --clouds .001 .3 1e-5 .01 \
     --end .03 --frames 3 --out output/cloud-short.npz
 ```
 
-Open that archive in a checkout containing `rincewind.radiation`. The unit scales in `radiation.Units` are in cm, cm/s and g. The line projection tools' `observables.Units` uses kpc, km/s and solar masses.
+The scales in `radiation.Units` are in cm, cm/s and g. If you already have a set of `observables.Units` for a line calculation, use `units.to_radiation(X=1/1.4, mu=.61)` for the same length, speed and mass scales.
 
 ```python
 import numpy as np
