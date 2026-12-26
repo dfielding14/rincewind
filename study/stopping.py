@@ -12,6 +12,7 @@ import numpy as np
 
 from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow
 from rincewind.mesh import shell_bounds
+from rincewind.physics import GAMMA
 from rincewind.radial import centers, volumes
 
 CADENCE = .0125
@@ -19,6 +20,8 @@ FIRST = 3.
 COMMON = 6.25
 WINDOW = 1.
 DIFFUSIVITIES = (1.e-4, 1.e-3)
+MARGIN = .8
+PROFILE_TOL = .01
 
 
 def schedule(speed, rout=100.):
@@ -85,6 +88,7 @@ def _profiles(w, c):
     t = w["t"]
     proxy, shell = np.zeros(t.size), np.zeros(t.size, bool)
     leading = np.fmax.reduce(w["parcel_shock_radius"], initial=1.)
+    edge_frames, edge_peak = 0, 0.
     used = 0.
     for run in (w, c):
         touched = (np.isfinite(run["parcel_t_shock"]) | np.isfinite(run["parcel_t_source"])
@@ -101,9 +105,23 @@ def _profiles(w, c):
         r, s = np.log(centers(x)), np.log(centers(y))
         rho, p = (np.exp(np.interp(r, s, np.log(col))) for col in ref[:, ::2].T)
         v = np.interp(r, s, ref[:, 1])
-        excess = np.maximum.reduce((abs(q[:, 0]/rho-1), abs(q[:, 2]/p-1),
-                                    abs(q[:, 1]-v)/np.maximum(1., abs(v)), q[:, 3]))
-        disturbed = (x[:-1] >= 1.) & (excess > .01)
+        deficit = 1.-q[:, 0]/rho
+        acoustic = np.maximum(abs(q[:, 2]/p-1), abs(q[:, 1]-v)/np.maximum(1., abs(v)))
+        disturbed = ((x[:-1] >= 1.) &
+                     ((abs(deficit) > PROFILE_TOL) | (acoustic > PROFILE_TOL) | (q[:, 3] > PROFILE_TOL)))
+        # The last cell has a one-sided reconstruction. With subsonic
+        # inflow it can lose density relative to the balanced control even
+        # with no outgoing wave. Require agreement with the outermost
+        # control sample inside this wider cell and bound the discrepancy
+        # at the centroid. No other cell or front gets this allowance.
+        if (PROFILE_TOL < deficit[-1] <= 2*PROFILE_TOL
+                and MARGIN*x[-1] <= x[-2] < y[-2]
+                and q[-1, 0] >= (1.-PROFILE_TOL)*ref[-1, 0]
+                and -np.sqrt(GAMMA*q[-1, 2]/q[-1, 0]) < q[-1, 1] < 0. and v[-1] < 0.
+                and acoustic[-1] <= PROFILE_TOL and q[-1, 3] <= 1.e-10 and not disturbed[-2]):
+            disturbed[-1] = False
+            edge_frames += 1
+            edge_peak = max(edge_peak, float(deficit[-1]))
         if t[i] >= t[-1]-WINDOW and disturbed.any():
             quiet = False
         _, a, b, j = shell_bounds(q, rho, w["cooling"][0, 0], np.searchsorted(x, 1.), xp=np)
@@ -112,7 +130,7 @@ def _profiles(w, c):
         leading = max(leading, front, x[1:][disturbed].max(initial=0.))
         used = max(used, w["ambient_accreted"][i] + _mass_at(x, q, front),
                    c["ambient_accreted"][i] + _mass_at(y, ref, 1.))
-    return proxy, shell, quiet, float(leading), float(used/w["parcel_edges"][-1])
+    return proxy, shell, quiet, float(leading), float(used/w["parcel_edges"][-1]), edge_frames, edge_peak
 
 
 def _motion(t, radius, sonic, name, events, speed=None):
@@ -169,13 +187,13 @@ def assess(wind, control, *, cadence=CADENCE):
         raise ValueError(f"t={end} is not a scheduled review age")
 
     recent = t >= end-WINDOW
-    proxy, shell, quiet, leading, used = _profiles(w, c)
+    proxy, shell, quiet, leading, used, edge_frames, edge_peak = _profiles(w, c)
     # outward is the net loss through both boundaries. The recorded inner
     # flux points to increasing radius, so add it back before differencing.
     f, g = (np.diff(run["outward"]+run["inner_flux"], axis=0)/cadence for run in (w, c))
     boundary = float(np.max(abs(f-g)/np.maximum(abs(g), m0)))
     guards, events = [], []
-    if leading >= .8*rout or any(np.isfinite(a["parcel_t_exit"]).any() for a in (w, c)):
+    if leading >= MARGIN*rout or any(np.isfinite(a["parcel_t_exit"]).any() for a in (w, c)):
         guards.append("outer boundary margin")
     if boundary > .01:
         guards.append("outer flux differs from control")
@@ -228,6 +246,7 @@ def assess(wind, control, *, cadence=CADENCE):
                 cadence=cadence, guards=guards, events=events, confined=bool(confined),
                 emerged=bool(np.any(w["contact"] > 1.)), escape=escape, storage=storage, settled=bool(settled),
                 quiet_exterior=bool(quiet), leading_radius=leading, boundary_difference=boundary,
+                edge_density_advisory_frames=edge_frames, edge_density_advisory_peak=edge_peak,
                 label_fraction=used, eligible_labels=int(eligible.sum()), eligible_mass=float(dm[eligible].sum()),
                 young_labels=int(young.sum()), young_mass=float(dm[young].sum()))
 
