@@ -17,7 +17,7 @@ python -m rincewind.bubble .1 50 5 --flared 1.5 --n 32 --clouds .2 .3 1e-5 .0158
 import numpy as np
 from rincewind.observables import Units
 from rincewind.radiation import blackbody, groups
-from rincewind.radiation.axis import axis_transmission
+from rincewind.radiation.axis import axis_transmission, hydrogen_floor
 
 units = Units(length_kpc=.5, velocity_kms=100., mass_msun=1.e7)
 gas = units.to_radiation(X=1/1.4, mu=.61)
@@ -26,6 +26,7 @@ stars = blackbody(bins, 4.e4, 1.e53)  # photons/s over all directions, 13.6 eV t
 
 with np.load("output/cloud-tube.npz") as wind:
     light = axis_transmission(wind, gas, bins, stars, ionization="hydrogen")
+    print("Minimum allowed transmission", hydrogen_floor(wind, gas, bins, stars))
 
 print("Chance the central ray hits a cloud", light["covering"])
 print("Fraction of photons transmitted along the axis",
@@ -47,3 +48,24 @@ Use `frame=0` for the first snapshot. `energy` gives group energies in eV. `emit
 The diffuse density and pressure in `q` already use the tube volume $V=\int A(r)\,dr$. In a temporary spherical shell of volume $V_s$, the code scales each class's cold mass and count by $V_s/V$. This preserves cloud size, number per volume and expected hits along $\Delta r$. The star's flux still dilutes as $1/r^2$ because the tube walls do not guide the photons.
 
 For prescribed fractions this mapping is exact for the mean transmission of the [Poisson cloud model](radiation-clouds.md#how-cloud-size-enters). Clouds must be dilute and small compared with the local tube width. Changing the opening angle while keeping all local densities and cloud sizes fixed leaves this ray unchanged. Extended sources, diffuse cooling light and scattering require information about other rays and are excluded.
+
+## A limit from covering and recombinations
+
+How faint can the direct beam get, even if the sizes of the neutral cores are unknown? The function `hydrogen_floor` gives a **lower bound** on transmission integrated over the supplied bands. It assumes that hydrogen is the only absorber and is in stationary balance. It does not apply to arbitrary fixed ion fractions, an ionization front sweeping up neutral gas, or additional opacity from dust, helium or metals.
+
+Consider one cell. Measure all photon rates per steradian as fractions of the initial stellar rate per steradian. Each absorbed photon ionizes one atom. Neither phase can absorb more photons than it would recombine if fully ionized. The maximum rates $R_h$ and $R_c$ follow by integrating $\alpha n_{\rm H}^2 r^2\,dr$ through the cell, with a factor of cloud volume fraction for $R_c$. Here $\alpha$ is the recombination coefficient and $n_{\rm H}$ is the hydrogen density **inside** the phase. Divide both integrals by the stellar rate per steradian.
+
+Independently, let $g$ and $c$ bound transmission from below if only one of the two opacities were applied.
+
+- For the hot gas, $g = \exp[-n_{\rm H}\,\sigma_{\max}\Delta r\,\alpha/(\alpha+C)]$. The neutral fraction cannot exceed its collisional equilibrium value. $C$ is the impact ionization coefficient and $\sigma_{\max}$ is the largest H I cross section of any illuminated group.
+- Even opaque clouds leave a fraction $c = e^{-\lambda}$ of rays clear, where $\lambda$ is the expected number of hits. For each class the code also limits the absorbing area of a cloud by the sum of its hydrogen atoms' cross sections.
+
+Start at the inner face with $b=1$. For each successive cell, set
+
+$$
+b_{\rm next}=\max(bgc,\ bg-R_c,\ bc-R_h,\ b-R_h-R_c).
+$$
+
+The first term follows from attenuation by the two opacities. For the second term, first account for the hot opacity alone. For the *same* hot opacity, adding clouds can only reduce the number of photons absorbed by hot gas. It removes at most $R_c$ photons. The third term exchanges the roles of the phases and the fourth uses both recombination limits. Each term increases with $b$, so inserting a lower bound at the inner face still gives a lower bound at the outer face.
+
+At fixed mass, subdividing clouds increases the area they present to the beam. Their maximum recombination rate stays the same. If the starburst supplies many more photons than both phases can recombine, even complete coverage cannot make the wind opaque.

@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose
 
 from rincewind.geometry import Flared, describe
 from rincewind.radiation import M_H, Units, cloud_transport, hydrogen_transport
-from rincewind.radiation.axis import axis_transmission
+from rincewind.radiation.axis import axis_transmission, hydrogen_floor
 
 
 UNITS = Units(1.e20, 1.e7, 1.4*M_H*1.e60)
@@ -73,3 +73,21 @@ class AxisTransmission(unittest.TestCase):
         args[0]["cold_classes"][1, 0, 0, 4] = 0.
         with self.assertRaisesRegex(ValueError, "mass and count"):
             axis_transmission(*args, STARS)
+
+    def test_hydrogen_floor_has_both_limits(self):
+        data = wind(Flared(.3, .5))
+        previous = 0.
+        for strength in (.01, 1., 100., 1.e6):
+            args = (data, UNITS, BINS, STARS*strength)
+            floor = hydrogen_floor(*args)
+            ray = axis_transmission(*args, ionization="hydrogen")
+            actual = ray["transmitted_per_sr"].sum()/ray["emitted_per_sr"].sum()
+            self.assertGreaterEqual(floor, previous)
+            self.assertLessEqual(floor, actual+1.e-9)
+            previous = floor
+        self.assertGreater(previous, .99999)
+        # In the faint limit the clouds are opaque and the hot gas is nearly transparent.
+        self.assertGreater(hydrogen_floor(data, UNITS, BINS, STARS*.01), .99*(1.-ray["covering"]))
+        self.assertEqual(hydrogen_floor(data, UNITS, [1., 2.], [1.e50]), 1.)
+        with self.assertRaises(ValueError):
+            hydrogen_floor(data, UNITS, BINS, 0.*STARS)
