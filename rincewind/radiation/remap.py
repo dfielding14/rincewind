@@ -42,16 +42,36 @@ def advection(data):
     return injection, sink
 
 
-def remap(fractions, mass, new_mass, added, sink, wind, reservoir):
+def _edge_shift(x, width):
+    """Limited change from each donor's mass midpoint to its outer face."""
+    left, mid, right = x[:-2], x[1:-1], x[2:]
+    ratio = width[1:-1] / (width[:-2] + 2*width[1:-1] + width[2:])
+    change = (right-left) * ratio[:, None]
+
+    # Keep both reconstructed faces inside the local extrema. Scaling all
+    # columns together preserves the sum of the fractions for each element.
+    bound = np.maximum(0., np.minimum(mid-np.minimum(left, right), np.maximum(left, right)-mid))
+    scale = np.ones_like(change)
+    np.divide(bound, abs(change), out=scale, where=bound < abs(change))
+    shift = np.zeros_like(x)
+    shift[1:-1] = np.clip(change*scale.min(axis=1, keepdims=True), -bound, bound)
+    return shift
+
+
+def remap(fractions, mass, new_mass, added, sink, wind, reservoir, *, order=1):
     """Mix injected wind, remove accreted gas, then fill the new shells in order.
 
     Rows of fractions hold one ion fraction per column, with the same elemental
     abundances in all gas. Wind and reservoir are single rows. Masses use a
     common unit. Added is the mass supplied to each old shell in this interval.
     Gas remaining outside the new grid leaves, and any shortfall enters from
-    the outer reservoir. This first-order reconstruction cannot recover flux
-    reversals or mixing within an output interval.
+    the outer reservoir. By default the fractions are constant in each
+    donor. Order 2 uses limited linear profiles in enclosed mass, with
+    constant end cells. Neither option can recover flux reversals or
+    mixing within an output interval.
     """
+    if order not in (1, 2):
+        raise ValueError("Remap order must be 1 or 2")
     mass, new_mass, added = (np.asarray(m, np.longdouble) for m in (mass, new_mass, added))
     sink = np.longdouble(sink)
     if (mass.ndim != 1 or new_mass.ndim != 1 or added.shape != mass.shape
@@ -59,8 +79,11 @@ def remap(fractions, mass, new_mass, added, sink, wind, reservoir):
             or not np.isfinite(np.r_[mass, new_mass, added]).all() or not 0 <= sink < np.inf):
         raise ValueError("Expected positive shell masses and nonnegative injection and sink")
 
-    remaining = np.r_[mass+added, np.inf]
-    mixed = (mass[:, None]*fractions + added[:, None]*wind) / remaining[:-1, None]
+    width = mass+added
+    remaining = np.r_[width, np.inf]
+    mixed = (mass/width)[:, None]*fractions + (added/width)[:, None]*wind
+    if order == 2:
+        shift = _edge_shift(mixed, width)
     donors = np.vstack((mixed, reservoir))
     j = 0
     while sink >= remaining[j]:
@@ -74,7 +97,13 @@ def remap(fractions, mass, new_mass, added, sink, wind, reservoir):
     for i, needed in enumerate(new_mass):
         while needed > 0:
             overlap = min(needed, remaining[j])
-            result[i] += overlap * donors[j]
+            mean = donors[j]
+            if order == 2 and j < mass.size:
+                # A linear profile averages to its value at the overlap
+                # midpoint. The donor's faces are at offsets -1 and +1.
+                offset = 1 - (2*remaining[j]-overlap)/width[j]
+                mean = mean + offset*shift[j]
+            result[i] += overlap * mean
             needed -= overlap
             remaining[j] -= overlap
             if remaining[j] == 0:

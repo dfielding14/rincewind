@@ -41,6 +41,58 @@ class RemapTests(unittest.TestCase):
                     [1., 1.e-20, 1.e-20, 1.], [0., 0., 0.], 0., STRIPPED, NEUTRAL)
         np.testing.assert_allclose(out, [NEUTRAL, trace, trace, SINGLE], rtol=2.e-15, atol=0.)
 
+    def test_linear_profile_on_irregular_grid(self):
+        # Keep the end cells intact since they use constant reconstruction.
+        mass = np.array([.5, 2., 1., .5, 4.])
+        new = np.array([.5, 1.5, 1.25, .75, 4.])
+
+        def profile(width):
+            label = (width.cumsum()-.5*width) / width.sum()
+            ions = NEUTRAL + label[:, None]*(.5*(SINGLE+STRIPPED)-NEUTRAL)
+            return np.column_stack((ions, label))  # Include a passive tracer.
+
+        x = profile(mass)
+        out = remap(x, mass, new, mass*0., 0., x[0], x[-1], order=2)
+        np.testing.assert_allclose(out, profile(new), rtol=2.e-15)
+        np.testing.assert_allclose(new @ out, mass @ x, rtol=2.e-15)
+
+    def test_limited_nine_stage_profile(self):
+        # The centered slope alone would make stage 0 negative in the wide cell.
+        mass = np.array([.25, 4., .75, 1.])
+        x = np.zeros((4, 9))
+        x[:, 0] = [0., .001, .65, 0.]
+        x[:, 1] = [.1, .2, .3, .25]
+        x[:, -1] = 1-x[:, :2].sum(axis=1)
+        new = np.repeat(mass/8, 8)
+        out = remap(x, mass, new, mass*0., 0., x[0], x[-1], order=2)
+        self.assertTrue(np.all(out >= 0))
+        self.assertTrue(np.all(out <= x.max(axis=0)))
+        np.testing.assert_allclose(out.sum(axis=1), 1., rtol=2.e-15)
+        np.testing.assert_allclose(new @ out, mass @ x, rtol=2.e-15)
+
+    def test_accretion_through_a_linear_donor(self):
+        # The inner quarter of the middle cell accretes. Its remaining
+        # ionized fraction varies linearly from 3/8 to 3/4.
+        x = [NEUTRAL, .5*(NEUTRAL+STRIPPED), STRIPPED]
+        out = remap(x, np.ones(3), [.75, 1., 1.25], np.zeros(3), 1.25,
+                    STRIPPED, NEUTRAL, order=2)
+        np.testing.assert_array_equal(out, [(7*NEUTRAL+9*STRIPPED)/16, STRIPPED, NEUTRAL])
+
+    def test_steady_front_on_oscillating_mesh(self):
+        mass = np.ones(32)
+        shifted = np.r_[.5, mass[1:-1], 1.5]
+        ionized = .5*(1-np.tanh((np.arange(32)-15.5)/2.))
+        initial = NEUTRAL + ionized[:, None]*(STRIPPED-NEUTRAL)
+
+        def diffusion(order):
+            x = initial
+            for _ in range(10):
+                for a, b in [(mass, shifted), (shifted, mass)]:
+                    x = remap(x, a, b, mass*0., 0., STRIPPED, NEUTRAL, order=order)
+            return abs(x-initial).sum()
+
+        self.assertLess(diffusion(2), .25*diffusion(1))
+
     def test_source_volume_and_accreted_mass(self):
         data = dict(t=[1., 2., 3.], rsrc=3., source=[26., 0., 100., 26.], sonic=.5,
                     edges=[[1., 2., 3., 4.]]*3, inner_flux=[[-1., 0.], [-3., 0.], [-4., 0.]])
