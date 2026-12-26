@@ -106,6 +106,7 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--conductivity`, `--diffusivity` | Both `0` | Background conductivity $\kappa$ and mixing coefficient $D$, giving $\kappa+\rho D$ |
 | `--spitzer`, `--saturation` | Both `0` | Coefficient of $T^{5/2}$ and flux limiter $\phi$. Bare `--saturation` sets $\phi=0.3$ and requires positive `--spitzer` |
 | `--history` | Off | Write a step history beside the archive, with suffix `.hst` |
+| `--moving-budgets` | Off | Record [mass and energy transfers](outputs.md#follow-moving-boundaries) through the hot wind, cold shell and tracer contact, plus the source and boundary fluxes. Requires a powered wind |
 | `--overwrite` | Off | Allow replacement of the requested archive and history |
 
 In Python, `history="output/flow.hst"` replaces any existing history at that path. Set `face_budgets=True` to record boundary and source fluxes. For a timestep check, reduce `thermal_limit` from `.05` or set `subcycle_enabled=False` to advance all cells together. The optional `progress(t, steps, seconds)` callback runs at each output, including the initial state.

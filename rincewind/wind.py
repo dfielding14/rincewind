@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
 from .checkpoint import load, lock, save
 from .cli import common_options, run_and_save
@@ -71,7 +72,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, perturb=None, parcel_edges=None,
-             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
+             face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
@@ -80,13 +81,18 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
     face_budgets records cumulative fluxes toward increasing radius at the sink
-    and (when powered) the source edge. progress(t, steps, seconds) runs on the
+    and (when powered) the source edge. moving_budgets adds the hot wind, cold
+    shell and exterior contact budgets and enables face_budgets for winds.
+    progress(t, steps, seconds) runs on the
     host at each output, including the initial state after compilation.
     checkpoint is a folder from checkpoint.claim(). Outputs already saved there are
     read instead of computed. bubble() claims the folder for you. checkpoint_minutes
     also saves between outputs, once this much time has passed since the last save.
     """
     off = mdot == pdot == power == 0
+    if moving_budgets and off:
+        raise ValueError("Moving budgets require a powered wind")
+    face_budgets = face_budgets or moving_budgets
     if not (np.isfinite([mdot, pdot, power]).all()
             and (off or (mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)))):
         raise ValueError("Use all-zero injection or positive wind mass and energy with 0 <= pdot <= sqrt(2 mdot power)")
@@ -130,6 +136,9 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     gravity = (vc, rout)
     state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
+    if moving_budgets:
+        start = int(jnp.count_nonzero(src[:, 0]))
+        state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference))
     if face_budgets:
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
@@ -157,6 +166,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             snapshot["inner_flux"] = state.budgets[0]
             if not off:
                 snapshot["launch_flux"] = state.budgets[1]
+        if moving_budgets:
+            snapshot.update(budgets.snapshot(state.moving, state.x, state.U, vc, rout))
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})

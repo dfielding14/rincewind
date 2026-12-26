@@ -66,6 +66,59 @@ By $t=0.7$ the wind has supplied $0.700$ energy units and the gas has radiated $
 
 Use `np.diff(a["launch_flux"][:, 2]) / np.diff(a["t"])` on such an archive for the mean power crossing the source edge, including enthalpy, kinetic and potential energy, and conduction. [`source_balance`](../rincewind/diagnostics.py) checks mass, energy and wind mass inside that edge and returns the radiative losses there.
 
+## Follow moving boundaries
+
+For a powered wind, add `--moving-budgets` to either command or pass `moving_budgets=True` to `simulate` or `bubble`. This also enables the source and boundary integrals. Use `face_budgets=True` alone for the wind-off control. The [budget reader](../rincewind/budgets.py) returns **integrals over successive output intervals**. Divide by `dt` for rates.
+
+This small cooling-flow example exercises the diagnostics at modest resolution.
+
+```sh
+.venv/bin/python -m rincewind.bubble 10 10 8 --n 192 --end 1.5 --frames 120 \
+    --diffusivity 1e-3 --inflow-cells 1 --field-cells 1 --cooling-cells 8 \
+    --precursor-cells 1 --parcels 256 16 --moving-budgets --out output/wind-with-budgets.npz
+```
+
+```python
+import numpy as np
+from rincewind.budgets import check_budgets, region_budget
+
+with np.load("output/wind-with-budgets.npz") as a:
+    print(check_budgets(a))
+    shell = region_budget(a, "shell")
+    hot = region_budget(a, "hot")
+    ok = shell["persistent"]
+    print("Ambient mass gain rate", (shell["ambient"] / shell["dt"])[ok])
+    print("Conductive power into the inner shell face",
+          (shell["inner"]["heat"] / shell["dt"])[ok])
+```
+
+The shell follows the contiguous cold, dense cells selected by the [mesh](../rincewind/mesh.py). The hot region extends inward from the shell through contiguous subsonic wind with wind fraction above $1/2$ and $T\ge1.5T_{\rm cut}$. The contact region extends from the source edge to the face at the outermost downward crossing of wind fraction $1/2$ outside the source. Its radius can differ from the interpolated `contact`. A missing region has zero width. The contact can persist without a cold shell.
+
+Transfers are positive toward larger radii at **both** faces. For each region the changes satisfy
+
+$$
+\Delta M = M_{\rm inner}-M_{\rm outer},\qquad
+\Delta E = E_{\rm inner}-E_{\rm outer}-E_{\rm rad}.
+$$
+
+Mass is split into wind and ambient gas. Energy includes thermal, kinetic and gravitational energy. Each face's energy integral includes conductive heat, pressure work, transported kinetic and potential energy, and a remainder called enthalpy that includes numerical diffusion. The work and kinetic split is approximate during HLLE fallback. Check `hlle_fraction` for its time fraction. `check_budgets` reports the maximum absolute discrepancy across snapshots for total mass, wind mass and energy, scaled by the wind mass or mechanical energy injected over the full run. It checks the regions and every source-to-face inventory against the independent launch integrals.
+
+At each accepted synchronization the solver integrates through the moving faces at the previous indices, using the fine fluxes on a subcycled patch. Radiation belongs to cells between those indices. It then locates the boundaries again and accounts for cells gained or lost at that instant. For an advancing outer face the added cells enter with a negative outward transfer and positive $P\,\Delta V$ work. The `sweep_*` entries isolate this change of index and are already included in each transfer. Check them before interpreting inward ambient transfer at the inner shell face as evaporation. Look for sustained exchange with a resolved front, outward heat supply and returning enthalpy.
+
+Use `persistent` to exclude intervals with a missing region, formation, disappearance or disjoint replacement. For the hot region, `fed` also requires adjacent supersonic outward wind at every accepted synchronization in the interval. This is a proxy for a reverse shock. Where both checks pass, `retention_proxy` gives $(\Delta E_{\rm th}+W_{\rm outer})/(\dot E_{\rm w}\Delta t)$ from the flux balance. Elsewhere it is NaN. The [confinement criterion](../paper/wind.tex#L336-L398) compares this estimate of $f_b$ with $\dot M_{\rm sh} v_c^2/(2\dot E_{\rm w})$ using **all** shell mass. Apply it only near force balance at nearly fixed radius with a pressure-supported bubble of nearly uniform pressure and steady exterior stress. It predicts the change in force there. An inward net force can already be driving fallback.
+
+The raw arrays use five faces in order of source edge, hot inner edge, shell inner edge, shell outer edge and tracer contact. The contact can lie on either side of a shell edge. All transfers, losses and counts are cumulative from launch.
+
+| Array | Shape | Columns or meaning |
+| --- | --- | --- |
+| `moving_faces` | $(n_t,5)$ | Instantaneous face indices into `edges` |
+| `moving_content` | $(n_t,5,6)$ | Instantaneous source-to-face mass, wind mass, total, thermal, kinetic and potential energy |
+| `moving_ale` | $(n_t,5,8)$ | Moving mesh mass, wind mass, hydro energy including potential, work, kinetic and potential energy, HLLE duration, conducted heat |
+| `moving_sweep` | $(n_t,5,6)$ | Transfers from index changes in the first six columns of the same order |
+| `moving_radiated` | $(n_t,5)$ | Radiation between the source and each face |
+| `moving_resets` | $(n_t,3)$ | Interruptions for the hot region, shell and contact region |
+| `moving_unfed` | $(n_t,)$ | Synchronizations without a hot region fed by supersonic wind |
+
 ## Read the timestep history
 
 Add `--history` to the [first run](getting-started.md) to create `output/fast.hst` alongside the archive. When repeating a run, use a fresh output name or follow the [overwrite rules](running.md#shared-options). Omitting `--history` leaves any older history untouched. In Python, `history="output/fast.hst"` replaces that file. Checkpoint runs cannot write a history.

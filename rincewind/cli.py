@@ -11,6 +11,8 @@ from .checkpoint import atomic
 def common_options(parser):
     """Shared CLI options for the dimensional and scaled wind sources."""
     parser.add_argument("--fixed", action="store_true", help="Use a stationary reference grid")
+    parser.add_argument("--moving-budgets", action="store_true",
+                        help="Integrate mass and energy across hot-wind, shell and contact boundaries")
     for key in ("end", "cfl", "conductivity"):
         parser.add_argument("--"+key, type=float)
     parser.add_argument("--diffusivity", type=float, help="El-Badry D in kappa_mix = rho D")

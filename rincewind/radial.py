@@ -68,10 +68,11 @@ def halo_offsets(q, phi, face_phi):
     return offset, dphi, hydrostatic
 
 
-def inflow_fluxes(flux, lo, hi, outer):
+def inflow_fluxes(flux, lo, hi, outer, *, probes=None, sample=None):
     # A rarefaction at a subsonic sink must not draw gas out of the excised region.
     wall = jnp.array([0., lo[0, 2], 0.])
-    flux = flux.at[0].set(jnp.where(flux[0, 0] > 0., wall, flux[0]))
+    closed = flux[0, 0] > 0.
+    flux = flux.at[0].set(jnp.where(closed, wall, flux[0]))
     # Prescribe inflow mass and entropy. The interior supplies the pressure.
     rho, speed, p = outer
     pressure = hi[-1, 2]
@@ -80,10 +81,19 @@ def inflow_fluxes(flux, lo, hi, outer):
     v = mass/density
     energy = mass * (.5*v*v + GAMMA/(GAMMA-1)*pressure/density)
     incoming = jnp.array([mass, mass*v+pressure, energy])
-    return flux.at[-1].set(jnp.where(hi[-1, 1] < 0., incoming, flux[-1]))
+    inflow = hi[-1, 1] < 0.
+    flux = flux.at[-1].set(jnp.where(inflow, incoming, flux[-1]))
+    if probes is None:
+        return flux
+    face_p, face_v, hlle = sample
+    sink = (probes == 0) & closed
+    supply = (probes == len(lo)) & inflow
+    face_p = jnp.where(sink, wall[1], jnp.where(supply, pressure, face_p))
+    face_v = jnp.where(sink, 0., jnp.where(supply, v, face_v))
+    return flux, (face_p, face_v, hlle & ~(sink | supply))
 
 
-def face_fluxes(lo, hi, area, w, face_phi, reservoir):
+def face_fluxes(lo, hi, area, w, face_phi, reservoir, *, probes=None):
     """Solve at each moving face and advect potential energy and wind mass."""
     left = jnp.vstack((lo[0]*jnp.array([1., -1., 1., 1.]), hi))
     right = jnp.vstack((lo, hi[-1]))
@@ -93,13 +103,24 @@ def face_fluxes(lo, hi, area, w, face_phi, reservoir):
         sound = jnp.sqrt(GAMMA*lo[0, 2]/lo[0, 0])
         ghost = jnp.where(lo[0, 1] < -sound, lo[0, :3], reservoir.inner)
         left = left.at[0, :3].set(jnp.where(lo[0, 1] <= 0., ghost, left[0, :3]))
-    flux = hllc(left[:, :3], right[:, :3], w, GAMMA)
+    flux = hllc(left[:, :3], right[:, :3], w, GAMMA, probes=probes)
+    if probes is not None:
+        flux, sample = flux
     if reservoir is not None:
-        flux = inflow_fluxes(flux, lo, hi, reservoir.outer)
+        if probes is None:
+            flux = inflow_fluxes(flux, lo, hi, reservoir.outer)
+        else:
+            flux, sample = inflow_fluxes(flux, lo, hi, reservoir.outer, probes=probes, sample=sample)
         right = right.at[-1, 3].set(0.)
     flux = flux.at[:, 2].add(flux[:, 0] * face_phi)
     fraction = jnp.where(flux[:, 0] >= 0., left[:, 3], right[:, 3])
-    return area[:, None] * jnp.column_stack((flux, flux[:, 0]*fraction))
+    F = area[:, None] * jnp.column_stack((flux, flux[:, 0]*fraction))
+    if probes is None:
+        return F
+    pressure, velocity, hlle = sample
+    mass = F[probes, 0]
+    return F, jnp.column_stack((pressure*w[probes]*area[probes], .5*mass*velocity**2,
+                               mass*face_phi[probes], hlle))
 
 
 def halo_gravity(q, x, area, w, *, r, vc, F, dphi):
@@ -118,8 +139,14 @@ def halo_gravity(q, x, area, w, *, r, vc, F, dphi):
     return jnp.where(fast, jnp.minimum(0., limit/jnp.where(fast, v, 1.)), gravity_force)
 
 
-def rate(q, x, area, w, gravity, reservoir):
-    """Fluxes and geometric sources on a spherical moving mesh."""
+def rate(q, x, area, w, gravity, reservoir, *, probes=None):
+    """Fluxes and geometric sources on a spherical moving mesh.
+
+    Optional face indices add columns for pressure work, kinetic and potential
+    energy flux, and an HLLE indicator. The first three are outward powers.
+    Subtract them from the hydro energy flux to obtain transported enthalpy
+    including numerical diffusion.
+    """
     r = centers(x)
     vc, rt = gravity
     phi = potential(r, vc, rt)
@@ -130,7 +157,9 @@ def rate(q, x, area, w, gravity, reservoir):
     else:
         offset, dphi, hydrostatic = halo_offsets(q, phi, face_phi)
     lo, hi, dp = reconstruct(q, x, r, offset)
-    F = face_fluxes(lo, hi, area, w, face_phi, reservoir)
+    F = face_fluxes(lo, hi, area, w, face_phi, reservoir, probes=probes)
+    if probes is not None:
+        F, extra = F
 
     # Integral of 8 pi r P - 4 pi r rho vc^2. For steady accretion the
     # reference force is the jump in ram plus thermal momentum flux.
@@ -146,4 +175,4 @@ def rate(q, x, area, w, gravity, reservoir):
         force += jnp.where(hydrostatic, 0., gravity_force)
     force += moment * dp
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)
-    return rhs, F, force
+    return (rhs, F, force) if probes is None else (rhs, F, force, extra)
