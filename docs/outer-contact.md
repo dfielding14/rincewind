@@ -31,7 +31,9 @@ The first warm cell must reach the shell temperature threshold. Compare the **se
 
 The dense side of the contact can extend into the first warm cell. Follow the larger logarithmic density drop across faces $b$ and $b+1$. Thus the selected face is $b+1$ when $\rho_b^2>\rho_{b-1}\rho_{b+1}$, otherwise $b$.
 
-Compute the HLLC contact velocity from the usual reconstruction on the four cells around the selected face. Reject an invalid star state. Bring the target for this face to its present position before limiting mesh relaxation speeds. Then adjust its velocity to the predicted contact speed. Both corrections grow linearly in face index from zero at $k$ to full strength at the selected face and taper smoothly to zero before the outermost swept face. Reject a correction that would reverse the order of the target faces. The hydrodynamic timestep still accounts for mesh motion.
+Compute the HLLC contact velocity from the usual reconstruction on the four cells around the selected face. Reject an invalid star state. Bring the target for this face to its present position before limiting mesh relaxation speeds. Then adjust its velocity to the predicted contact speed. Both corrections grow linearly in face index from zero at $k$ to full strength at the selected face and taper smoothly to zero before the outermost swept face.
+
+If the wind tracer catches up with the selected contact, cells between them can become arbitrarily thin even while the grid stays ordered. Release the fit if an affected cell's current or requested width is at most one tenth of the width requested by the ordinary shell mesh. This lets the ordinary mesh reopen the interval. The fraction is a numerical safeguard. It can change how much gas crosses the interface. The hydrodynamic timestep still accounts for mesh motion.
 
 ## What remains free to change?
 
@@ -51,5 +53,7 @@ Start the example wind above from launch with `Turbulence(mixing=0.)` so the ent
 | 256 | Contact fit | 42.52 | 1.06 |
 | 512 | Original | 104.59 | 39.54 |
 | 512 | Contact fit | 40.15 | 0.00 |
+| 1,024 | Original | 126.79 | 62.44 |
+| 1,024 | Contact fit | 40.46 | 0.00 |
 
-A control with the fit enabled and the selection thresholds set too high to activate gave 94.02 and 101.56 units of cold mass. This indicates the scale of launch sensitivity in these runs. A zero deficit over one interval is a weak test. At 512 cells the fitted run still fails the bound for some other starting times. The fit also changes the heat flux through the shell when turbulence is active, especially by restoring pressure balance and opening the shock guard on the outer side. It does not calibrate the turbulence model.
+A control with the fit enabled and the selection thresholds set too high to activate gave 94.02, 101.56 and 126.93 units of cold mass. This indicates the scale of launch sensitivity in these runs. A zero deficit over one interval is a weak test. At 512 and 1,024 cells some earlier starting times give deficits of 1.92 and 3.88 in the same final bands. The fit also changes the heat flux through the shell when turbulence is active, especially by restoring pressure balance and opening the shock guard on the outer side. It does not calibrate the turbulence model.

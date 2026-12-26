@@ -75,6 +75,22 @@ class OuterContact(unittest.TestCase):
         w = jnp.linspace(0., 1., self.n+1)
         np.testing.assert_array_equal(fit.velocity(w), w)
 
+    def test_release_contact_before_a_tracer_cell_collapses(self):
+        # The ramp would leave just 2% of the requested first width.
+        first = (self.target[self.b]-self.x[self.b]) / (.98*(self.b-self.k))
+        narrow = self.target.at[self.k+1].set(self.x[self.k]+first)
+        # The current mesh can also lag a well-spaced target.
+        squeezed = self.x.at[self.k+1].set(self.x[self.k]+.02*jnp.diff(self.x)[self.k])
+        w = jnp.linspace(0., 1., self.n+1)
+        for x, target in [(self.x, narrow), (squeezed, self.target)]:
+            self.assertTrue(np.all(np.diff(x) > 0.) and np.all(np.diff(target) > 0.))
+            fit = propose(x, self.q, target, self.a, self.b, self.shock, .01, self.gravity)
+            np.testing.assert_array_equal(fit.target, target)
+            np.testing.assert_array_equal(fit.velocity(w), w)
+        # A thin cell outside the ramp does not release this contact.
+        self.x = self.x.at[1].set(self.x[0]+.02*jnp.diff(self.x)[0])
+        self.assertEqual(self.fit(self.q).weight[self.b], 1.)
+
     def test_true_cooling_front_can_advance(self):
         # The reference is nearly isochoric on this short time interval.
         # With Lambda=B/sqrt(T), d(T**1.5/rho)/dt=-B above the cutoff.

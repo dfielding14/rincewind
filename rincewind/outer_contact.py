@@ -67,8 +67,12 @@ def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10.):
     down = jnp.clip((b+wing-i)/wing, 0., 1.)
     weight = up*down*down*(3.-2.*down)
     desired = target+weight*(x[b]-target[b])
-    # Fit positions before limiting relaxation velocities. Fitting only
-    # the velocities can squeeze a neighbor into a much thinner shell.
-    valid &= resolved & jnp.all(jnp.diff(desired) > 0.)
+    # The tracer can catch up with the contact, especially with scalar
+    # entrainment. Ordered targets alone allow a cell to collapse and
+    # stall the CFL step. Let the ordinary mesh reopen the interval.
+    dx = jnp.diff(target)
+    touched = (weight[1:] > 0.) | (weight[:-1] > 0.)
+    valid &= resolved & jnp.all(jnp.diff(desired) > .1*dx)
+    valid &= jnp.all(~touched | (jnp.diff(x) > .1*dx))
     return Fit(jnp.where(valid, desired, target), b, jnp.where(valid, speed, 0.),
                jnp.where(valid, weight, 0.))
