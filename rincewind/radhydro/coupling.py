@@ -1,0 +1,153 @@
+"""Exchange energy and radial momentum between a plasma and its radiation."""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import charge, exchange, rays
+from .gas import primitive_gas
+from ..physics import GAMMA
+
+
+class Field(NamedTuple):
+    flux: jax.Array        # angle-integrated photons/cm²/s in each group
+    lost: jax.Array        # bolometric power per shell
+    absorbed: jax.Array    # energy per second absorbed per shell
+    force: jax.Array       # radial force per shell
+    photons: jax.Array     # external, wind, absorbed, escaping rates per group
+    stored: tuple | None = None
+    shielded: jax.Array | float = 0.
+
+
+def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
+              stored=None, dt=None, screen=None):
+    """Find the field of the current gas. Each absorbed photon gives E and E mu/c."""
+    number = (x*net.weight)*rho[:, None]
+    k = number @ net.sigma
+    pairs = number*(grid.volume*ne)[:, None]
+    loss = jnp.sum(pairs*charge.linear(net.power, at), axis=1)
+    wind = charge.spectrum(net, at, pairs) if self_light else jnp.zeros_like(k)
+    sources = grid.source[:, None]*stars + wind
+    opacity = k if screen is None else k+screen
+    light = rays.transport(chords, opacity, sources, background, stored, dt)
+    shielded = 0. if screen is None else (screen*light.path).sum(axis=0)
+    absorbed = k*light.path
+    force = (k*light.radial) @ (net.photon/rays.C)
+    outer = jnp.pi*grid.area[-1]*background
+    budget = jnp.stack((stars+outer, wind.sum(0), absorbed.sum(0), light.escaped))
+    return Field(light.path/grid.volume[:, None], loss, absorbed @ net.photon,
+                 force, budget, light.stored, shielded)
+
+
+def dark(grid, net, rho, pressure, x, curve):
+    """Collisional equilibrium with an optional cooling curve per n_H squared."""
+    zero = jnp.zeros_like(x)
+    y, error = charge.at_pressure(net, rho, pressure, x, (zero, zero))
+    ne, T = charge.thermal(net, rho, pressure, y)
+    if curve is None:
+        at = charge.interval(net.logT, T)
+        loss = ne*rho*jnp.sum(y*net.weight*charge.linear(net.power, at), axis=1)
+    else:
+        loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T), *curve, left=0.)
+    n, k = len(T), len(net.photon)
+    field = Field(jnp.zeros((n, k)), grid.volume*loss, jnp.zeros(n),
+                  jnp.zeros(n), jnp.zeros((4, k)))
+    return y, field, error, 0
+
+
+def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
+                background, stored=None, screen=None):
+    """Iterate opacity, emissivity and photo rates to a consistent photon field."""
+    ne0, T0 = charge.thermal(net, rho, pressure, x)
+    at0 = charge.interval(net.logT, T0)
+    transient = options.mode == "nei"
+    frequency = 1/dt if transient else 1.e-40
+    up = ne0[:, None] * charge.linear(net.impact, at0)
+
+    def other(population, at):
+        if net.exchange is None:
+            return None
+        number = (population*net.weight)*rho[:, None]
+        return exchange.reactions(net.exchange, number, at)
+
+    def iterate(incident, extra, count, memory=None):
+        rates = charge.photo(net, incident)
+        if transient:
+            # Freeze T and n_e during this short, implicit chemistry step.
+            y = charge.advance(net, x, ne0, at0, rates, dt, extra)
+            ne, at, error = ne0, at0, 0.
+        else:
+            y, error = charge.at_pressure(net, rho, pressure, x, rates, extra)
+            ne, T = charge.thermal(net, rho, pressure, y)
+            at = charge.interval(net.logT, T)
+        field = radiation(grid, net, chords, rho, y, ne, at,
+                          stars, background, options.self_light, stored, dt, screen)
+        # Bound both the sensitivity of ion fractions and the photon dose.
+        # For slow reactions dt limits the response even if rates vary rapidly.
+        change = abs(field.flux-incident) @ net.sigma.T
+        error = jnp.maximum(error, jnp.max(change/(frequency+up+rates[0]+rates[1])))
+        opacity = (y*net.weight) @ net.sigma
+        mismatch = (opacity*abs(field.flux-incident)) @ net.photon
+        dose = (opacity*field.flux) @ net.photon
+        scale = pressure/(rho*dt)
+        error = jnp.maximum(error, jnp.max(mismatch/jnp.minimum(dose+1.e-3*scale, .002*scale)))
+        updated = other(y, at)
+        if updated is not None:
+            change = abs(extra[0]-updated[0])+abs(extra[1]-updated[1])
+            scale = (frequency+up+rates[0]+rates[1]+extra[0]+extra[1]
+                     + ne[:, None]*charge.linear(net.alpha, at))
+            error = jnp.maximum(error, jnp.max(change/scale))
+            field = field._replace(lost=field.lost+grid.volume*updated[2])
+            if not transient:
+                # In cool gas the partners can alternately gain and lose
+                # an electron. Accelerate only a slow equilibrium solve.
+                balance = charge.imbalance(net, y, ne, at, rates)
+                error = jnp.maximum(error, jnp.max(balance))
+                gate = jnp.where(balance > options.field_tol, 0., options.field_tol)
+                pair = updated[:2]
+                residual = tuple(a-b for a, b in zip(pair, extra[:2]))
+                if memory is not None:
+                    mixed = jax.lax.cond(
+                        count >= 8,
+                        lambda: exchange.extrapolate(pair, residual, memory, scale, gate),
+                        lambda: pair)
+                    updated = (*mixed, updated[2])
+                memory = pair, residual
+        return y, field, error, updated, memory, count
+
+    def repeat(previous):
+        _, light, _, extra, memory, count = previous
+        return iterate(light.flux, extra, count+1, memory)
+
+    first = iterate(flux, other(x, at0), 1)
+    limit = 20 if transient else 1200
+
+    def again(y):
+        return (y[2] > options.field_tol) & (y[-1] < limit)
+
+    y, field, error, _, _, count = jax.lax.while_loop(again, repeat, first)
+    return y, field, error, count
+
+
+def update(grid, net, U, ions, y, dt, field, transient):
+    """Apply the same absorption and emission to the gas and light ledgers."""
+    mass = U[:, 0]
+    new = mass[:, None]*y
+    binding = (new-ions) @ net.binding
+    impulse = field.force*dt
+    radiant = (field.absorbed-field.lost)*dt
+    # The equilibrium controls assign instantaneous fractions. The NEI
+    # model instead pays for every change in ionization potential energy.
+    energy = radiant-binding if transient else radiant
+    after = U.at[:, 1].add(impulse).at[:, 2].add(energy)
+    kinetic = impulse*(U[:, 1]+.5*impulse)/mass
+    thermal = primitive_gas(grid, U)[:, 2]*grid.volume/(GAMMA-1)
+    change = jnp.max(abs(energy-kinetic)/thermal)
+    if transient:
+        charge_change = abs((new-ions) @ net.electrons) / (mass*net.nuclei.sum())
+        change = jnp.maximum(change, jnp.max(charge_change))
+    projected = 0. if transient else binding.sum()
+    budget = jnp.array([dt*field.lost.sum(), dt*field.absorbed.sum(),
+                        impulse.sum(), kinetic.sum(), projected])
+    return after, new, change, budget
