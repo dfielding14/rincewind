@@ -24,7 +24,7 @@ class SphericalTransfer(unittest.TestCase):
     def test_radial_inward_crosses_cavity(self):
         # Half the photons hit the absorbing shell, cross the empty cavity
         # and traverse the same shell on the opposite side.
-        field = transport([1., 3., 4.], [[.7], [0.]], [0.], [[0.], [1.]])
+        field = transport([1., 3., 4.], [[.7], [0.]], [0.], [[0.], [1.]], rays=0)
         self.assertAlmostEqual(field.escaped[1, 0], .5*(1+np.exp(-2*.7*2)))
         self.assertAlmostEqual(.7*field.path[1, 0, 0], 1-field.escaped[1, 0])
 
@@ -54,6 +54,40 @@ class SphericalTransfer(unittest.TestCase):
         R = 1.e20
         field = transport([0., R], [[0., 1.e-40]], [0., 0.], [[1., 1.]], rays=2)
         assert_allclose(field.path[1], .75*R, rtol=1.e-14)
+
+    def test_grazing_rays_in_thin_emitting_layer(self):
+        # For a transparent emitting shell, integrate L(p)^2 / 2 over
+        # projected area and divide by shell volume. L is the chord length
+        # inside the gas, excluding the cavity. Grazing rays matter greatly.
+        b = 1.e20
+        for thickness in (1.e-4, 1.e-8, 1.e-12):
+            a = b * (1-thickness)
+            D = (b-a)*(b+a)
+            volume = 4*np.pi/3*(b-a)*(b*b+b*a+a*a)
+            u = np.arcsinh(a/np.sqrt(D))
+            exact = np.pi*D**2/volume * (1 + u + np.expm1(-4*u)/4)
+            for rays, tolerance in ((2, 1.e-4), (4, 1.e-8)):
+                field = transport([a, b], [[0.]], [0.], [[1.]], rays=rays)
+                assert_allclose(field.path[1, 0, 0], exact, rtol=tolerance)
+
+    def test_distributed_starlight(self):
+        # Transparent uniform sphere. Distributed and point stars with
+        # equal photon rates have different mean path lengths, 3R/4 and R.
+        distributed = transport([0., 2.], [[0.]], [[1.]], [[2.]])
+        point = transport([0., 2.], [[0.]], [1.], [[2.]])
+        assert_allclose(distributed.path[:, 0, 0], [1.5, 3.])
+        assert_allclose(point.path[:, 0, 0], [2., 3.])
+
+        # Distinguish the sources even when each emits in several shells.
+        x = [0., 1., 2.]
+        k = np.array([[1., .1], [.5, .2]])
+        stars, cooling = np.array([[2., 3.], [1., 0.]]), np.array([[0., 1.], [2., 4.]])
+        for rays in (0, 2):
+            field = transport(x, k, stars, cooling, rays=rays)
+            combined = transport(x, k, [0., 0.], stars + cooling, rays=rays)
+            assert_allclose(field.path.sum(axis=0), combined.path[1])
+            assert_allclose(field.escaped + (k*field.path).sum(axis=1),
+                            [stars.sum(axis=0), cooling.sum(axis=0)])
 
     def test_conservation_per_source_and_group(self):
         # Thin shocked layers, transparent and opaque groups, and a central hole.
