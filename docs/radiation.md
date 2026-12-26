@@ -1,4 +1,4 @@
-[Manual](README.md) · [Trace oxygen](radiation-oxygen.md) · [Light passing through clouds](radiation-clouds.md)
+[Manual](README.md) · [Coupled winds](radhydro.md) · [Trace oxygen](radiation-oxygen.md) · [Light passing through clouds](radiation-clouds.md)
 
 # Can cooling gas ionize the wind?
 

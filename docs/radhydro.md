@@ -1,0 +1,136 @@
+[Manual](README.md) · [Analyze a saved wind](radiation.md) · [Cluster example](../examples/ionizing_cluster.py)
+
+# Evolve a wind and its ionizing light
+
+Use `rincewind.radhydro` for spherical, single-phase gas. Each shell carries its own moving gas and ion populations. The ions determine the opacity and emission. Absorbed light changes the populations, pressure and radial momentum in the next gas step. A useful question is whether gas at $10^5$ K still contains the ions made near the much hotter injection region.
+
+This solver uses **cgs units and fixed shells**. The [dimensionless bubble solver](running.md) has different initial conditions and mesh options. To calculate the ionization of a bubble without changing its trajectory, use the [archive reader](radiation.md).
+
+## Start with hydrogen
+
+Run `python examples/ionizing_cluster.py` from the repository root. A 50 pc star cluster injects mass, thermal energy and photons into gas initially at 8,000 K. At 0.5 Myr the peak speed is about 195 km/s and the peak temperature is $1.1\times10^6$ K. Try doubling the number of shells before interpreting the thin swept-up layer.
+
+```python
+from examples.ionizing_cluster import cluster, Myr, pc
+from rincewind import radhydro
+
+wind = cluster()
+gas = wind.initial(nH=1., temperature=8000.)
+gas = wind.advance(gas, .05*Myr)       # absolute time in seconds
+wind.save(gas, "cluster.npz")
+gas = wind.advance(wind.resume("cluster.npz"), .1*Myr)
+
+profile = wind.profile(gas)
+neutral = radhydro.columns(wind, gas, [50*pc])[0, 0]
+light = radhydro.intensity(wind, gas, [0., 50*pc])
+print(neutral, light["wind"].shape, wind.residuals(gas))
+```
+
+A call to `advance` allows 100,000 trials by default. Set `limit` to change that count. If it raises `radhydro.AdvanceError`, the exception’s `state` holds the last accepted step and can be saved.
+
+Each call to `save` atomically replaces the named file. Use a separate path per wind. Restart requires identical source, geometry, plasma, options, solver code and JAX version. Keep the same sequence of output times for exact step-by-step reproduction.
+
+`hydrogen()` includes electron impact, photoionization and radiative recombination, with approximate Lyα, free–free and recombination emission. It assigns 40% of captures to the ground-state continuum. This demonstration has no metals. Use a tabulated plasma for quantitative spectra.
+
+## Choose a physical experiment
+
+| Mode | Reaction times | Light absorbed by the gas | Gas energy |
+|---|---|---|---|
+| `"nei"` (default) | Finite | Stars, background, optional wind light | Thermal, kinetic, gravitational and ionization energy |
+| `"pie"` | Instantaneous ionization balance | Same sources | Records the cost of assigning equilibrium populations separately |
+| `"cie"` | Instantaneous collisional balance | None | Per-ion losses or a supplied equilibrium cooling curve |
+
+Set `self_light=False` in NEI or PIE to let wind photons escape without acting back on the flow. The emitting gas still loses their energy. To isolate the reaction time, hold the radiation sources, emission and composition fixed between NEI and PIE. The CIE experiment also removes photoionization.
+
+[The wind experiment of Sarkar, Sternberg & Gnat (2022)](https://doi.org/10.3847/1538-4357/ac9835) uses a 200 pc star-forming region, ten elements and evolving stellar inputs. Compare NEI, PIE and both with wind light. Their [public code and tables](https://gitlab.com/kartickchsarkar/pluto-neq-radiation) have ionization and recombination rates and stellar histories. The photoionized equilibrium routine in the [2021 release](https://gitlab.com/kartickchsarkar/pluto-neq-radiation/-/blob/d91d76b4a11453e2d781ff25670aef29c702631c/MINEq/comp_equil.c) treats an Auger absorption as a single ionization. To reproduce that choice, add `sigma2` to `sigma` before omitting `sigma2` in the PIE comparison. By default Rincewind uses the same branching in PIE and NEI.
+
+## Density, gravity and the source
+
+Give `Wind` edges in cm and a source radius within the grid. Emission and injection are uniform per volume inside that radius, normalized to the specified totals. Put a cell face at the source edge. The gas reflects at the inner face and has zero-gradient outflow at the outer face. Radiation crosses any empty central cavity. A function `potential(r)` supplies static gravitational potential energy per gram on both cells and faces. Subtracting a large constant from the potential helps recover the pressure of cold fast gas accurately.
+
+| Argument | Units and shape |
+|---|---|
+| `age` | Increasing source ages [s] |
+| `mass`, `power` | Gas injection [g/s], thermal injection [erg/s]. Constant or one rate per age |
+| `photons` | Stars [photons/s] in each group. Shape `(groups,)` or `(ages, groups)` |
+| `background` | Incoming isotropic photon intensity [cm⁻² s⁻¹ sr⁻¹] in each group |
+| `injected` | Ion fractions of ejecta. Defaults to the local mixture |
+| `screen` | Optional stationary absorption coefficient [cm⁻¹] with shape `(shells, groups)` |
+
+Source histories are piecewise linear and constant beyond the first and last ages. Steps end at history knots. A scalar photon rate is repeated in **every** group. Initial hydrogen density $n_{\rm H}$ [cm⁻³], temperature [K] and radial velocity [cm/s] may each vary by shell. Supply `ions` to prescribe initial ionic fractions. Otherwise the initial state balances electron impact, recombination and the unattenuated background at the chosen temperature. Stars, wind light and charge exchange enter on the first step.
+
+The mass source normally injects **at rest**. `comoving=True` adds momentum $v\,dM$ and kinetic energy $v^2dM/2$ to the specified thermal power. This changes the wind solution and the total source power. `state.boost` holds the two additions. Both conventions charge the source for the potential and ionization energy of added mass.
+
+## Atomic tables
+
+`plasma(rates, emission)` accepts NumPy arrays. Order complete sets of ions by element and charge, H I, H II, He I, He II, He III and so on through the bare nucleus of each element.
+
+| `rates` key | Shape | Meaning |
+|---|---|---|
+| `Z`, `abundance`, `atomic_weight` | elements | Atomic number, abundance by number relative to H, mass in proton masses. H comes first |
+| `threshold` | ions | Energy [eV] to remove the next electron. Zero for a bare ion |
+| `energy` | groups | Representative photon energy [eV], increasing |
+| `logT` | temperatures | $\log_{10}(T/\mathrm K)$, increasing |
+| `impact`, `recombination` | temperatures, ions | Rate coefficients [cm³/s] per electron and initial ion. Each reaction moves one stage |
+| `sigma`, optional `sigma2` | ions, groups | **Disjoint** cross sections [cm²] ejecting one or two electrons per absorbed photon |
+| `cx_ion`, `cx_rec` | temperatures, ions, 2 | Optional charge exchange [cm³/s] with H and He, in that order |
+| `cx_heat_ion`, `cx_heat_rec` | ions, 2 | Optional heat [eV] per exchange. Any remaining energy release escapes |
+
+In charge exchange $X^q+B^+\rightarrow X^{q+1}+B^0$ (`cx_ion`), or $X^q+B^0\rightarrow X^{q-1}+B^+$ (`cx_rec`), both partners react. Count He–H only once, as He with H. Use zero rates across element boundaries. Omit charge exchange in `"cie"`. For dark equilibrium with charge exchange set `mode="pie", self_light=False` and omit incident light.
+
+`emission[T, ion, group]` is power per $n_e n_{\rm ion}$ [erg cm³/s]. Append a bolometric entry, which includes all the groups and any energy radiated outside them. Assign recombination emission, including ionization potential released, to the **parent** ion. Do not include impact ionization as a photon loss. It stores ionization energy. Rates and emissivities interpolate linearly in `logT` and are held fixed outside the table. Check the temperatures spanned by the solution.
+
+## Compare with equilibrium cooling
+
+The bundled [solar loss curve](../rincewind/radhydro/solar.txt) comes from [Gnat & Sternberg (2007), Tables 2a and 4a](https://vizier.cfa.harvard.edu/viz-bin/VizieR-3?-source=J%2FApJS%2F168%2F213). We multiply their coefficient per $n_e n_{\rm H}$ by their equilibrium $n_e/n_{\rm H}$, normalizing each element's printed ion fractions to unity. For the same solar composition, form the control as follows.
+
+```python
+# Inputs are the same tables, radii and mechanical sources as the NEI run.
+dark = {k: v for k, v in rates.items() if not k.startswith("cx_")}
+solar = radhydro.plasma(dark, emission)
+control = radhydro.Wind(edges, radius, solar, mass=mass, power=power,
+                        age=age, mode="cie", cie_curve=radhydro.solar_cooling())
+```
+
+A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]. It replaces all per-ion losses with $n_{\rm H}^2\Lambda$. Interpolation is linear in $\log T$. Cooling is zero below the first temperature and uses the last coefficient above the last temperature. The solar table spans $10^4$–$10^8$ K. The ten-element mixture has He/H = 1/12 and Ne/H = 1.95 × 10⁻⁴ by number. The plasma's own equilibrium electrons still determine its temperature. Both equilibrium modes record the change in ionization energy without charging it to the gas. Use the same potential, injection convention, initial atmosphere and numerical settings as in the illuminated run.
+
+## How a step works
+
+1. The [gas update](../rincewind/radhydro/gas.py) uses two Runge–Kutta stages, hydrostatic reconstruction and Rincewind's HLLC flux. It carries the ion fractions with the actual mass flux. In supersonic through-flow the gravity term uses the work implied by that flux of potential energy.
+2. The [ion update](../rincewind/radhydro/charge.py) uses backward Euler at the post-transport temperature and electron density. A banded solve with nonnegative pivots handles jumps of one or two charges. Equilibrium instead solves the electron count and temperature at fixed gas pressure.
+3. The [radiation update](../rincewind/radhydro/coupling.py) iterates the ion populations, opacity, wind spectrum, photon field and optional charge exchange together. It uses the same absorptions for the photo rates, radiative energy and force. NEI stores the energy used to remove bound electrons. Changing the free-electron number changes the particle count in the ideal-gas law.
+4. A failed update retries with half the step. `change` (default 0.1) bounds the fractional thermal energy change and the change in electrons per nucleus. `field_tol` bounds the iteration error. These tests do not bound the error in a minority ion's fraction. Halve `cfl` and `change` and refine the spatial and photon grids to check the quantities of interest. The split reaction and energy update is first order in time.
+
+The [spherical transport](../rincewind/radhydro/rays.py) sweeps parallel rays in both directions. Each ray stands for an annulus on the sky. Pass `annuli` as a set of impact parameter edges from zero to the last radius. The default places one boundary at each gas edge. An integer such as `annuli=24` selects a smaller grid with extra rays near tangency to the source. For a large wind use fewer annuli, concentrate them near the source, include the source edge and vary the number independently of the gas resolution. Shell volumes are preserved exactly. Averaging a path length *before* taking its exponential introduces angular error where the optical depth varies rapidly.
+
+### Light travel time
+
+By default the light adjusts within each gas step. Check that the light-crossing time is short compared with the variability of the sources. `light_travel=True` in NEI evolves an inward and an outward photon count on each segment and follows photons across an empty central cavity. The initial field is the unattenuated background. This option costs storage proportional to shells × annuli × groups.
+
+For length $\ell$, optical depth $\tau$, incident rate $I$ and rate of uniform emission $S$, define $p=\exp(-\tau)$ and $e=(1-p)/\tau$. The stationary outgoing rate is $pI+eS$. The time-dependent sweep relaxes the stored count toward the stationary inventory over $\ell/c$. It subtracts $(p/e)\,\Delta N/\Delta t$ from the outgoing rate and accounts for the rest of the inventory change in absorption. The code evaluates both rates as sums of nonnegative contributions. At fixed opacity the outgoing corrections sum to zero over a flash that starts and ends with empty rays.
+
+A single stored count cannot resolve the shape of a short pulse within a long chord. Some light can arrive early and some late. Shorter steps alone do not fix this. For sharp events reduce shell width and set `max_step` [s] near a cell light-crossing time. A sharp jump in opacity in a shell already filled with light also requires spatial resolution of the absorption length. Avoid inferring exact arrival times from an unresolved precursor.
+
+## Read the results
+
+`wind.profile(state)` returns shell centers, density, radial velocity, pressure, temperature, wind mass fraction, electron and hydrogen number densities and `fractions[shell, ion]`. `flux` is the **scalar** photon flux per group from the last source step, averaged over the cell. Divide by $4\pi$ for the angle-averaged intensity. It includes photons traveling in both directions.
+
+`radhydro.columns(wind, state, impact)` integrates each ionic number density along background sightlines. `radhydro.intensity(wind, state, impact)` returns the emergent spectrum by origin in photons cm⁻² s⁻¹ sr⁻¹. These rays integrate through the instantaneous snapshot, including emission even if its feedback was switched off. The band-integrated spectrum cannot separate lines blended in one group.
+
+Use `wind.residuals(state)` to check mass, radial momentum, wind mass, energy and per-group photon conservation. Divide by the relevant initial or injected quantities to obtain fractional errors. Access the terms of the budgets as follows.
+
+| Field | Entries in order |
+|---|---|
+| `U` per shell | Mass, radial momentum, gas energy including gravity, mass from the wind |
+| `ions` per shell | Shell mass times each element's ionic fractions. Multiply by `plasma.weight` for ion counts |
+| `initial`, `source`, `out` | Totals with the same entries as `U` and a fifth entry for ionization energy. The momentum source includes pressure geometry and gravity |
+| `energy` | Radiation emitted, radiation absorbed by wind gas, radial impulse, kinetic work of that impulse, ionization energy assigned in equilibrium |
+| `photons` per group | Incident plus stellar, wind photons transported, absorbed in wind gas, escaping |
+| `shielded` per group | Photons absorbed in the passive screen. Their energy and momentum leave the modeled gas and light |
+| `stored` | Photon counts on the inward and outward rays and in the cavity, or `None` |
+
+A closed energy budget checks consistent transfers. It cannot establish that a particular cooling, line emission or ionization model is accurate.
+
+## Scope
+
+The ideal gas has one temperature and fixed element abundances. The transfer assumes isotropic emission, no scattering and no frequency shifts. It includes momentum from absorption but omits velocity-dependent radiation terms, ionizing secondary electrons and resonant line transfer. The screen has no gas dynamics or re-emission. Coupling to clouds, a moving mesh, conductivity and non-spherical geometry remains outside this solver.

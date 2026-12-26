@@ -13,6 +13,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | What if the wind fills a changing solid angle? | [Flow tube geometry](geometry.md) |
 | Can a flow tube reproduce the temperature of M82? | [X-ray comparison](m82.md) |
 | What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
+| How do I track the inner edge of a cold shell as it forms? | [Follow a cooling layer](material-shell.md) or [follow two sharp interfaces](inner-contact.md) |
 | Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
 | How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
 | What happens when clouds break up or merge? | [Population dynamics](population.md) |
@@ -21,7 +22,8 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How do I predict spectra and infer outflow rates? | [Absorption](absorption.md), [emission](emission.md) and [rate estimates](inference.md) |
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
-| Can light from stars and cooling gas change the ionization of the wind? | [Radiation and ionization](radiation.md) |
+| How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
+| Which ions form in an existing simulation? | [Radiation and ionization in saved winds](radiation.md) |
 | How much absorbed light returns to the aperture? | [Resonant scattering and fluorescence](radiation-lines.md) |
 | What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |
 | How do I know which measurements to trust? | [Validation and resolution](validation.md) |
