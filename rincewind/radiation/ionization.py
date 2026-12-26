@@ -125,7 +125,7 @@ def step(edges, nH, temperature, fractions, dt, energy, stars, shells, *,
             trial = new
         else:
             return None
-        # Every count and energy below uses the same absorbed packets.
+        # Every count and energy below uses the same absorbed photons.
         path = field.path * duration
         ionized = (path @ sigma.T) * lower
         return new, dict(flux=path/volume, escaped=field.escaped*duration,

@@ -132,8 +132,10 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
         stellar = weights*stars[i]
         shells = shell_source(bins, .5*(T[i]+T[i+1]), loss[i]/dt, cooling)
         m_old = mass[i]
-        total = dict(advected=np.zeros((n, 5)), bolometric=loss[i],
-                     unmodeled=loss[i]-dt*(shells @ (energy*EV)))
+        # shell_source checked the power. Roundoff can leave a small
+        # negative remainder when every photon falls within the groups.
+        missing = np.maximum(loss[i]-dt*(shells @ (energy*EV)), 0.)
+        total = dict(advected=np.zeros((n, 5)), bolometric=loss[i], unmodeled=missing)
         for k in range(1, substeps+1):
             f = k/substeps
             radius = (1-f)*edges[i] + f*edges[i+1]

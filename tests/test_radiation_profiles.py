@@ -56,6 +56,7 @@ class WindRadiation(unittest.TestCase):
         # The only group has center energy 20 eV. All cooling enters it.
         b = evolve(profiles(), self.units, [16., 25.], [0.], cooling=line)
         assert_allclose(b["bolometric"].sum(axis=1), b["emitted"][:, 1, 0]*20*EV)
+        self.assertTrue(np.all(b["unmodeled"] >= 0.))
         assert_allclose(b["photoionized"][:, 1, :, 1:], 0., atol=0.)
         s = evolve(profiles(), self.units, self.bins, self.stars, cooling=None)
         self.assertNotIn("flux", s)

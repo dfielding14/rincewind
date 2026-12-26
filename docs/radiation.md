@@ -157,7 +157,7 @@ The result of [`evolve`](../rincewind/radiation/profiles.py) is a dictionary. Le
 - `cooling_energy` checks bolometric loss = modeled wind emission + unmodeled energy. Only the modeled groups contribute to `escaped`.
 - `ions` checks the change in each ion count against advection plus reactions, normalized by the larger endpoint count of that element in the cell. Large numbers of nearly canceling reactions can limit this check to floating-point precision.
 
-Compare `wind_fraction` with the hydro tracer `q[..., 3]`. The reconstruction conserves species, but each remap can spread a sharp front. Measure the discrepancy in the region of interest and compare grid sizes and reconstruction orders.
+Compare `wind_fraction` with the hydro tracer `q[..., 3]`. In the linear reconstruction all fractions in a cell share a slope limiter. A local extremum in one ion can flatten the others, including the tracer. Each remap can spread a sharp front. Measure the discrepancy in the region of interest and compare grid sizes and reconstruction orders.
 
 ## When is this approximation useful?
 
