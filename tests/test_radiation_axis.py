@@ -80,6 +80,7 @@ class AxisTransmission(unittest.TestCase):
         for strength in (.01, 1., 100., 1.e6):
             args = (data, UNITS, BINS, STARS*strength)
             floor = hydrogen_floor(*args)
+            self.assertLessEqual(hydrogen_floor(*args, poisson=False), floor)
             ray = axis_transmission(*args, ionization="hydrogen")
             actual = ray["transmitted_per_sr"].sum()/ray["emitted_per_sr"].sum()
             self.assertGreaterEqual(floor, previous)
@@ -91,3 +92,10 @@ class AxisTransmission(unittest.TestCase):
         self.assertEqual(hydrogen_floor(data, UNITS, [1., 2.], [1.e50]), 1.)
         with self.assertRaises(ValueError):
             hydrogen_floor(data, UNITS, BINS, 0.*STARS)
+
+    def test_unresolved_ionizing_line(self):
+        # A broad energy bin must allow for an unresolved line at its soft edge.
+        data = wind()
+        broad = hydrogen_floor(data, UNITS, [13.6, 1000.], [1.e50])
+        edge = hydrogen_floor(data, UNITS, [13.6, 13.61], [1.e50])
+        self.assertEqual(broad, edge)

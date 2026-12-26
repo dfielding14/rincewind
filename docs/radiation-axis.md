@@ -51,13 +51,13 @@ For prescribed fractions this mapping is exact for the mean transmission of the 
 
 ## A limit from covering and recombinations
 
-How faint can the direct beam get, even if the sizes of the neutral cores are unknown? The function `hydrogen_floor` gives a **lower bound** on transmission integrated over the supplied bands. It assumes that hydrogen is the only absorber and is in stationary balance. It does not apply to arbitrary fixed ion fractions, an ionization front sweeping up neutral gas, or additional opacity from dust, helium or metals.
+How faint can the direct beam get, even if the sizes of the neutral cores are unknown? The function `hydrogen_floor` gives a **lower bound** on mean photon transmission integrated over the supplied bands. It assumes that hydrogen is the only absorber and is in stationary balance. It does not apply to arbitrary fixed ion fractions, an ionization front sweeping up neutral gas, or additional opacity from dust, helium or metals.
 
 Consider one cell. Measure all photon rates per steradian as fractions of the initial stellar rate per steradian. Each absorbed photon ionizes one atom. Neither phase can absorb more photons than it would recombine if fully ionized. The maximum rates $R_h$ and $R_c$ follow by integrating $\alpha n_{\rm H}^2 r^2\,dr$ through the cell, with a factor of cloud volume fraction for $R_c$. Here $\alpha$ is the recombination coefficient and $n_{\rm H}$ is the hydrogen density **inside** the phase. Divide both integrals by the stellar rate per steradian.
 
 Independently, let $g$ and $c$ bound transmission from below if only one of the two opacities were applied.
 
-- For the hot gas, $g = \exp[-n_{\rm H}\,\sigma_{\max}\Delta r\,\alpha/(\alpha+C)]$. The neutral fraction cannot exceed its collisional equilibrium value. $C$ is the impact ionization coefficient and $\sigma_{\max}$ is the largest H I cross section of any illuminated group.
+- For the hot gas, $g = \exp[-n_{\rm H}\,\sigma_{\max}\Delta r\,\alpha/(\alpha+C)]$. The neutral fraction cannot exceed its collisional equilibrium value. $C$ is the impact ionization coefficient and $\sigma_{\max}$ is the largest H I cross section anywhere within the illuminated groups, including their edges.
 - Even opaque clouds leave a fraction $c = e^{-\lambda}$ of rays clear, where $\lambda$ is the expected number of hits. For each class the code also limits the absorbing area of a cloud by the sum of its hydrogen atoms' cross sections.
 
 Start at the inner face with $b=1$. For each successive cell, set
@@ -69,3 +69,11 @@ $$
 The first term follows from attenuation by the two opacities. For the second term, first account for the hot opacity alone. For the *same* hot opacity, adding clouds can only reduce the number of photons absorbed by hot gas. It removes at most $R_c$ photons. The third term exchanges the roles of the phases and the fourth uses both recombination limits. Each term increases with $b$, so inserting a lower bound at the inner face still gives a lower bound at the outer face.
 
 At fixed mass, subdividing clouds increases the area they present to the beam. Their maximum recombination rate stays the same. If the starburst supplies many more photons than both phases can recombine, even complete coverage cannot make the wind opaque.
+
+### What if clouds shadow one another?
+
+The exponential clearance assumes independent Poisson encounters. If half the rays are blocked in each of two cells, independent screens let a quarter of the light through. Two screens blocking opposite halves let none through.
+
+Set `hydrogen_floor(..., poisson=False)` to allow for correlations. Let $d$ be the sum of the clouds' maximum blocking areas per unit beam area in the cell. This is at most the expected number of hits. Even if all the clouds lie along previously clear rays, they can intercept at most $d$ times the **initial** beam. Replace $bc$ in the first and third terms of the recurrence by $\max(0,b-d)$.
+
+Both bounds concern the **mean over representative rays** near the axis. The beam must sample each cell's tabulated densities, cloud areas and filling fractions. Clouds should be small compared with their distance from the source, the tube width and the scales on which the profiles vary. Neither bound is a guarantee for an individual sightline.

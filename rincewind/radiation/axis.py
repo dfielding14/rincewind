@@ -3,7 +3,7 @@
 import numpy as np
 
 from ..observables import snapshot
-from .atoms import cross_sections, rates
+from .atoms import THRESHOLD, cross_sections, rates
 from .clouds import _snapshot, cloud_transport
 from .ionization import volumes
 from .skins import hydrogen_transport
@@ -62,14 +62,16 @@ def axis_transmission(run, units, bins, stars, *, frame=-1, ionization="fixed", 
     return result
 
 
-def hydrogen_floor(run, units, bins, stars, *, frame=-1, cold_recombination=None):
-    """Lower bound on the band-integrated fraction of starlight transmitted.
+def hydrogen_floor(run, units, bins, stars, *, frame=-1, poisson=True, cold_recombination=None):
+    """Lower bound on mean photon transmission in the supplied bands.
 
     Use the same inputs as axis_transmission(..., ionization="hydrogen").
     In stationary hydrogen balance, neither phase can absorb more photons
     than it could recombine if fully ionized. Independently, even opaque
     clouds leave some rays clear. See docs/radiation-axis.md for the proof.
-    No iteration or cloud interior calculation is needed.
+    Set poisson=False to allow correlated cloud positions at fixed volume
+    and projected area per cell. Use small clouds and statistically
+    representative central rays in either case.
     """
     column = _column(run, frame)
     w = _snapshot(column, units, bins, stars, 0, None, None, False)
@@ -88,7 +90,14 @@ def hydrogen_floor(run, units, bins, stars, *, frame=-1, cold_recombination=None
 
     # Photoionization can only reduce the diffuse H I fraction from its
     # collisional equilibrium value alpha/(alpha + impact).
-    sigma = cross_sections(w.energy[w.stars > 0.])[0].max()
+    # H I cross section decreases above threshold. Use the bin edges to
+    # cover even unresolved lines near the threshold.
+    edges = np.asarray(bins, float)
+    lit = (w.stars > 0.) & (edges[1:] > THRESHOLD[0])
+    if not np.any(lit):
+        return 1.
+    first = max(THRESHOLD[0], edges[:-1][lit].min())
+    sigma = cross_sections(first)[0, 0]
     dr = np.diff(w.edges)
     gas_depth = dr * w.hot_nH * sigma * alpha/(alpha + impact)
     # Bound absorption per cloud by its projected area and independently
@@ -97,6 +106,8 @@ def hydrogen_floor(run, units, bins, stars, *, frame=-1, cold_recombination=None
     cloud_depth = dr * np.sum(area * w.filling, axis=0)
 
     beam = 1.
-    for g, c, rh, rc in zip(np.exp(-gas_depth), np.exp(-cloud_depth), hot, cold):
-        beam = max(beam*g*c, beam*g - rc, beam*c - rh, beam - rh - rc)
+    for g, d, rh, rc in zip(np.exp(-gas_depth), cloud_depth, hot, cold):
+        # Correlated clouds could block rays missed by all earlier clouds.
+        clear = beam*np.exp(-d) if poisson else max(0., beam - d)
+        beam = max(clear*g, beam*g - rc, clear - rh, beam - rh - rc)
     return float(beam)
