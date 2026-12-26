@@ -8,7 +8,7 @@ Rincewind solves the equations of spherical hydrodynamics with gravity, radiativ
 
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
-For a starburst with a known spectrum, try [coupled radiation hydrodynamics](docs/radhydro.md). It evolves the wind, its ion populations and ionizing light on fixed spherical shells. The [hydrogen example](examples/ionizing_cluster.py) needs no external tables.
+For a starburst with a known spectrum, try [coupled radiation hydrodynamics](docs/radhydro.md). It evolves the wind, its ion populations and ionizing light on spherical shells. You can also follow a material surface as the bubble expands. The [hydrogen example](examples/ionizing_cluster.py) needs no external tables.
 
 ## How thin is the shell?
 

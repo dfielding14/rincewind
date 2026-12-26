@@ -4,7 +4,7 @@
 
 Use `rincewind.radhydro` for spherical, single-phase gas. Each shell carries its own moving gas and ion populations. The ions determine the opacity and emission. Absorbed light changes the populations, pressure and radial momentum in the next gas step. A useful question is whether gas at $10^5$ K still contains the ions made near the much hotter injection region.
 
-This solver uses **cgs units and fixed shells**. The [dimensionless bubble solver](running.md) has different initial conditions and mesh options. To calculate the ionization of a bubble without changing its trajectory, use the [archive reader](radiation.md).
+This solver uses **cgs units** and fixed shells by default. The [dimensionless bubble solver](running.md) has different initial conditions and mesh options. To calculate the ionization of a bubble without changing its trajectory, use the [archive reader](radiation.md).
 
 ## Start with hydrogen
 
@@ -61,6 +61,27 @@ Source histories are piecewise linear and constant beyond the first and last age
 
 The mass source normally injects **at rest**. `comoving=True` adds momentum $v\,dM$ and kinetic energy $v^2dM/2$ to the specified thermal power. This changes the wind solution and the total source power. `state.boost` holds the two additions. Both conventions charge the source for the potential and ionization energy of added mass.
 
+## Follow the edge of the bubble
+
+A cell that mixes dense swept gas with shocked wind can radiate away much of the wind's energy. In a bubble with a known initial interface, make that **one** surface move with the gas. In the cluster example, face 10 starts at the edge of the source.
+
+```python
+from examples.ionizing_cluster import cluster, Myr, pc
+
+wind = cluster(material_face=10, focus=(60*pc, 95*pc, 12.), annuli=16)
+gas = wind.advance(wind.initial(1., 8000.), .5*Myr)
+print(gas.contact_radius/pc, wind.grid(gas).edge[10]/pc)
+```
+
+- Supply an interior edge index as `material_face`. Start the face at or outside the source. Shell 0 is between faces 0 and 1. Pressure and work cross the selected face. Its mass and ion fluxes are zero. If it retreats into the source, injection can add mass on both sides.
+- By default the spacing outside the moving face contracts in proportion to the distance to the outer boundary. The optional `focus=(start, stop, factor)` gradually increases the ratio of last to first cell width on this side by `factor` as the face moves from `start` to `stop` [cm]. This concentrates cells just outside the selected face. Keep enough cells at the forward shock as well.
+- For each state, use `wind.grid(state)` for cell edges and volumes. The grid in `wind.inputs` describes the initial conditions. The pressure and velocity of the HLLC contact set the pressure work and change in enclosed volume at both stages of the gas update. For a strong expansion the solver can use the two-rarefaction pressure instead. A vacuum between the two sides is unsupported.
+- The inner cells stretch as the bubble grows. Check how many still cover the source. For transport the solver splits the cell that straddles the source edge. This keeps stellar emission inside its true radius. For the gas, injected mass and heat still mix throughout that cell. Include the source radius in the sky grid, as the integer `annuli` option does.
+- The solver samples the gravitational potential on the input grid and a 2,049-point radial grid. The gravity calculation accounts for the change in the potential at each cell's moving center.
+- Choose **instantaneous transport** without a stationary screen. Stored photon numbers and screen opacities require fixed shells. Stop the calculation before the face reaches either boundary.
+
+The chosen material surface always follows the same enclosed gas, apart from injection. It can separate from the first cold cell, a receding ionization front or the radius at which the wind fraction is 50%. Measuring the distance between these surfaces is useful. Compare both pressure and the number of cells that contribute most of the line flux when changing the grid.
+
 ## Atomic tables
 
 `plasma(rates, emission)` accepts NumPy arrays. Order complete sets of ions by element and charge, H I, H II, He I, He II, He III and so on through the bare nucleus of each element.
@@ -100,7 +121,7 @@ A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]
 
 ## How a step works
 
-1. The [gas update](../rincewind/radhydro/gas.py) uses two Runge–Kutta stages, hydrostatic reconstruction and Rincewind's HLLC flux. It carries the ion fractions with the actual mass flux. In supersonic through-flow the gravity term uses the work implied by that flux of potential energy.
+1. The [gas update](../rincewind/radhydro/gas.py) uses two Runge–Kutta stages, hydrostatic reconstruction and Rincewind's HLLC flux. It carries the ion fractions with the actual mass flux. In supersonic through-flow on fixed shells the gravity term uses the work implied by that flux of potential energy.
 2. The [ion update](../rincewind/radhydro/charge.py) uses backward Euler at the post-transport temperature and electron density. A banded solve with nonnegative pivots handles jumps of one or two charges. Equilibrium instead solves the electron count and temperature at fixed gas pressure.
 3. The [radiation update](../rincewind/radhydro/coupling.py) iterates the ion populations, opacity, wind spectrum, photon field and optional charge exchange together. It uses the same absorptions for the photo rates, radiative energy and force. NEI stores the energy used to remove bound electrons. Changing the free-electron number changes the particle count in the ideal-gas law.
 4. A failed update retries with half the step. `change` (default 0.1) bounds the fractional thermal energy change and the change in electrons per nucleus. `field_tol` bounds the iteration error. These tests do not bound the error in a minority ion's fraction. Halve `cfl` and `change` and refine the spatial and photon grids to check the quantities of interest. The split reaction and energy update is first order in time.
@@ -114,9 +135,10 @@ Neutral gas absorbs light that would otherwise ionize it. The resulting feedback
 **A converged radiation field can still give the wrong spectrum.** Check the optical depth of each cell where the lines form. With the input objects and state from a run, the following gives the radial optical depth of the gas in every group.
 
 ```python
-p = wind.inputs
-number = gas.ions * p.plasma.weight / p.grid.volume[:, None]
-tau = (number @ p.plasma.sigma) * np.diff(p.grid.edge)[:, None]
+net = wind.inputs.plasma
+grid = wind.grid(gas)
+number = gas.ions * net.weight / grid.volume[:, None]
+tau = (number @ net.sigma) * np.diff(grid.edge)[:, None]
 ```
 
 In a cold shell, compare the thickness of the emitting ionized layer with the cell width. If most recombinations occur in one cell, refine the gas across that layer and check the line luminosities, even if the shock radius and the absorbed photon count are stable.
@@ -152,4 +174,4 @@ A closed energy budget checks consistent transfers. It cannot establish that a p
 
 ## Scope
 
-The ideal gas has one temperature and fixed element abundances. The transfer assumes isotropic emission, no scattering and no frequency shifts. It includes momentum from absorption but omits velocity-dependent radiation terms, ionizing secondary electrons and resonant line transfer. The screen has no gas dynamics or re-emission. Coupling to clouds, a moving mesh, conductivity and non-spherical geometry remains outside this solver.
+The ideal gas has one temperature and fixed element abundances. The transfer assumes isotropic emission, no scattering and no frequency shifts. It includes momentum from absorption but omits velocity-dependent radiation terms, ionizing secondary electrons and resonant line transfer. The screen has no gas dynamics or re-emission. Coupling to clouds, the dimensionless bubble mesh, conductivity and non-spherical geometry remains outside this solver.

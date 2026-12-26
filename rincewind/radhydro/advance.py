@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from ..physics import GAMMA
-from . import coupling, gas
+from . import coupling, gas, material, rays
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,7 @@ class State(NamedTuple):
     shielded: jax.Array
     stored: tuple | None = None
     floor_heat: float = 0.
+    contact_radius: float = 0.
 
 
 class Inputs(NamedTuple):
@@ -53,6 +54,7 @@ class Inputs(NamedTuple):
     injected: jax.Array | None
     curve: tuple | None
     screen: jax.Array | None
+    mesh: material.Mesh | None = None
 
 
 def forcing(history, time):
@@ -70,24 +72,33 @@ def forcing(history, time):
 def trial(p, opt, s, dt):
     g, net = p.grid, p.plasma
     mass, power, stars = forcing(p.history, s.time+.5*dt)
-    U, ions, added, out, boost = gas.step(
-        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving)
+    move = None
+    if p.mesh is not None:
+        move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass)
+    g, good, U, ions, added, out, boost = gas.step(
+        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move)
+    radius = s.contact_radius if p.mesh is None else g.edge[len(p.mesh.hot)]
     rho, _, pressure, wind = gas.primitive_gas(g, U).T
-    good = jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
+    good &= jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
     x = ions/U[:, :1]
     good &= jnp.all(x >= -1.e-14)
     x = jnp.maximum(0., x)
     if opt.mode == "cie":
         y, field, error, count = coupling.dark(g, net, rho, pressure, x, p.curve)
     else:
+        chords = p.chords
+        if p.mesh is not None:
+            source = rays.split(g, p.mesh.source)
+            chords = rays.geometry(source.edge, p.mesh.annuli), source
         y, field, error, count = coupling.illuminated(
-            g, net, p.chords, opt, rho, pressure, x, s.flux, dt, stars,
+            g, net, chords, opt, rho, pressure, x, s.flux, dt, stars,
             p.background, s.stored, p.screen)
     U, ions, change, budget = coupling.update(g, net, U, ions, y, dt, field, opt.mode == "nei")
     floor_heat = s.floor_heat
     if opt.temperature_floor > 0.:
         U, heat = coupling.minimum_temperature(g, net, U, ions, opt.temperature_floor)
         floor_heat += heat.sum()
+    good &= s.time+dt > s.time
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
     good &= jnp.all(gas.primitive_gas(g, U)[:, 2] > 0.)
@@ -96,6 +107,7 @@ def trial(p, opt, s, dt):
     ratio = .85*opt.change/jnp.maximum(change, 1.e-30)
     cap = dt*jnp.minimum(2., jnp.sqrt(ratio))
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
+                     contact_radius=radius,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
                      shielded=s.shielded+dt*field.shielded, stored=field.stored,
@@ -107,13 +119,17 @@ def trial(p, opt, s, dt):
 @partial(jax.jit, static_argnames=("opt",))
 def integrate(p, opt, start, stop, limit):
     """Advance to stop or return the last accepted state upon failure."""
-    width = jnp.diff(p.grid.edge)
-    shortest = jnp.min(jnp.where(p.grid.source > 0., width, jnp.inf))
-
     def step(current):
         s, retries = current
-        rho, velocity, pressure, _ = gas.primitive_gas(p.grid, s.U).T
-        wave = abs(velocity)+jnp.sqrt(GAMMA*pressure/rho)
+        g = p.grid if p.mesh is None else material.grid(p.mesh, s.contact_radius)
+        width = jnp.diff(g.edge)
+        shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
+        rho, velocity, pressure, _ = gas.primitive_gas(g, s.U).T
+        relative = abs(velocity)
+        if p.mesh is not None:
+            w = material.speeds(p.mesh, g, s.U)
+            relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
+        wave = relative+jnp.sqrt(GAMMA*pressure/rho)
         crossing = jnp.min(width/wave)
         mass, power, _ = forcing(p.history, s.time)
         speed = jnp.sqrt(2*power/jnp.maximum(mass, 1.e-30))
@@ -132,7 +148,7 @@ def integrate(p, opt, start, stop, limit):
         # step would also shrink the adaptive cap for the next interval.
         left = end-s.time
         dt = jnp.where(left <= dt*(1+1.e-12), left, dt)
-        new = trial(p, opt, s, dt)
+        new = trial(p._replace(grid=g), opt, s, dt)
         arrived = (dt == left) & (new.steps > s.steps)
         failures = jnp.where(new.steps > s.steps, 0, retries+1)
         return new._replace(time=jnp.where(arrived, end, new.time)), failures

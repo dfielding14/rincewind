@@ -39,9 +39,13 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
     loss = jnp.sum(pairs*charge.linear(net.power, at), axis=1)
     loss += grid.volume*neutral_loss(net, at, number)
     wind = charge.spectrum(net, at, pairs) if self_light else jnp.zeros_like(k)
-    sources = grid.source[:, None]*stars + wind
     opacity = k if screen is None else k+screen
-    light = rays.transport(chords, opacity, sources, background, stored, dt)
+    if isinstance(chords, rays.Chords):
+        sources = grid.source[:, None]*stars + wind
+        light = rays.transport(chords, opacity, sources, background, stored, dt)
+    else:
+        paths, source = chords
+        light = rays.stellar_transport(paths, source, opacity, stars, wind, background)
     shielded = 0. if screen is None else (screen*light.path).sum(axis=0)
     absorbed = k*light.path
     force = (k*light.radial) @ (net.photon/rays.C)

@@ -1,4 +1,4 @@
-"""Euler flow and advected ionic fractions on fixed spherical shells (cgs)."""
+"""Euler flow and advected ionic fractions on spherical shells (cgs)."""
 
 from typing import NamedTuple
 
@@ -46,18 +46,23 @@ def primitive_gas(g, U):
     return jnp.column_stack((primitive(state, GAMMA), u[:, 3]/u[:, 0]))
 
 
-def fluxes(g, U):
-    """Reuse the wind's hydrostatic reconstruction and HLLC Riemann solver."""
+def reconstruct(g, U):
+    """Face states and integrated pressure force for a spherical cell."""
     q = primitive_gas(g, U)
     offset, dphi, balanced = radial.halo_offsets(q, g.phi, g.face_phi)
     left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
-    F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
-                           g.face_phi, None)
     # The integrated pressure force includes the first moment of the slope.
     # For hydrostatic cells the face offsets already include gravity.
     force = (g.area[1:]*(q[:, 2]+offset[1, :, 2])
              - g.area[:-1]*(q[:, 2]+offset[0, :, 2]))
     force += dp*(2*g.volume-g.center*jnp.diff(g.area))
+    return left, right, force, q, dphi, balanced
+
+
+def fluxes(g, U):
+    left, right, force, q, dphi, balanced = reconstruct(g, U)
+    F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
+                           g.face_phi, None)
     gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)
     # In a fast, cooling wind even a small gravity work error can consume
     # all the heat. Use the actual flux of potential energy where both
@@ -94,18 +99,21 @@ def advect(g, net, ions, mass, flow, dt):
     return donor*flow[:, None]
 
 
-def step(g, net, U, ions, dt, mass_rate, power, injected, comoving=False):
+def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
     Ions hold shell mass times fraction within each element. The fifth
     budget entry tracks advected ionization potential energy. Inject mass
     at rest or comoving with the gas. 'power' specifies thermal injection.
     """
-    source = g.source[:, None] * jnp.array([mass_rate, 0., power, mass_rate])
-    source = source.at[:, 2].add(source[:, 0]*g.phi)
-
-    def stage(u, populations):
-        F, force = fluxes(g, u)
+    def stage(g, u, populations, original=None):
+        if move is None:
+            h, valid = g, True
+            F, force = fluxes(g, u)
+        else:
+            h, F, force, valid = move(g, u, dt, original)
+        source = g.source[:, None] * jnp.array([mass_rate, 0., power, mass_rate])
+        source = source.at[:, 2].add(source[:, 0]*g.phi)
         J = advect(g, net, populations, u[:, 0], F[:, 0], dt)
         mix = populations/u[:, :1] if injected is None else injected
         j = source[:, :1]*mix
@@ -119,10 +127,10 @@ def step(g, net, U, ions, dt, mass_rate, power, injected, comoving=False):
             s = s.at[:, 1].add(momentum).at[:, 2].add(kinetic)
         added = jnp.append(s.sum(axis=0), j.sum(axis=0) @ net.binding)
         escaped = jnp.append(F[-1]-F[0], (J[-1]-J[0]) @ net.binding)
-        return (u + dt*(F[:-1]-F[1:]+s),
+        return (h, valid, u + dt*(F[:-1]-F[1:]+s),
                 populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost)
 
-    a, x, src, out, boost = stage(U, ions)
-    b, y, src2, out2, boost2 = stage(a, x)
-    return (.5*(U+b), .5*(ions+y), .5*dt*(src+src2), .5*dt*(out+out2),
-            .5*dt*(boost+boost2))
+    g, first, a, x, src, out, boost = stage(grid, U, ions)
+    h, second, b, y, src2, out2, boost2 = stage(g, a, x, grid)
+    return (h, first & second, .5*(U+b), .5*(ions+y),
+            .5*dt*(src+src2), .5*dt*(out+out2), .5*dt*(boost+boost2))

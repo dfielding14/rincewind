@@ -8,7 +8,8 @@ import jax
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from rincewind.radhydro import AdvanceError, Wind, columns, coupling, gas, hydrogen, intensity, plasma
+from rincewind.radhydro import AdvanceError, Wind, columns, hydrogen, intensity, plasma
+from rincewind.radhydro import coupling, gas, material, rays
 from rincewind.radiation.atoms import EV, K_B
 
 
@@ -103,6 +104,127 @@ class RadiationHydrodynamics(unittest.TestCase):
                                 x, flux*stars*1.00001, .1/rec, stars, p.background)
         self.assertLessEqual(error, w.options.field_tol)
         assert_allclose(y[0, 0], neutral, rtol=1.e-6)
+
+    def test_material_surface_protects_injected_mass(self):
+        k = 8
+        edges = np.linspace(0., 5.e18, 5*k+1)
+        w = Wind(edges, 1.e18, absorber(15.), material_face=k,
+                 focus=(1.05e18, 1.45e18, 4.), annuli=8, photons=3.e47,
+                 power=1.e36, mass=1.e20, injected=[0., 1.])
+        start = w.initial(100., 1.e4, ions=[1., 0.])
+        middle = w.advance(start, 1.e11)
+        end = w.advance(middle, 3.e11)
+        g = w.grid(end)
+        self.assertGreater(float(end.contact_radius), 1.45e18)
+        assert_allclose(g.edge[k], end.contact_radius)
+        dx = np.diff(g.edge)
+        assert_allclose(dx[-1]/dx[k], 4.)
+        # The enclosed mass can change only by injection.
+        delta = np.sum(end.U[:k, 0])-np.sum(start.U[:k, 0])
+        assert_allclose(delta, end.source[0], rtol=1.e-10)
+        assert_array_equal(end.U[k:, 3], 0.)
+        self.check_budget(w, end)
+        q = w.profile(end)
+        assert_allclose(q["radius"], g.center)
+        assert_allclose(columns(w, end, [0.]).sum(), 2*dx @ q["nH"])
+        self.assertGreater(float(intensity(w, end, [0.])["stars"][0, 0]), 0.)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"moving.npz"
+            w.save(middle, path)
+            restarted = w.advance(w.resume(path), 3.e11)
+            assert_array_equal(end.contact_radius, restarted.contact_radius)
+            assert_array_equal(end.U, restarted.U)
+            assert_array_equal(end.ions, restarted.ions)
+            assert_array_equal(end.photons, restarted.photons)
+
+    def test_material_grid_potential_and_initial_geometry(self):
+        potential = lambda r: 1.e11*np.log1p(r/1.e18)
+        w = Wind(RADII, 1.e18, absorber(), material_face=3,
+                 mode="cie", potential=potential)
+        start = w.initial(1., 1.e4)
+        assert_allclose(w.grid(start).edge, RADII, rtol=1.e-14)
+        end = w.advance(start, 1.e11)
+        self.assertLess(float(end.contact_radius), 1.5e18)
+        g = w.grid(end)
+        assert_allclose(g.phi, potential(g.center), rtol=1.e-6)
+        self.check_budget(w, end)
+
+    def test_material_splits_starlight_at_the_source_edge(self):
+        sky = [0, 10**18, 2*10**18, 3*10**18]  # Products overflow int64.
+        wind = Wind(RADII, 1.e18, absorber(), material_face=2, annuli=sky, photons=1.e47)
+        s = wind.initial(1., 1.e4, ions=[0., 1.])
+        mesh = wind.inputs.mesh
+        for radius in [1.e18, np.nextafter(1.e18, np.inf), 2.2e18]:
+            state = s._replace(contact_radius=radius)
+            g = wind.grid(state)
+            part = rays.split(g, mesh.source)
+            path = rays.geometry(part.edge, mesh.annuli)
+            assert_allclose(2*path.length @ path.area, part.fraction*g.volume[part.parent],
+                            rtol=1.e-13, atol=1.e-14*float(g.volume.max()))
+            self.assertTrue(np.all((path.radial >= 0.) & (path.radial <= path.length)))
+            # No ray outside the source disk can see stars.
+            total = (part.stars[:, None]*path.fraction).sum(axis=0)
+            assert_allclose(total, [.5, 0., 0.])
+            light = intensity(wind, state, [0., 1.01e18])["stars"]
+            assert_allclose(light[0], 3.e47/(8*np.pi**2*1.e36))
+            assert_array_equal(light[1], 0.)
+
+    def test_material_surface_in_two_rarefactions(self):
+        # Both gases move away from the face at their initial sound speed.
+        c = np.sqrt(5./3.)
+        states = np.array([[1., -c, 1.], [1., c, 1.]])
+        p, v = material.contact(states, states, 1)
+        assert_allclose(p, (2./3.)**5)
+        assert_allclose(v, 0., atol=1.e-14)
+
+    def test_material_gravity_in_a_cold_retreat(self):
+        wind = Wind(RADII+1.e18, 2.e18, absorber(), material_face=2,
+                    potential=lambda r: 1.e13*np.log(r/1.e18))
+        dt = 1.e6
+        s = wind.initial(1., 100., -1.e8, ions=[1., 0.])
+        g = wind.grid(s)
+        h, F, force, valid = material.stage(wind.inputs.mesh, g, s.U, dt)
+        self.assertTrue(valid)
+        mass = s.U[:, 0] + dt*(F[:-1, 0]-F[1:, 0])
+        potential_flux = F[:, 0]*g.face_phi
+        work = -np.diff(potential_flux) - (mass*h.phi-s.U[:, 0]*g.phi)/dt
+        pressure = gas.reconstruct(g, s.U)[2]
+        assert_allclose((-1.e8*(force-pressure))[1:-1], work[1:-1], rtol=1.e-8)
+
+    def test_no_injection_when_the_clock_cannot_advance(self):
+        age = 1.e14
+        w = Wind(RADII, 1.e18, absorber(), mode="cie", mass=1.e20,
+                 max_step=.4*np.spacing(age))
+        s = w.initial(1., 1.e4, time=age)
+        with self.assertRaises(AdvanceError) as stopped:
+            w.advance(s, age+1., limit=8)
+        result = stopped.exception.state
+        self.assertEqual(float(result.time), age)
+        self.assertEqual(int(result.steps), 0)
+        assert_array_equal(result.U, s.U)
+        assert_array_equal(result.source, s.source)
+
+    def test_material_rejects_large_swept_volumes(self):
+        edges = 1.e18*np.r_[np.linspace(0., 1.1, 13)[:-1], np.linspace(1.1, 3.1, 22)]
+        w = Wind(edges, 1.e18, absorber(), mode="cie", material_face=12,
+                 focus=(edges[12], edges[12]+1.e16, 2.))
+        i = np.arange(len(edges)-1)
+        n = 1.+.02*np.sin(3.*i)
+        v = np.where(abs(i+.5-12)<4., 4.5e5, 0.)
+        s = w.initial(n, 1.e4/n, v, ions=[1., 0.])
+        end = w.advance(s, 3.e10)
+        self.assertGreater(int(end.rejected), 0)
+        self.assertLess(np.max(abs(w.profile(end)["nH"][20:]-1.)), .021)
+        self.check_budget(w, end)
+
+    def test_material_grid_limits(self):
+        for options in (dict(material_face=0), dict(material_face=1),
+                        dict(material_face=6), dict(focus=(1.e18, 2.e18, 3.)),
+                        dict(material_face=2, focus=(1.e18, 2.e18, .5)),
+                        dict(material_face=2, light_travel=True),
+                        dict(material_face=2, screen=np.zeros((6, 1)))):
+            with self.assertRaises(ValueError):
+                Wind(RADII, 1.e18, absorber(), **options)
 
     def test_temperature_floor_supplies_measurable_heat(self):
         w = Wind(RADII, 1.e18, absorber(), mode="cie", temperature_floor=1.e3,

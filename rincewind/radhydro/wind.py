@@ -10,7 +10,7 @@ import numpy as np
 from .. import checkpoint
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, gas, rays
+from . import charge, gas, rays, material
 from .advance import Inputs, Options, State, integrate
 from .tables import checked
 
@@ -58,7 +58,8 @@ class Wind:
                  age=0., background=0., potential=None, injected=None,
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
-                 light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.):
+                 light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
+                 material_face=None, focus=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -76,6 +77,13 @@ class Wind:
         elif isinstance(annuli, (int, np.integer)):
             annuli = rays.source_annuli(g.edge[0], radius, g.edge[-1], annuli)
         chords = rays.chords(g.edge, annuli)
+        mesh = None
+        if material_face is not None:
+            if light_travel or screen is not None:
+                raise ValueError("Use fixed shells for photon storage or a stationary screen")
+            mesh = material.setup(g, material_face, radius, annuli, focus, potential)
+        elif focus is not None:
+            raise ValueError("Set material_face before requesting mesh focus")
         ng = len(plasma.photon)
         source = history(age, mass, power, photons, ng)
         background = checked(np.broadcast_to(background, ng), (ng,), "background")
@@ -99,7 +107,7 @@ class Wind:
                 raise ValueError("A cooling curve requires cie and increasing temperatures [K]")
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         self.inputs = jax.device_put(
-            Inputs(g, plasma, chords, source, background, injected, curve, screen))
+            Inputs(g, plasma, chords, source, background, injected, curve, screen, mesh))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor))
 
@@ -128,7 +136,10 @@ class Wind:
         stored = None
         if self.options.light_travel:
             stored = rays.isotropic(self.inputs.chords, self.inputs.background)
+        mesh = self.inputs.mesh
+        radius = 0. if mesh is None else g.edge[len(mesh.hot)]
         return jax.device_put(State(
+            contact_radius=np.float64(radius),
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
             initial=inventory(net, U, populations), source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
@@ -146,9 +157,16 @@ class Wind:
             raise AdvanceError(result, reason)
         return result
 
+    def grid(self, state):
+        """Shell geometry at the time of state, including edges in centimeters."""
+        mesh = self.inputs.mesh
+        if mesh is None:
+            return self.inputs.grid
+        return material.grid(mesh, state.contact_radius)
+
     def profile(self, state):
         """Cell averages and the photon field from the last accepted source step."""
-        net, g = self.inputs.plasma, self.inputs.grid
+        net, g = self.inputs.plasma, self.grid(state)
         rho, v, p, tracer = gas.primitive_gas(g, state.U).T
         x = state.ions/state.U[:, :1]
         ne, T = charge.thermal(net, rho, p, x)
