@@ -42,6 +42,15 @@ class Units:
     def luminosity_erg_s(self):
         return self.mass_g*self.velocity_cms**3/self.length_cm
 
+    def to_radiation(self, *, mu=.62, X=.75):
+        """CGS units with absorption's composition. Treat the mass fraction 1-X as He."""
+        from .radiation import Units as RadiationUnits
+
+        if not 0 < X <= 1:
+            raise ValueError("Use a hydrogen mass fraction 0 < X <= 1")
+        return RadiationUnits(self.length_cm, self.velocity_cms, self.mass_g,
+                              mu=mu, helium=(1-X)/(4*X))
+
 
 def bin_edges(values, name):
     """Check the boundaries of finite, possibly nonuniform bins."""
