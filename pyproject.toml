@@ -14,4 +14,7 @@ dependencies = ["jax>=0.4.30", "numpy>=1.26", "scipy>=1.12"]
 Repository = "https://github.com/dfielding14/rincewind"
 
 [tool.setuptools]
-packages = ["rincewind"]
+packages = ["rincewind", "rincewind.radiation"]
+
+[tool.setuptools.package-data]
+"rincewind.radiation" = ["oxygen*.txt"]
