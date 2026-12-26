@@ -112,7 +112,7 @@ Strong radiation can quickly ionize an illuminated surface even when the cloud i
 Will the clouds stay opaque under intense starlight? Use `hydrogen_transport` to find **stationary H ionization** at fixed gas conditions, allowing each cloud to have an ionized surface and a neutral interior.
 
 ```python
-from rincewind.radiation.skins import hydrogen_transport
+from rincewind.radiation import hydrogen_transport
 
 with np.load("output/cloud-short.npz") as wind:
     h = hydrogen_transport(wind, units, bins, stars, distributed=True)
