@@ -1,5 +1,6 @@
 """Continuum absorption in a frozen spherical wind with dilute cool clouds."""
 
+from typing import NamedTuple
 import warnings
 
 import numpy as np
@@ -90,6 +91,77 @@ def _sources(data, frame, units, bins, temperature, cooling, mixing):
     return emit("shell_radiated", hot, cooling), emit("mix_shell_radiated", mixed, mixing)
 
 
+class _Wind(NamedTuple):
+    """Geometry, gas conditions and sources for one two-phase snapshot."""
+
+    edges: np.ndarray
+    volume: np.ndarray
+    radius: np.ndarray
+    filling: np.ndarray
+    area: np.ndarray  # Projected area per occupied volume (cm^-1).
+    hot_nH: np.ndarray
+    cold_nH: np.ndarray
+    hot_temperature: np.ndarray
+    cold_temperature: float
+    energy: np.ndarray
+    stars: np.ndarray
+    shells: np.ndarray
+    layers: np.ndarray | None
+
+
+def _snapshot(data, units, bins, stars, frame, cooling, mixing, distributed):
+    if "geometry_kind" in data:
+        raise ValueError("Cloud transport requires a spherical archive without a tube geometry")
+    if "cloud_temperature" not in data:
+        raise ValueError("Need a wind archive with a cloud temperature")
+    frame = range(len(data["t"]))[frame]
+    x = np.asarray(data["edges"][frame], float)
+    q = np.asarray(data["q"][frame], float)
+    tc = float(data["cloud_temperature"])
+    if (x.ndim != 1 or x.size < 2 or x[0] < 0 or not np.all(np.diff(x) > 0)
+            or not np.isfinite(x).all() or q.shape != (x.size-1, 4)
+            or not np.isfinite(q).all() or np.any(q[:, [0, 2]] <= 0) or not 0 < tc < np.inf):
+        raise ValueError("Invalid shell geometry, gas state or cloud temperature")
+
+    energy = centers(bins)
+    th = units.temperature*q[:, 2]/q[:, 0]
+    rho_c = q[:, 2]/tc  # Internal density from pressure balance.
+    radius, filling = _clouds(data, frame, volumes(x), rho_c)
+    radius = radius*units.length
+    edges = x*units.length
+    area = np.divide(.75, radius, out=np.zeros_like(radius), where=radius > 0)
+    shells, layers = _sources(data, frame, units, bins, th, cooling, mixing)
+    stars = np.asarray(stars, float)
+    if stars.shape not in (energy.shape, shells.shape) or not np.all(np.isfinite(stars) & (stars >= 0)):
+        raise ValueError("Expected nonnegative finite stellar rates per group or per shell and group")
+    if distributed:
+        if stars.shape != energy.shape:
+            raise ValueError("distributed=True requires a single stellar spectrum")
+        stars = source_weights(x, data["rsrc"])[:, None]*stars
+    return _Wind(edges, volumes(edges), radius, filling, area, units.nH*q[:, 0],
+                 units.nH*rho_c, th, units.temperature*tc, energy, stars, shells,
+                 None if mixing is None else layers)
+
+
+def _field(w, opacity, rays, blocked=0.):
+    """Transport each source separately. Some mixing photons may be absorbed at birth."""
+    path, escaped = transport(w.edges, opacity, w.stars, w.shells, rays=rays)
+    stars = w.stars if w.stars.ndim == 1 else w.stars.sum(0)
+    emitted = np.stack((stars, w.shells.sum(0)))
+    if w.layers is not None:
+        field = transport(w.edges, opacity, np.zeros_like(w.energy), w.layers-blocked, rays=rays)
+        path = np.concatenate((path, field.path[1:]))
+        escaped = np.vstack((escaped, field.escaped[1]))
+        emitted = np.vstack((emitted, w.layers.sum(0)))
+    hits = w.area*np.diff(w.edges)*w.filling
+    result = dict(edges=w.edges, energy=w.energy, cloud_radius=w.radius, cloud_filling=w.filling,
+                  hot_nH=w.hot_nH, cold_nH=w.cold_nH,
+                  hot_temperature=w.hot_temperature, cold_temperature=w.cold_temperature,
+                  cloud_hits=hits, covering=-np.expm1(-hits.sum()),
+                  emitted=emitted, escaped=escaped, flux=path/w.volume[:, None])
+    return result, path
+
+
 def cloud_transport(data, units, bins, stars, *, frame=-1, hot_fractions=None,
                     cold_fractions=None, cooling=free_free, mixing=None, surface=False,
                     distributed=False, rays=2):
@@ -112,80 +184,44 @@ def cloud_transport(data, units, bins, stars, *, frame=-1, hot_fractions=None,
     and optional mixing light. Cold arrays retain a class axis even for one
     size. See docs/radiation-clouds.md for units, shapes and assumptions.
     """
-    if "geometry_kind" in data:
-        raise ValueError("Cloud transport requires a spherical archive without a tube geometry")
-    if "cloud_temperature" not in data:
-        raise ValueError("Need a wind archive with a cloud temperature")
-    frame = range(len(data["t"]))[frame]
-    x = np.asarray(data["edges"][frame], float)
-    q = np.asarray(data["q"][frame], float)
-    tc = float(data["cloud_temperature"])
-    if (x.ndim != 1 or x.size < 2 or x[0] < 0 or not np.all(np.diff(x) > 0)
-            or not np.isfinite(x).all() or q.shape != (x.size-1, 4)
-            or not np.isfinite(q).all() or np.any(q[:, [0, 2]] <= 0) or not 0 < tc < np.inf):
-        raise ValueError("Invalid shell geometry, gas state or cloud temperature")
-
-    energy = centers(bins)
-    sigma = cross_sections(energy)
-    th = units.temperature*q[:, 2]/q[:, 0]
-    rho_c = q[:, 2]/tc  # Internal density from pressure balance.
-    radius, filling = _clouds(data, frame, volumes(x), rho_c)
-    radius = radius*units.length
-    edges = x*units.length
-    volume = volumes(edges)
-
+    w = _snapshot(data, units, bins, stars, frame, cooling, mixing, distributed)
+    if surface and (mixing is None or len(w.radius) != 1):
+        raise ValueError("Surface emission requires a mixing spectrum and one cloud class")
     if hot_fractions is None:
-        hot_fractions = equilibrium(th)
+        hot_fractions = equilibrium(w.hot_temperature)
     if cold_fractions is None:
-        cold_fractions = equilibrium(tc*units.temperature)
-    hot = absorber_density(q[:, 0]*units.nH, np.broadcast_to(hot_fractions, (len(q), 5)),
+        cold_fractions = equilibrium(w.cold_temperature)
+    hot = absorber_density(w.hot_nH, np.broadcast_to(hot_fractions, (len(w.volume), 5)),
                            units.helium)
-    cold = absorber_density(rho_c*units.nH, np.broadcast_to(cold_fractions, (*radius.shape, 5)),
+    cold = absorber_density(w.cold_nH, np.broadcast_to(cold_fractions, (*w.radius.shape, 5)),
                             units.helium)
+    sigma = cross_sections(w.energy)
     hot_opacity = hot @ sigma
     internal = cold @ sigma
-    diameter_tau = 2*radius[..., None]*internal
-    factor = filling[..., None]*sphere_shielding(diameter_tau)
-    opacity = hot_opacity + (factor*internal).sum(axis=0)
-    if surface and (mixing is None or len(radius) != 1):
-        raise ValueError("Surface emission requires a mixing spectrum and one cloud class")
+    diameter_tau = 2*w.radius[..., None]*internal
+    factor = sphere_shielding(diameter_tau)
+    opacity = hot_opacity + (internal*factor*w.filling[..., None]).sum(axis=0)
 
-    shells, layers = _sources(data, frame, units, bins, th, cooling, mixing)
-    if distributed:
-        if np.shape(stars) != energy.shape:
-            raise ValueError("distributed=True requires a single stellar spectrum")
-        stars = source_weights(x, data["rsrc"])[:, None]*stars
-    path, escaped = transport(edges, opacity, stars, shells, rays=rays)
-    emitted = np.stack((np.asarray(stars).reshape(-1, len(energy)).sum(0), shells.sum(0)))
-    parent = {}
-    if mixing is not None:
-        source = layers
-        if surface:
-            # Half of isotropically emitted photons head into the parent.
-            # Their chord fraction is uniform on [0, 1], giving a mean
-            # path (both hemispheres) of R * (1 - (1-exp(-tau))/tau)/tau.
-            local = layers*radius[0, :, None]*_weights(diameter_tau[0])[1]
-            parent["parent_absorbed"] = local*internal[0]
-            parent["without_parent"] = layers[radius[0] == 0].sum(axis=0)
-            source = layers - parent["parent_absorbed"]
-        field = transport(edges, opacity, np.zeros_like(energy), source, rays=rays)
-        path = np.concatenate((path, field.path[1:]))
-        escaped = np.vstack((escaped, field.escaped[1]))
-        emitted = np.vstack((emitted, layers.sum(axis=0)))
-    cloud_path = path[:, None]*factor
+    blocked = 0.
+    if surface:
+        # Half of isotropically emitted photons head into the parent.
+        # Their chord fraction is uniform on [0, 1], giving a mean
+        # path (both hemispheres) of R * (1 - (1-exp(-tau))/tau)/tau.
+        local = w.layers*w.radius[0, :, None]*_weights(diameter_tau[0])[1]
+        blocked = local*internal[0]
+    result, path = _field(w, opacity, rays, blocked)
+    cloud_path = path[:, None]*factor*w.filling[..., None]
     if surface:
         cloud_path[2, 0] += local
-    hits = np.divide(.75*filling*np.diff(edges), radius, out=np.zeros_like(radius),
-                     where=radius > 0)
-    result = dict(edges=edges, energy=energy, cloud_radius=radius, cloud_filling=filling,
-                  cloud_hits=hits, covering=-np.expm1(-hits.sum()),
-                  emitted=emitted, escaped=escaped, flux=path/volume[:, None],
-                  hot_absorbed=path*hot_opacity, cold_absorbed=cloud_path*internal, **parent)
+        result["parent_absorbed"] = blocked
+        result["without_parent"] = w.layers[w.radius[0] == 0].sum(axis=0)
+    result["hot_absorbed"] = path*hot_opacity
+    result["cold_absorbed"] = cloud_path*internal
     # Each absorption creates one ion and a primary photoelectron. Inside
     # a cloud the flux is attenuated and only its occupied volume contributes.
-    excess = sigma*np.maximum(energy - THRESHOLD[:, None], 0.)*EV
-    for name, travel, density, occupied in (("hot", path, hot, volume),
-                                            ("cold", cloud_path, cold, volume*filling)):
+    excess = sigma*np.maximum(w.energy - THRESHOLD[:, None], 0.)*EV
+    for name, travel, density, occupied in (("hot", path, hot, w.volume),
+                                            ("cold", cloud_path, cold, w.volume*w.filling)):
         weighted = travel @ sigma.T
         occupied = occupied[..., None]
         result[name+"_photo_rate"] = np.divide(weighted, occupied, out=np.zeros_like(weighted),
