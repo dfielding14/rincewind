@@ -4,14 +4,15 @@ from dataclasses import replace
 from tempfile import TemporaryDirectory
 import unittest
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from rincewind import budgets, cold_flow, multiphase
 from rincewind.checkpoint import claim
-from rincewind.clouds import Clouds, Exchange
+from rincewind.clouds import Clouds, Exchange, Sizes
 from rincewind.diagnostics import source_balance
-from rincewind.geometry import Flared
+from rincewind.geometry import Flared, Fluted, Tabulated
 from rincewind.physics import potential
 from rincewind.radial import centers, volumes
 from rincewind.turbulence import Turbulence
@@ -41,6 +42,26 @@ class JointWind(unittest.TestCase):
         np.testing.assert_allclose(src[:, 0], model.mdot*V/tube.moments(a, b)[0])
         expected = .5*model.velocity**2+multiphase.CP*model.temperature+potential(centers(x, tube), *gravity)
         np.testing.assert_allclose(src[:, 2], expected*src[:, 0])
+
+    def test_launch_intervals_follow_tube_volume(self):
+        model, R = self.model, self.tube.R
+        edges = np.linspace(model.launch_inner, model.launch_outer, 4)
+        annuli = np.column_stack((edges[:-1], edges[1:]))
+        for tube in (self.tube, Fluted(R, .3, .05, .002),
+                     Tabulated(R, [R, .045, .06], [.02, .007, .03])):
+            V = volumes(R*edges, tube)
+            split = replace(model, mass=Sizes([model.mass]*3, V/V.sum(), annuli))
+
+            @jax.jit
+            def compare(x):
+                return tuple(multiphase.source(x, (1., 1.), R, c, geometry=tube)
+                             for c in (split, model))
+
+            for face in (np.nextafter(R*edges[1], 0.), .044):
+                s, full = compare(jnp.array([.01, .038, face, .050, .08]))
+                np.testing.assert_allclose(s.sum(0), full, rtol=1.e-13)
+                np.testing.assert_allclose(s[..., 0].sum(1), model.mdot*V/V.sum())
+                self.assertEqual(s[0, 2, 0] > 0., face < R*edges[1])
 
     def test_quiescent_return_and_gross_growth(self):
         x, gravity = jnp.array([.1, .2]), (0., 1.)

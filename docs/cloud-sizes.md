@@ -27,6 +27,26 @@ Weights are positive **mass fractions** summing to one. Class $i$ receives $w_i\
 
 Try `Sizes.power_law(1.e-8, 1.e-5, bins=8, slope=-2.)` for an injected number distribution $dN/dm\propto m^{-2}$. Each logarithmic bin uses the mean individual mass in that bin and its fraction of the total mass. This preserves both count and mass in every bin. Compare several bin counts to check convergence of area and exchange rates. Classes retain their launch labels even if their current masses cross.
 
+## Separate clouds by launch radius
+
+Accelerated clouds can share a shell with newly injected, slower clouds. To keep their velocities separate, split the launch annulus into several classes of the **same** individual mass. Weight adjacent intervals by their volumes to preserve the original injection per unit volume, including in partly covered cells.
+
+~~~python
+import numpy as np
+from rincewind.clouds import Clouds, Sizes
+from rincewind.radial import volumes
+
+edges = np.linspace(1., 4/3, 9)                  # in units of rsrc
+annuli = np.column_stack((edges[:-1], edges[1:]))
+V = volumes(edges)                               # spherical volume ratios
+sizes = Sizes([1.e-6]*len(V), V/V.sum(), annuli=annuli)
+model = Clouds(mdot=.002, velocity=.3, mass=sizes, temperature=.0025)
+~~~
+
+For a flow tube, compute `V = volumes(rsrc*edges, geometry)` with the same source radius and tube as the simulation. Keep `annuli` in units of `rsrc`. Each pair must lie within `launch_inner` and `launch_outer`. Pairs may overlap, for example to inject several masses in each interval.
+
+These intervals constrain only injection. Clouds move freely between shells, and an initial cold profile still uses the class weights everywhere. The archive stores the pairs in `cloud_annuli`. Compare profiles and `cold_merged` as you increase both the class count and the mesh resolution. Clouds born at different times within one interval still share one velocity per shell.
+
 ## Two different single-size controls
 
 Keep total cold mass and initial speed fixed. To match **count**, use the number-weighted mean individual mass, `sizes.mean`. To match **projected area**, use

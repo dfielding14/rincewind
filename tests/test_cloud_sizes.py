@@ -1,6 +1,7 @@
 """Launch masses, independent velocities and exchange with one shared hot gas."""
 
 from dataclasses import replace
+import io
 import unittest
 
 import jax
@@ -9,7 +10,7 @@ import numpy as np
 
 from rincewind.clouds import Clouds, Exchange, Sizes, rates
 from rincewind.cold_flow import velocity
-from rincewind.multiphase import CP, exchange, population
+from rincewind.multiphase import CP, exchange, population, source
 from rincewind.physics import GAMMA, Cooling
 from rincewind.radial import primitives, volumes
 from rincewind.wind import simulate
@@ -31,6 +32,45 @@ class Launch(unittest.TestCase):
                 Sizes(masses, fractions)
         with self.assertRaisesRegex(ValueError, "fixed"):
             Clouds(0., 0., Sizes([1.], [1.]), .1, population="breakup_coagulation")
+
+    def test_invalid_annuli(self):
+        for annuli in ([1., 1.2], [[1., 1.]], [[0., 1.2]], [[1.3, 1.2]], [[1., np.inf]]):
+            with self.assertRaises(ValueError):
+                Sizes([1.], [1.], annuli)
+        with self.assertRaisesRegex(ValueError, "within"):
+            Clouds(.1, .3, Sizes([1.], [1.], [[1., 1.5]]), .1)
+        narrow = Sizes([1.], [1.], [[1.256, np.nextafter(1.256, np.inf)]])
+        with self.assertRaisesRegex(ValueError, "zero width"):
+            simulate(rsrc=.4, clouds=Clouds(.1, .3, narrow, .1))
+
+    def test_launch_radius_classes_preserve_local_source(self):
+        edges = np.array([1., 1.1, 1.2, 4/3])
+        V = volumes(edges)
+        sizes = Sizes([.01]*3, V/V.sum(), np.column_stack((edges[:-1], edges[1:])))
+        model = Clouds(.1, .3, sizes, .1)
+        gravity = (.4, 10.)
+        inject = jax.jit(lambda x: source(x, gravity, 2., model))
+        # Move a face from a tiny overlap to the other side of a class boundary.
+        for face in (np.nextafter(1.1, 1.), 1.15):
+            x = 2.*jnp.array([.9, face, 1.3, 1.5])
+            s = inject(x)
+            full = source(x, gravity, 2., replace(model, mass=.01))
+            np.testing.assert_allclose(s.sum(0), full, rtol=1.e-14)
+            np.testing.assert_allclose(s[:, :, 4].sum(1), model.mdot*(V/V.sum())/.01)
+            self.assertEqual(s[0, 1, 0] > 0., face < 1.1)
+            np.testing.assert_array_equal(s[0, 2], 0.)
+            np.testing.assert_array_equal(s[2, 0], 0.)
+        for row, c in zip(s, model.classes()):
+            np.testing.assert_allclose(row, source(x, gravity, 2., c))
+        rev = Sizes(sizes.masses[::-1], sizes.weights[::-1], sizes.annuli[::-1])
+        np.testing.assert_allclose(source(x, gravity, 2., replace(model, mass=rev)), s[::-1])
+        np.testing.assert_array_equal(source(x, gravity, 2., replace(model, mdot=0.)), 0.)
+
+        archive = io.BytesIO()
+        np.savez(archive, **{"cloud_"+k: v for k, v in model.metadata(checkpoint=True).items()})
+        archive.seek(0)
+        with np.load(archive, allow_pickle=False) as run:
+            self.assertEqual(Clouds.from_run(run), model)
 
     def test_moving_wind_and_archive(self):
         sizes = Sizes([1.e-8, 1.e-6], [.6, .4])

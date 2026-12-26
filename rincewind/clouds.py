@@ -52,10 +52,15 @@ def builtin(kind, name, parameters=None):
 
 @dataclass(frozen=True)
 class Sizes:
-    """Individual launch masses and the fraction of injected *mass* in each class."""
+    """Individual masses, fractions of injected mass and optional launch annuli.
+
+    Each annulus is an (inner, outer) pair in units of the source radius.
+    By default all classes share the Clouds launch interval.
+    """
 
     masses: tuple
     weights: tuple
+    annuli: tuple | None = None
 
     def __post_init__(self):
         for name in ("masses", "weights"):
@@ -65,6 +70,12 @@ class Sizes:
             object.__setattr__(self, name, tuple(values.tolist()))
         if len(self.masses) != len(self.weights) or abs(sum(self.weights)-1.) > 1.e-12:
             raise ValueError("Supply one mass fraction per class, summing to one")
+        if self.annuli is not None:
+            bounds = np.asarray(self.annuli, float)
+            if (bounds.shape != (len(self.masses), 2) or not np.isfinite(bounds).all()
+                    or np.any(bounds[:, 0] <= 0.) or np.any(bounds[:, 1] <= bounds[:, 0])):
+                raise ValueError("Supply one finite launch annulus (0 < inner < outer) per class")
+            object.__setattr__(self, "annuli", tuple(map(tuple, bounds.tolist())))
 
     @property
     def mean(self):
@@ -149,13 +160,17 @@ class Clouds:
             object.__setattr__(self, "law", "fb22")
         if isinstance(self.mass, Sizes) and self.population != "fixed":
             raise ValueError("Launch size classes require population='fixed'")
+        if isinstance(self.mass, Sizes) and self.mass.annuli is not None:
+            if any(a < self.launch_inner or b > self.launch_outer for a, b in self.mass.annuli):
+                raise ValueError("Class annuli must lie within launch_inner and launch_outer")
 
     def classes(self):
         """Scalar-mass models for individual launch classes, in output order."""
         if not isinstance(self.mass, Sizes):
             return (self,)
-        return tuple(replace(self, mass=m, mdot=self.mdot*w)
-                     for m, w in zip(self.mass.masses, self.mass.weights))
+        annuli = self.mass.annuli or ((self.launch_inner, self.launch_outer),)*len(self.mass.masses)
+        return tuple(replace(self, mass=m, mdot=self.mdot*w, launch_inner=a, launch_outer=b)
+                     for m, w, (a, b) in zip(self.mass.masses, self.mass.weights, annuli))
 
     def metadata(self, *, checkpoint=False):
         """Flat, pickle-free metadata. Checkpoints require known code and parameters."""
@@ -164,6 +179,8 @@ class Clouds:
         data = {f.name: getattr(self, f.name) for f in fields(self)}
         if isinstance(self.mass, Sizes):
             data.update(mass=self.mass.mean, masses=list(self.mass.masses), weights=list(self.mass.weights))
+            if self.mass.annuli is not None:
+                data["annuli"] = [list(pair) for pair in self.mass.annuli]
         for kind in _DEFAULTS:
             choice = data[kind]
             params = {}
@@ -186,10 +203,10 @@ class Clouds:
     def from_run(cls, run, *, law=None, population=None):
         """Restore a model from an archive. Supply any original user callbacks."""
         options = {f.name: float(run["cloud_"+f.name]) for f in fields(cls) if f.name not in _DEFAULTS}
-        if "cloud_masses" in run or "cloud_weights" in run or "cold_classes" in run:
+        if any(k in run for k in ("cloud_masses", "cloud_weights", "cloud_annuli", "cold_classes")):
             if "cloud_masses" not in run or "cloud_weights" not in run:
                 raise ValueError("Archive has incomplete cloud size metadata")
-            options["mass"] = Sizes(run["cloud_masses"], run["cloud_weights"])
+            options["mass"] = Sizes(run["cloud_masses"], run["cloud_weights"], run.get("cloud_annuli"))
         legacy = not any(key in run for key in ("cloud_law", "cloud_law_params",
                                                 "cloud_population", "cloud_population_params"))
         for kind, choice in (("law", law), ("population", population)):

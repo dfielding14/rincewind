@@ -45,9 +45,17 @@ def source(x, gravity, rsrc, model, *, geometry=None):
     """Volume-weighted loading in an annulus, including partly covered shells."""
     if not model.mdot:
         return population(jnp.zeros(len(x)-1), 0., x, gravity, model, geometry=geometry)
-    overlap = volumes(jnp.clip(x, rsrc*model.launch_inner, rsrc*model.launch_outer), geometry)
-    return population(model.mdot*(overlap/overlap.sum()), model.velocity, x, gravity, model,
-                      geometry=geometry)
+
+    def fraction(inner, outer):
+        overlap = volumes(jnp.clip(x, rsrc*inner, rsrc*outer), geometry)
+        return overlap/overlap.sum()
+
+    if isinstance(model.mass, Sizes) and model.mass.annuli is not None:
+        share = jax.vmap(fraction)(*jnp.asarray(model.mass.annuli).T)
+    else:
+        share = fraction(model.launch_inner, model.launch_outer)
+    # population applies the class mass fractions to these spatial weights.
+    return population(model.mdot*share, model.velocity, x, gravity, model, geometry=geometry)
 
 
 def initial(state, gravity, model, cold_profile, *, geometry=None):
