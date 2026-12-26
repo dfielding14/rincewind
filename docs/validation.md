@@ -6,14 +6,20 @@ A wind can conserve energy accurately and still radiate the wrong amount. Suppos
 
 ## Check the installation
 
-From the repository root, after [installation](getting-started.md), run
+After [installation](getting-started.md), check a few small winds first.
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p test_wind.py
+```
+
+For the full regression suite and the physical benchmarks, run
 
 ```sh
 .venv/bin/python -m unittest discover -s tests
 .venv/bin/python examples/validate.py
 ```
 
-The [tests](../tests) include a [restart check](../tests/test_checkpoint.py) that kills a calculation and resumes it in another process. They also pass the exact cold inflow through cells of different sizes, which must all carry the same [mass flux](numerics.md#how-gravity-and-the-boundaries-enter). On CPU all 32 tests passed and every array except the timings matched the uninterrupted calculation exactly. GPU restarts still need verification on the [target machine and filesystem](running.md#before-a-long-gpu-run).
+The [tests](../tests) include a [restart check](../tests/test_checkpoint.py) that kills a calculation and resumes it in another process. They also pass the exact cold inflow through cells of different sizes, which must all carry the same [mass flux](numerics.md#how-gravity-and-the-boundaries-enter). The CPU restart test checks that every array except the timings matches the uninterrupted calculation. GPU restarts still need verification on the [target machine and filesystem](running.md#before-a-long-gpu-run).
 
 [The second command](../examples/validate.py) checks four aspects of the solution.
 
@@ -25,6 +31,8 @@ The [tests](../tests) include a [restart check](../tests/test_checkpoint.py) tha
 | A confined wind | The exterior face tracking the contact stays within one local cell width. The maximum offset here was 0.102 cell widths. |
 
 The 2% tolerance on the two powers checks repeatability at 128 cells. The [history file](outputs.md#read-the-timestep-history) divides the losses in space, so movement of the dividing surface affects the answer. Check the total radiation independently. For an analytic test of the dynamics, compare the [adiabatic expansion exponent](examples.md#two-controlled-experiments) with $3/5$.
+
+For a cooling wind with thermal transport and cloud exchange switched off, the [material entropy bound](entropy.md) tests whether the initial gas could have cooled enough to explain the final state. A closed energy budget alone cannot rule out numerical mixing at a thin interface.
 
 ## Can the contact turn around?
 

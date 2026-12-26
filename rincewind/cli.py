@@ -22,6 +22,8 @@ TURBULENT_OPTIONS = {
 def common_options(parser):
     """Shared CLI options for the dimensional and scaled wind sources."""
     parser.add_argument("--fixed", action="store_true", help="Use a stationary reference grid")
+    parser.add_argument("--face-budgets", action="store_true",
+                        help="Save cumulative boundary fluxes for winds or controls, including the inner sink")
     parser.add_argument("--moving-budgets", action="store_true",
                         help="Integrate mass and energy across hot-wind, shell and contact boundaries")
     for key in ("end", "cfl", "conductivity"):
@@ -81,6 +83,11 @@ def run_and_save(parser, solve, args, *, table=None):
         path = Path(str(path)+".npz")
     history = path.with_suffix(".hst") if args.pop("history", False) else None
     overwrite = args.pop("overwrite", False)
+    if args.get("checkpoint") is not None:
+        if history is not None:
+            parser.error("--history cannot be combined with --checkpoint")
+        if path.parent.resolve() == Path(args["checkpoint"]).resolve():
+            parser.error("Keep the final archive outside the checkpoint directory")
     areas = args.pop("cloud_areas", None)
     options = {}
     for kind, key in (("law", "cloud_params"), ("population", "population_params")):

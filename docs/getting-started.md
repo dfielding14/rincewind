@@ -15,7 +15,7 @@ uv venv --python 3.12
 uv pip install --python .venv/bin/python -e . matplotlib
 ```
 
-Rincewind requires Python 3.11 or newer. The editable install lets you change the code and rerun it from the same directory. The examples work on a CPU. See [running on a GPU](running.md#before-a-long-gpu-run) for a separate installation.
+Rincewind requires Python 3.11 or newer. The editable install lets you change the code and rerun it from the same directory. The examples work on a CPU. Where the manual uses `python`, run `.venv/bin/python` or activate this environment with `source .venv/bin/activate`. See [running on a GPU](running.md#before-a-long-gpu-run) for a separate installation.
 
 ## Drive a wind into uniform gas
 

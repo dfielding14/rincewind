@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from rincewind.entropy import entropy_audit, entropy_loss_limit
+from rincewind.geometry import Tabulated, describe
 from rincewind.physics import Cooling, GAMMA
 
 
@@ -30,6 +31,14 @@ def manufactured(z, density=1., *, mass=None, flux=None, cooling=None):
 
 
 class EntropyBound(unittest.TestCase):
+    def test_flat_tube_uses_midpoint_potential(self):
+        run = manufactured([[5], [2]])
+        run.update(describe(Tabulated(1., [1., 2.], [1., 1.])))
+        run["edges"][:, -1] = 2.
+        run["vc"] = 1.
+        theta = 2**(GAMMA-1) + (GAMMA-1)*np.log(1.5)
+        self.assertAlmostEqual(entropy_audit(run)["upper"][-1], theta**(1/(GAMMA-1)))
+
     def test_extrema_from_cutoff_interior_knot_and_extrapolation(self):
         self.assertAlmostEqual(entropy_loss_limit(Cooling.power_law(2., -2/3, .5)),
                                2*.5**(-1/6))

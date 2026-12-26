@@ -108,6 +108,7 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--shell-cells` | `0` | [Target cells across the cold shell](turbulence.md#refine-the-shell-without-adding-conductivity) near the wind tracer. Requires a powered moving wind, cooling, `--turbulence` and no `--field-cells`. |
 | `--spitzer`, `--saturation` | Both `0` | Coefficient of $T^{5/2}$ and flux limiter $\phi$. Bare `--saturation` sets $\phi=0.3$ and requires positive `--spitzer` |
 | `--history` | Off | Write a step history beside the archive, with suffix `.hst` |
+| `--face-budgets` | Off | Record the inner flux for winds and controls and the source-edge flux for powered winds. Use this for ionization histories. |
 | `--moving-budgets` | Off | Record [mass and energy transfers](outputs.md#follow-moving-boundaries) through the hot wind, cold shell and tracer contact, plus the source and boundary fluxes. Requires a powered wind |
 | `--overwrite` | Off | Allow replacement of the requested archive and history |
 
@@ -171,7 +172,7 @@ The `bubble` command offers `--checkpoint DIR`. Give each run its own directory 
 
 * Keep the same package code, JAX version, physical and numerical options, and parcel edges. Repeat even the options you explicitly set to their defaults. You may change or omit the timer.
 * In Python pass `checkpoint="output/restart"` and optionally `checkpoint_minutes=15` to `bubble`. The timer requires a directory and a nonnegative duration. Use numeric conductivity and omit custom perturbation functions so the driver can record the setup.
-* **Omit `--history` with checkpoints.** The combination fails, and `--overwrite` can truncate an existing history before the error. Choose a fresh `--out` for each archive or use `--overwrite` to replace it.
+* **Omit `--history` with checkpoints.** Keep the final archive outside the checkpoint directory. Choose a fresh `--out` for each archive or use `--overwrite` to replace it.
 * Only one job may write to the directory. After a node failure, Ceph may need a few minutes to release the lock. To inspect completed outputs while a job runs, reduce `--end` and `--frames` proportionally to a time already saved and choose a different `--out`.
 * Keep `setup.txt` with the numbered files. The driver can recompute a missing or truncated last output. For an earlier gap it stops and names the file. With the writer stopped, move the damaged file and all later outputs to a backup directory before resuming.
 
