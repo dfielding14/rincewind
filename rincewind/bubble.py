@@ -60,6 +60,8 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
 
 def compare(wind, control):
     """Excess losses and radial momentum of ambient gas remaining on the grid."""
+    if "cold_U" in wind or "cold_U" in control:
+        raise ValueError("compare requires single-fluid runs. Use the multiphase budgets for clouds")
     keys = ("sonic", "cooling", "conductivity", "diffusivity", "spitzer", "saturation", "t")
     if (np.any(control["injection"]) or from_run(wind) != from_run(control)
             or not np.array_equal(wind.get("turbulence_parameters"), control.get("turbulence_parameters"))

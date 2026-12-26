@@ -11,6 +11,10 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How does the sonic radius set the inflow? When does a shock shorten the cooling time? | [Physical model](physics.md) |
 | What if the wind fills a changing solid angle? | [Flow tube geometry](geometry.md) |
 | What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
+| Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
+| How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
+| What happens when clouds break up or merge? | [Population dynamics](population.md) |
+| How do I predict spectra and infer outflow rates? | [Absorption](absorption.md), [emission](emission.md) and [rate estimates](inference.md) |
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
 | What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |

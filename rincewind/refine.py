@@ -81,6 +81,8 @@ class Refinement:
         if not path.match(files.OUTPUTS):
             raise ValueError("Choose a numbered bubble checkpoint such as 00180.npz")
         setup, signature = read_setup(path.parent)
+        if setup.get("clouds") is not None:
+            raise ValueError("Cloud checkpoints support continuation on the original grid only")
         code, version = setup.pop("code"), setup.pop("jax")
         if not allow_code_change and (code != files.code_digest() or version != jax.__version__):
             raise ValueError("Parent code or JAX differs. Check compatibility before using --allow-code-change")

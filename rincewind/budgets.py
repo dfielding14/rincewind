@@ -124,6 +124,11 @@ def check_budgets(run):
     residual -= (launch-launch[0])[:, None, :]
     rad = run["moving_radiated"]
     residual[..., 2] += rad-rad[0]
+    if "moving_hot_exchange" in run:
+        # These inventories cover diffuse gas. Its signed cloud source
+        # already includes the energy lost to mixing radiation.
+        source = run["moving_hot_exchange"][..., [0, 3, 2]]
+        residual -= source-source[0]
     duration = run["t"][-1]-run["t"][0]
     mdot, _, power = run["injection"]
     scale = duration*np.array([mdot, mdot, power])
@@ -145,6 +150,8 @@ def region_budget(run, region):
     inner minus outer. Ignore intervals with persistent=False when interpreting
     mass exchange. The hot wind retention proxy also needs a reverse shock,
     near pressure support and force balance. See docs/outputs.md.
+    With clouds, hot_exchange adds a signed diffuse-gas source in U order
+    (mass, momentum, energy, wind mass). It includes mixing radiation.
     """
     a, b = REGIONS[region]
     dt = np.diff(run["t"])
@@ -172,9 +179,14 @@ def region_budget(run, region):
     data = dict(dt=dt, persistent=persistent, inner=inner, outer=outer, radiated=loss,
                 mass=mass, wind=wind, ambient=mass-wind, energy=energy, thermal=thermal,
                 kinetic=kinetic, potential=phi)
+    if "moving_hot_exchange" in run:
+        source = run["moving_hot_exchange"]
+        data["hot_exchange"] = np.diff(source[:, b]-source[:, a], axis=0)
     if region == "hot":
         fed = np.diff(run["moving_unfed"]) == 0
         supplied = inner["energy"]-outer["energy"]-loss-kinetic-phi+outer["work"]
+        if "hot_exchange" in data:
+            supplied += data["hot_exchange"][:, 2]
         data["fed"] = fed
         data["retention_proxy"] = np.where(persistent & fed, supplied/(dt*run["injection"][2]), np.nan)
     return data

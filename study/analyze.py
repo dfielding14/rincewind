@@ -108,6 +108,8 @@ def read_case(path):
     from .resolution import measure
 
     with np.load(path, allow_pickle=False) as archive:
+        if "cold_U" in archive.files:
+            raise ValueError("Cloud archives require multiphase budget and control diagnostics")
         if "energy" not in archive:
             raise ValueError("no bubble metadata")
         skip = {"parcel_T", "parcel_rho", "parcel_e_rad", "parcel_dlnK_rad", "parcel_dlnK_cond"}

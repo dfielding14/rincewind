@@ -11,7 +11,7 @@ import numpy as np
 
 from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
-from .checkpoint import load, lock, save
+from .checkpoint import check_clouds, load, lock, save
 from .cli import common_options, run_and_save
 from .geometry import Flared, Fluted, add_options, describe, parse_options
 from .history import BATCH, COLUMNS, history_file
@@ -76,7 +76,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, shell_cells=0.,
              perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
-             checkpoint=None, checkpoint_minutes=np.inf, _refinement=None):
+             checkpoint=None, checkpoint_minutes=np.inf, _refinement=None,
+             clouds=None, cold_profile=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     By default the cells are spherical. geometry.Flared or geometry.Fluted
@@ -97,8 +98,26 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     checkpoint is a folder from checkpoint.claim(). Outputs already saved there are
     read instead of computed. bubble() claims the folder for you. checkpoint_minutes
     also saves between outputs, once this much time has passed since the last save.
+    clouds=rincewind.clouds.Clouds(...) enables two-way coupling on one clock.
+    cold_profile(r) optionally supplies (mean cold density, velocity) per shell.
     """
     off = mdot == pdot == power == 0
+    if clouds is not None:
+        from . import multiphase
+        if not isinstance(clouds, multiphase.Clouds):
+            raise TypeError("clouds must be a rincewind.clouds.Clouds model")
+        if (parcel_edges is not None or history is not None
+                or _refinement is not None):
+            raise ValueError("clouds cannot use parcel tracking, history or checkpoint refinement")
+        if checkpoint is not None and cold_profile is not None:
+            raise ValueError("Cannot serialize cold_profile for a checkpoint")
+        if clouds.mdot and not rin <= clouds.launch_inner*rsrc < clouds.launch_outer*rsrc <= rout:
+            raise ValueError("Cloud launch annulus must be inside the domain")
+        subcycle_enabled = False
+    elif cold_profile is not None:
+        raise ValueError("cold_profile requires a clouds model")
+    if checkpoint is not None:
+        check_clouds(checkpoint, clouds)
     if moving_budgets and off:
         raise ValueError("Moving budgets require a powered wind")
     face_budgets = face_budgets or moving_budgets
@@ -191,8 +210,15 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         state = state._replace(track=initial)
     if _refinement is not None:
         state = _refinement.restore(state, gravity, observe, **tube)
-    step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
-                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit, turbulence=model, geometry=geometry)
+    if clouds is None:
+        step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
+                           subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit,
+                           geometry=geometry, turbulence=model)
+    else:
+        state = multiphase.initial(state, gravity, clouds, cold_profile, geometry=geometry)
+        step = multiphase.timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl,
+                                      rsrc, clouds, thermal_limit, reference=reference,
+                                      geometry=geometry, turbulence=model)
     # Round away the last digits, so that a longer run passes through the same output times.
     times = np.array([float(f"{t:.12g}") for t in np.linspace(float(state.t), end, frames+1)])
     times[0] = float(state.t)
@@ -223,12 +249,16 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             snapshot["turbulent_outward"] = state.out[4]
             if model.length_growth:
                 snapshot["turbulent_length_outward"] = state.out[5]
+        if clouds is not None:
+            snapshot.update(multiphase.snapshot(state, q, clouds))
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
     src = src[:, :4]
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
     result.update(describe(geometry))
+    if clouds is not None:
+        multiphase.budgets(result, clouds)
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if model is not None:
         params = model.parameters()
@@ -313,6 +343,11 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes, *, pa
             if i:
                 seconds += perf_counter()-start
             if host.t != stop:
+                if hasattr(host, "C"):
+                    raise FloatingPointError(
+                        f"Could not find a physical coupled step at t={host.t:.9g}. "
+                        "Check thermal limits and cloud rates. Gross mass and count rates must "
+                        "be finite and nonnegative, and drag must damp the slip.")
                 raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host.t:.9g}")
             if checkpoint is not None:
                 save(checkpoint, i, stop, host, seconds, crossings[drained:])

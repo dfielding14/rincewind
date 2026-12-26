@@ -1,11 +1,13 @@
 """Shared solver options and output handling for both wind commands."""
 
 from contextlib import nullcontext
+import json
 from pathlib import Path
 
 import numpy as np
 
 from .checkpoint import atomic
+from .clouds import Clouds, builtin, builtin_names
 from .turbulence import Turbulence, model_for
 
 TURBULENT_OPTIONS = {
@@ -42,7 +44,20 @@ def common_options(parser):
     parser.add_argument("--precursor-cells", type=int,
                         help="Cells per thermal precursor length around a detached shock with --field-cells "
                              "and pure --diffusivity (default 0, maximum n//32)")
-    parser.add_argument("--n", type=int, help="Number of spherical shells")
+    parser.add_argument("--n", type=int, help="Number of radial cells")
+    parser.add_argument("--clouds", nargs=4, type=float, metavar=("MDOT", "VELOCITY", "MASS", "TEMPERATURE"),
+                        help="Inject clouds in code units (absolute mass rate, launch speed, "
+                             "individual mass, fixed P/rho)")
+    parser.add_argument("--cloud-areas", nargs=2, type=float, metavar=("F_COOL", "F_MIX"),
+                        help="Condensation and shredding area factors for --clouds "
+                             "(default 2 2, use 0 2 for shredding and drag only)")
+    parser.add_argument("--cloud-law", choices=builtin_names("law"),
+                        help="Cloud mass and drag prescription (default fb22)")
+    parser.add_argument("--cloud-params", metavar="JSON", help="JSON object of parameters for --cloud-law")
+    parser.add_argument("--cloud-population", choices=builtin_names("population"),
+                        help="Cloud number prescription (default fixed)")
+    parser.add_argument("--population-params", metavar="JSON",
+                        help="JSON object of parameters for --cloud-population")
     parser.add_argument("--frames", type=int, help="Number of output intervals")
     parser.add_argument("--out", required=True, type=Path, help="Output archive (.npz)")
     parser.add_argument("--history", action="store_true", help="Save accepted steps alongside the archive (.hst)")
@@ -66,6 +81,32 @@ def run_and_save(parser, solve, args, *, table=None):
         path = Path(str(path)+".npz")
     history = path.with_suffix(".hst") if args.pop("history", False) else None
     overwrite = args.pop("overwrite", False)
+    areas = args.pop("cloud_areas", None)
+    options = {}
+    for kind, key in (("law", "cloud_params"), ("population", "population_params")):
+        name, params = args.pop("cloud_"+kind, None), args.pop(key, None)
+        if params is not None and name is None:
+            parser.error(f"--{key.replace('_', '-')} requires --cloud-{kind}")
+        if name is not None:
+            if args.get("clouds") is None:
+                parser.error(f"--cloud-{kind} requires --clouds")
+            try:
+                params = json.loads(params) if params is not None else {}
+                if not isinstance(params, dict):
+                    raise ValueError("Require a JSON object of parameter names and values")
+                options[kind] = builtin(kind, name, params)
+            except (TypeError, ValueError) as exc:
+                parser.error(f"--cloud-{kind} {name} received invalid parameters. {exc}")
+    if args.get("clouds") is not None:
+        if history or args.get("parcel_edges") is not None:
+            parser.error("--clouds cannot be combined with --history or --parcels")
+        factors = {} if areas is None else dict(f_cool=areas[0], f_mix=areas[1])
+        try:
+            args["clouds"] = Clouds(*args["clouds"], **factors, **options)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif areas is not None:
+        parser.error("--cloud-areas requires --clouds")
     for target in (path, history):
         if target is None:
             continue
