@@ -11,6 +11,11 @@ from .atoms import _positive
 from .remap import advection, remap
 
 
+# Probability of a single electron leaving after O I–V K ionization.
+# Kaastra & Mewe (1993), Cloudy C17.03 data/mewe_nelectron.dat.
+_SINGLE = np.array([.0094, .0109, .0129, .0096, 0., 1., 1., 1.])
+
+
 @cache
 def _table():
     with files(__package__).joinpath("oxygen_rates.txt").open() as stream:
@@ -33,27 +38,37 @@ def rates(temperature):
     return values[:, :8], values[:, 8:]
 
 
-def _transitions(temperature, ne, photo):
+def _transitions(temperature, ne, photo, inner):
     impact, rec = rates(temperature)
     ne = np.broadcast_to(np.asarray(ne, float), (len(rec),))[:, None]
     photo = np.broadcast_to(np.asarray(photo, float), rec.shape)
-    if any(np.any(a < 0) or not np.isfinite(a).all() for a in (ne, photo)):
+    inner = np.broadcast_to(np.asarray(inner, float), rec.shape)
+    if any(np.any(a < 0) or not np.isfinite(a).all() for a in (ne, photo, inner)):
         raise ValueError("Electron density and photoionization rates must be finite and nonnegative")
-    return ne*impact + photo, ne*rec
+    if np.any(inner[:, 5:]):
+        raise ValueError("Only O I–V have separate K-shell rates")
+    return ne*impact + photo + _SINGLE*inner, ne*rec, (1-_SINGLE)*inner
 
 
-def equilibrium(temperature, *, ne=1., photo=0.):
-    """Equilibrium fractions [N,9] with fixed ne (cm⁻³) and photo [N,8] (s⁻¹).
+def equilibrium(temperature, *, ne=1., photo=0., inner=0.):
+    """Equilibrium fractions [N,9] with fixed ne (cm⁻³) and rates [N,8] (s⁻¹).
 
     Defaults give collisional ionization equilibrium, independent of ne.
-    The population ratio across each transition is ionization/recombination.
+    Fold the photon flux through cross_sections() for photo and through
+    cross_sections(..., inner=True) for inner.
     """
-    ion, rec = _transitions(temperature, ne, photo)
+    ion, rec, auger = _transitions(temperature, ne, photo, inner)
     if np.any(rec == 0):
         raise ValueError("Equilibrium requires positive electron density")
+    # Balance current between q and q+1. Auger events from q-1 and q
+    # can both cross this boundary. Start with relative population x[0]=1.
+    logx = np.zeros((len(rec), 9))
     with np.errstate(divide="ignore"):
-        ratios = np.log(ion) - np.log(rec)
-    logx = np.column_stack((np.zeros(len(rec)), ratios.cumsum(axis=1)))
+        for q in range(8):
+            up = logx[:, q] + np.log(ion[:, q] + auger[:, q])
+            if q > 0:
+                up = np.logaddexp(up, logx[:, q-1] + np.log(auger[:, q-1]))
+            logx[:, q+1] = up - np.log(rec[:, q])
     x = np.exp(logx - logx.max(axis=1, keepdims=True))
     return x / x.sum(axis=1, keepdims=True)
 
@@ -66,24 +81,31 @@ def _fractions(values, shape):
     return np.broadcast_to(x, shape)
 
 
-def step(temperature, ne, fractions, dt, *, photo=0.):
-    """Advance fractions [N,9] at fixed T, ne and photo for dt seconds.
+def step(temperature, ne, fractions, dt, *, photo=0., inner=0.):
+    """Advance fractions [N,9] for dt seconds at the rates used by equilibrium().
 
-    Use backward Euler on the nearest-neighbor chain. Write the diagonal
-    pivot at stage q as d[q]+ion[q] to avoid subtracting nearly equal
-    terms during elimination. Only nonnegative terms enter either sweep.
+    Backward Euler gives a banded matrix. Write the diagonal pivot as
+    d + ion + auger to avoid subtracting nearly equal terms in stiff gas.
+    Only nonnegative terms enter the forward and backward sweeps.
     """
     if not 0 < dt < np.inf:
         raise ValueError("Need a positive finite duration in seconds")
-    ion, rec = _transitions(temperature, ne, photo)
+    ion, rec, auger = _transitions(temperature, ne, photo, inner)
     ion *= dt
     rec *= dt
+    auger *= dt
     x = _fractions(fractions, (len(ion), 9)).copy()
     pivot = np.empty_like(ion)
     d = 1.
     for q in range(8):
-        pivot[:, q] = d + ion[:, q]
+        pivot[:, q] = d + ion[:, q] + auger[:, q]
         x[:, q+1] += x[:, q] * (ion[:, q] / pivot[:, q])
+        if q < 5:
+            # Eliminating q sends some of its population straight to q+2.
+            # The path q+1 -> q -> q+2 adds to the next upward link.
+            jump = auger[:, q] / pivot[:, q]
+            x[:, q+2] += x[:, q] * jump
+            ion[:, q+1] += rec[:, q] * jump
         d = 1. + rec[:, q] * (d / pivot[:, q])
     x[:, 8] /= d
     for q in reversed(range(8)):
@@ -114,6 +136,7 @@ def evolve(data, gas, *, initial=None, wind=None, reservoir=None, substeps=1):
     dt_code = np.diff(data["t"])
     T, ne, flux = (np.asarray(gas[k]) for k in ("temperature", "ne", "flux"))
     sigma = cross_sections(gas["energy"])
+    k_shell = cross_sections(gas["energy"], inner=True)
     if (nt < 2 or T.shape != mass.shape or ne.shape != mass.shape
             or dt_code.shape != (nt-1,) or dt.shape != dt_code.shape
             or not np.all(dt_code > 0) or not np.all(dt > 0)
@@ -126,7 +149,8 @@ def evolve(data, gas, *, initial=None, wind=None, reservoir=None, substeps=1):
     reservoir = _fractions(x[-1] if reservoir is None else reservoir, (9,))
     states = [x]
     for i, duration in enumerate(dt):
-        photo = flux[i].sum(axis=0) @ sigma.T
+        field = flux[i].sum(axis=0)
+        photo, inner = field @ sigma.T, field @ k_shell.T
         old = mass[i]
         for k in range(1, substeps+1):
             w = k/substeps
@@ -134,7 +158,7 @@ def evolve(data, gas, *, initial=None, wind=None, reservoir=None, substeps=1):
             x = remap(x, old, new, injection*(dt_code[i]/substeps),
                       sinks[i]/substeps, wind, reservoir, order=order)
             x = step((1-w)*T[i]+w*T[i+1], (1-w)*ne[i]+w*ne[i+1], x,
-                     duration/substeps, photo=photo)
+                     duration/substeps, photo=photo, inner=inner)
             old = new
         states.append(x)
     return np.stack(states)
