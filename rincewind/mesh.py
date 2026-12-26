@@ -318,8 +318,6 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     start = x0[k] if launch_radius is None else launch_radius
     rout = x0[-1]
 
-    if outer_contact and geometry is not None:
-        raise ValueError('outer_contact requires a spherical mesh')
     if outer_contact and (shell_target < 4 or field_cells or gravity is None or cooling is None
                           or transport is not None or focus is not None):
         raise ValueError("outer_contact needs the cooling shell mesh and the hydro gravity parameters")
@@ -335,9 +333,9 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         if focus is not None:
             desired = focus(desired, focus_start)
         if outer_contact:
-            ref = ambient(centers(x)) if callable(ambient) else ambient
+            ref = ambient(centers(x, geometry)) if callable(ambient) else ambient
             _, a, b, shock = shell_bounds(q, ref, cooling.cutoff, ns)
-            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity)
+            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity, geometry=geometry)
             if fitted_face:
                 return jnp.where(fit.weight[fit.face] > 0., fit.face, -1)
             desired = fit.target

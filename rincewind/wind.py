@@ -145,8 +145,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("shell_cells needs a powered moving wind with cooling, turbulence and field_cells=0")
     if not isinstance(outer_contact, (bool, np.bool_)):
         raise ValueError("outer_contact must be a boolean")
-    if outer_contact and (geometry is not None or clouds is not None):
-        raise ValueError('outer_contact requires a spherical wind without clouds')
+    if outer_contact and clouds is not None:
+        raise ValueError("outer_contact requires a wind without clouds")
     if outer_contact and (shell_cells < 4 or inflow_cells or transport is not None):
         raise ValueError("outer_contact needs shell_cells >= 4, no inflow refinement and no separate conduction")
     if model is not None:

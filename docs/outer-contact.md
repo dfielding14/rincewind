@@ -19,7 +19,9 @@ run = bubble(10., 30., 8., n=256, end=2., frames=40, moving_budgets=True,
 print(run["outer_contact_face"])
 ```
 
-The Python option also works in `wind.simulate`. Both wind commands accept `--turbulence --shell-cells 12 --outer-contact`. Use a separate checkpoint directory. The fit requires a spherical, single-phase powered wind on the moving cooling shell mesh, with at least four target cells. Leave separate conduction, inflow refinement and Field-length refinement off.
+The Python option also works in `wind.simulate`. Both wind commands accept `--turbulence --shell-cells 12 --outer-contact`. Use a separate checkpoint directory. The fit requires a single-phase powered wind on the moving cooling shell mesh, with at least four target cells. Leave separate conduction, inflow refinement and Field-length refinement off.
+
+To try the fit in a [stationary flow tube](geometry.md), add `--flared .5` to the scaled wind command or pass `geometry=Flared(1., .5)` from `rincewind.geometry`. The fit samples the ambient density and reconstructs the interface states at the same volume centroids used by the hydrodynamics. Changing the tube can change the steady inflow and injected power at fixed dimensionless power. Compare meshes at fixed geometry.
 
 When enabled, `outer_contact` is true in the archive. At each snapshot, `outer_contact_face` is the face that would be fitted on the next step, or −1 if the state fails the selection. This output samples the selection and cannot measure brief switches between snapshots. Use `moving_budgets=True` to separate hydrodynamic mass flow through the current edge from mass gained when neighboring cells join the cold band. Inspect cumulative heat at the tracer and both cold edges.
 

@@ -19,11 +19,11 @@ class Fit(NamedTuple):
         return original+self.weight*(self.speed-original[self.face])
 
 
-def _speed(x, q, face, gravity):
+def _speed(x, q, face, gravity, geometry):
     """Contact speed from precisely the hydro reconstruction on this stencil."""
     states = jax.lax.dynamic_slice_in_dim(q, face-2, 4)
     edges = jax.lax.dynamic_slice_in_dim(x, face-2, 5)
-    r = radial.centers(edges)
+    r = radial.centers(edges, geometry)
     offset, _, _ = radial.halo_offsets(states, potential(r, *gravity), potential(edges, *gravity))
     lo, hi, _ = radial.reconstruct(states, edges, r, offset)
     dl, vl, pl = hi[1, :3]
@@ -37,7 +37,7 @@ def _speed(x, q, face, gravity):
     return speed, valid
 
 
-def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10.):
+def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10., *, geometry=None):
     """Fit a target grid and contact velocity. An invalid fit is the identity.
 
     Look for a dense band in swept-up gas with hot compressed gas outside
@@ -60,7 +60,7 @@ def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10.):
     # The first warm cell can still lie on the dense side of the contact.
     # Follow the larger density drop in log space across b or b+1.
     b = b + (rho[b]**2 > rho[b-1]*rho[b+1])
-    speed, resolved = _speed(x, q, b, gravity)
+    speed, resolved = _speed(x, q, b, gravity, geometry)
     wing = jnp.maximum(1, jnp.minimum(jnp.maximum(2*(b-k), 16), shocked-b-1))
     i = jnp.arange(n+1)
     up = jnp.clip((i-k)/jnp.maximum(b-k, 1), 0., 1.)
