@@ -73,6 +73,8 @@ def entropy_audit(run, start=0, stop=-1, *, buffer=1, rtol=1.e-10):
         raise ValueError("Need increasing times, nonnegative buffer and 0 <= rtol < 1")
     if "launch_flux" not in run:
         raise ValueError("Use a powered wind with face_budgets=True")
+    if "geometry_kind" in run:
+        raise ValueError("The potential-energy correction assumes spherical cells")
     _check_transport(run, interval)
     gamma = float(run["gamma"])
     rate = entropy_loss_limit(run["cooling"], gamma)

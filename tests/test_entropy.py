@@ -87,6 +87,7 @@ class EntropyBound(unittest.TestCase):
     def test_reject_active_transport_and_unbounded_loss(self):
         run = manufactured([[1, 1, 1], [1, 1, 1]])
         for change in (dict(conductivity="callable"), dict(diffusivity=.5), dict(cold_U=[]),
+                       dict(geometry_kind="flared"),
                        dict(cooling=[[1., .2], [2., .2]])):
             with self.assertRaises(ValueError):
                 entropy_audit(dict(run, **change))
