@@ -32,6 +32,8 @@ def common_options(parser):
                       help="Track a detached outer cold edge in the diffuse gas with --shell-cells")
     mesh.add_argument("--inner-contact", action="store_true",
                       help="Fit both cold edges on a spherical single-phase mesh with --outer-contact")
+    mesh.add_argument("--material-shell", action="store_true",
+                      help="Follow the cooling gas on a spherical single-phase shell mesh (experimental)")
     mesh.add_argument("--inflow-cells", type=float, help="Target cells per inflow cooling length at the cutoff")
     mesh.add_argument("--field-cells", type=float,
                       help="Target cells per Field length at the cold edge during launch (off by default)")

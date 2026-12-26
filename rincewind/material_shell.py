@@ -1,0 +1,78 @@
+"""Let swept cells compress with the gas when a shell starts to cool."""
+
+import jax.numpy as jnp
+
+from . import radial
+from .outer_contact import contact_speed
+from .physics import COLD, GAMMA, potential
+
+
+def speeds(x, q, gravity):
+    """Velocity of each reconstructed contact. Release strong compressions."""
+    r = radial.centers(x)
+    offset, _, _ = radial.halo_offsets(q, potential(r, *gravity), potential(x, *gravity))
+    lo, hi, _ = radial.reconstruct(q, x, r, offset)
+    speed, valid = contact_speed(hi[:-1, :3], lo[1:, :3])
+    rho, v, p, _ = q.T
+    sound = jnp.sqrt(GAMMA*p/rho)
+    incoming = jnp.where(rho[1:] > rho[:-1], sound[:-1], sound[1:])
+    valid &= (v[:-1]-v[1:] < .25*incoming)
+    valid &= (p[:-1] < 2*p[1:]) & (p[1:] < 2*p[:-1])
+    velocity = jnp.where(valid, speed, .5*(v[:-1]+v[1:]))
+    return jnp.pad(velocity, 1), jnp.pad(valid, 1), sound
+
+
+def motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, *, start=None, tau=0.):
+    """Follow the gas between the wind tracer and the cooling peak's far side."""
+    n = len(q)
+    k = n//2
+    i = jnp.arange(n+1)
+    rho, _, p, wind = q.T
+    compression = rho/ref
+    dense = (i[:-1] >= k) & (i[:-1] < shock) & (wind < .5) & (compression > 4.1)
+    # Check the outermost maximum too, so a flat maximum reaching
+    # the forward shock cannot initiate material motion.
+    peak = n-1-jnp.where(dense, compression, 0.)[::-1].argmax()
+    T = p[peak]/rho[peak]
+    cooling_time = T/((GAMMA-1)*rho[peak]*cooling.rate_at(T, jnp))
+    active = dense[peak] & ((T < COLD*cooling.cutoff) | (cooling_time < t))
+    active &= (wind[k-1] >= .5) & (wind[k] < .5)
+    # Include three neighbors beyond the compressed band, staying clear
+    # of the forward shock. Stretch the grid on either side in radius.
+    end = jnp.where((i[:-1] > peak) & ~dense, i[:-1], n).min()
+    active &= peak < shock-6
+    last = jnp.clip(end+3, k+1, jnp.maximum(k+1, shock-5))
+    material = (i >= k) & (i <= last)
+    velocity, valid, sound = speeds(x, q, gravity)
+
+    # Release both faces of very narrow cells. At half the width floor
+    # each face gets a push of one local sound speed. Limit stronger pushes.
+    dx = jnp.diff(x)
+    floor = .02*jnp.maximum(dx[k], jnp.minimum(dx[k-1], dx[k+1]))
+    push = jnp.clip(floor/dx-1., 0., 8.)*sound
+    valid &= (jnp.pad(push, (1, 0)) == 0.) & (jnp.pad(push, (0, 1)) == 0.)
+    left = (x-rsrc)/(x[k]-rsrc)*velocity[k]
+    right = (x[-1]-x)/(x[-1]-x[last])*velocity[last]
+    adjust = -jnp.diff(jnp.pad(push, 1))
+    trial = jnp.where(material, velocity, jnp.where(i < k, left, right)) + adjust
+    # Keep opening squeezed cells even if the cooling peak is lost.
+    ordinary = w + adjust
+    if start is not None:
+        # Allow room for the largest permitted stage correction at k.
+        margin = .25*tau*jnp.minimum(sound[k-1], sound[k])
+        moved = x[k]+tau*trial[k]
+        active &= (moved > start+margin) & (moved < .5*(x[-1]+x[k])-margin)
+        clipped = jnp.clip(ordinary[k], (start-x[k])/tau, .5*(x[-1]-x[k])/tau)
+        ordinary = ordinary.at[k].set(clipped)
+    faces = jnp.where(active & material & valid, i, -1)
+    speed = jnp.where(active, trial, ordinary)
+    return jnp.where((x > rsrc) & (i < n), speed, w), faces
+
+
+def stage_motion(x, q, w, faces, gravity):
+    """Refresh contact velocities with the same safety checks at both stages."""
+    velocity, valid, sound = speeds(x, q, gravity)
+    signal = jnp.pad(jnp.minimum(sound[1:], sound[:-1]), 1)
+    use = (faces >= 0) & valid & (abs(velocity-w) < .25*signal)
+    speed = jnp.where(use, velocity, w)
+    return speed, speed-w

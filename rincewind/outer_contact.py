@@ -22,15 +22,10 @@ class Fit(NamedTuple):
         return original+self.weight*(self.speed-original[self.face])
 
 
-def _speed(x, q, face, gravity, geometry=None):
-    """Contact speed from precisely the hydro reconstruction on this stencil."""
-    states = jax.lax.dynamic_slice_in_dim(q, face-2, 4)
-    edges = jax.lax.dynamic_slice_in_dim(x, face-2, 5)
-    r = radial.centers(edges, geometry)
-    offset, _, _ = radial.halo_offsets(states, potential(r, *gravity), potential(edges, *gravity))
-    lo, hi, _ = radial.reconstruct(states, edges, r, offset)
-    dl, vl, pl = hi[1, :3]
-    dr, vr, pr = lo[2, :3]
+def contact_speed(l, r):
+    """HLLC contact speed and validity for one or many reconstructed pairs."""
+    dl, vl, pl = l.T
+    dr, vr, pr = r.T
     cl, cr = jnp.sqrt(GAMMA*pl/dl), jnp.sqrt(GAMMA*pr/dr)
     left, right = jnp.minimum(vl-cl, vr-cr), jnp.maximum(vl+cl, vr+cr)
     a, b = dl*(left-vl), dr*(right-vr)
@@ -38,6 +33,16 @@ def _speed(x, q, face, gravity, geometry=None):
     speed = vl+dv
     valid = (left < speed) & (speed < right) & (pl+a*dv > 0.)
     return speed, valid
+
+
+def _speed(x, q, face, gravity, geometry=None):
+    """Contact speed from precisely the hydro reconstruction on this stencil."""
+    states = jax.lax.dynamic_slice_in_dim(q, face-2, 4)
+    edges = jax.lax.dynamic_slice_in_dim(x, face-2, 5)
+    r = radial.centers(edges, geometry)
+    offset, _, _ = radial.halo_offsets(states, potential(r, *gravity), potential(edges, *gravity))
+    lo, hi, _ = radial.reconstruct(states, edges, r, offset)
+    return contact_speed(hi[1, :3], lo[2, :3])
 
 
 def _fit(x, target, base, face, speed, weight, valid):
@@ -131,7 +136,7 @@ def stage_motion(x, q, w, faces, gravity):
 
 
 def swept_edges(xn, faces, volume):
-    """Adjust the trial radii by the extra volume swept at the two contacts."""
+    """Adjust the trial radii by the extra volume swept at selected faces."""
     r = xn[faces]
     # Solve 4 pi (r_new^3 - r^3)/3 = volume. Factor the difference
     # of cubes to retain precision for small changes in the radius.
