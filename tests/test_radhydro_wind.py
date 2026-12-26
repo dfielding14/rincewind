@@ -104,6 +104,22 @@ class RadiationHydrodynamics(unittest.TestCase):
         self.assertLessEqual(error, w.options.field_tol)
         assert_allclose(y[0, 0], neutral, rtol=1.e-6)
 
+    def test_temperature_floor_supplies_measurable_heat(self):
+        w = Wind(RADII, 1.e18, absorber(), mode="cie", temperature_floor=1.e3,
+                 cie_curve=([100., 1.e4], [1.e-22, 1.e-22]))
+        with self.assertRaisesRegex(ValueError, "colder"):
+            w.initial(2., 900.)
+        s = w.advance(w.initial(2., 1.e3, ions=[1., 0.]), 1.e9)
+        assert_allclose(w.profile(s)["temperature"], 1.e3, rtol=1.e-12)
+        self.assertGreater(float(s.floor_heat), 0.)
+        assert_allclose(s.floor_heat, s.energy[0], rtol=1.e-12)
+        assert_allclose(s.source[2], 0.)
+        self.check_budget(w, s)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"cold.npz"
+            w.save(s, path)
+            assert_array_equal(w.resume(path).floor_heat, s.floor_heat)
+
     def test_short_pulse_is_resolved_and_restartable(self):
         # The gas crossing time exceeds the entire pulse.
         def setup(stars):

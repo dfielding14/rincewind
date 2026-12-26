@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from . import charge, exchange, rays
 from .gas import primitive_gas
 from ..physics import GAMMA
+from ..radiation.atoms import K_B
 
 
 class Field(NamedTuple):
@@ -20,6 +21,15 @@ class Field(NamedTuple):
     shielded: jax.Array | float = 0.
 
 
+def neutral_loss(net, at, number):
+    """Escaping line emission excited by neutral collisions [erg/cm³/s]."""
+    if net.neutral_lines is None:
+        return 0.
+    partner, ion, table = net.neutral_lines
+    pairs = number[:, partner]*number[:, ion]
+    return jnp.sum(pairs*charge.linear(table, at), axis=1)
+
+
 def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
               stored=None, dt=None, screen=None):
     """Find the field of the current gas. Each absorbed photon gives E and E mu/c."""
@@ -27,6 +37,7 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
     k = number @ net.sigma
     pairs = number*(grid.volume*ne)[:, None]
     loss = jnp.sum(pairs*charge.linear(net.power, at), axis=1)
+    loss += grid.volume*neutral_loss(net, at, number)
     wind = charge.spectrum(net, at, pairs) if self_light else jnp.zeros_like(k)
     sources = grid.source[:, None]*stars + wind
     opacity = k if screen is None else k+screen
@@ -48,6 +59,7 @@ def dark(grid, net, rho, pressure, x, curve):
     if curve is None:
         at = charge.interval(net.logT, T)
         loss = ne*rho*jnp.sum(y*net.weight*charge.linear(net.power, at), axis=1)
+        loss += neutral_loss(net, at, (y*net.weight)*rho[:, None])
     else:
         loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T), *curve, left=0.)
     n, k = len(T), len(net.photon)
@@ -203,3 +215,11 @@ def update(grid, net, U, ions, y, dt, field, transient):
     budget = jnp.array([dt*field.lost.sum(), dt*field.absorbed.sum(),
                         impulse.sum(), kinetic.sum(), projected])
     return after, new, change, budget
+
+
+def minimum_temperature(grid, net, U, ions, floor):
+    """Supply external heat [erg] at fixed mass, momentum and ion populations."""
+    particles = U[:, 0]*net.nuclei.sum() + ions @ net.electrons
+    pv = primitive_gas(grid, U)[:, 2]*grid.volume
+    heat = jnp.maximum(K_B*floor*particles - pv, 0.)/(GAMMA-1)
+    return U.at[:, 2].add(heat), heat

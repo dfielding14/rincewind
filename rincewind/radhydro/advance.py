@@ -21,6 +21,7 @@ class Options:
     comoving: bool = False
     light_travel: bool = False
     max_step: float = float("inf")
+    temperature_floor: float = 0.
 
 
 class State(NamedTuple):
@@ -40,6 +41,7 @@ class State(NamedTuple):
     sweeps: int
     shielded: jax.Array
     stored: tuple | None = None
+    floor_heat: float = 0.
 
 
 class Inputs(NamedTuple):
@@ -82,6 +84,10 @@ def trial(p, opt, s, dt):
             g, net, p.chords, opt, rho, pressure, x, s.flux, dt, stars,
             p.background, s.stored, p.screen)
     U, ions, change, budget = coupling.update(g, net, U, ions, y, dt, field, opt.mode == "nei")
+    floor_heat = s.floor_heat
+    if opt.temperature_floor > 0.:
+        U, heat = coupling.minimum_temperature(g, net, U, ions, opt.temperature_floor)
+        floor_heat += heat.sum()
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
     good &= jnp.all(gas.primitive_gas(g, U)[:, 2] > 0.)
@@ -93,7 +99,7 @@ def trial(p, opt, s, dt):
                      source=s.source+added, out=s.out+out, boost=s.boost+boost,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
                      shielded=s.shielded+dt*field.shielded, stored=field.stored,
-                     steps=s.steps+1, sweeps=s.sweeps+count)
+                     floor_heat=floor_heat, steps=s.steps+1, sweeps=s.sweeps+count)
     retry = s._replace(cap=.5*dt, rejected=s.rejected+1, sweeps=s.sweeps+count)
     return jax.lax.cond(good, lambda: new, lambda: retry)
 

@@ -80,6 +80,10 @@ In charge exchange $X^q+B^+\rightarrow X^{q+1}+B^0$ (`cx_ion`), or $X^q+B^0\righ
 
 `emission[T, ion, group]` is power per $n_e n_{\rm ion}$ [erg cm³/s]. Append a bolometric entry, which includes all the groups and any energy radiated outside them. Assign recombination emission, including ionization potential released, to the **parent** ion. Do not include impact ionization as a photon loss. It stores ionization energy. Rates and emissivities interpolate linearly in `logT` and are held fixed outside the table. Check the temperatures spanned by the solution.
 
+Neutral H and He can excite low-energy lines even when there are few free electrons. Supply optional `rates["cool_H0"]` and `rates["cool_He0"]` arrays of shape `(temperatures, ions)` in erg cm³/s. Each coefficient multiplies the neutral collider density and the density of its target ion. This light is assumed to escape outside the transported bands. Exclude it from `emission`. These low-density rates can overestimate losses when collisions suppress radiative decays. A supplied bolometric CIE curve replaces **all** per-ion losses, including neutral excitation.
+
+Shielded gas can cool through the bottom of a table. A positive last loss coefficient held down to zero temperature can exhaust all the gas's thermal energy. Prefer extending the rates to the temperatures you need. Alternatively, set `temperature_floor=Tmin` in K and initialize at or above that temperature. At the end of each accepted step the solver supplies the minimum heat needed for the new particle count. This is an external energy source, off by default. Compare `state.floor_heat` with the injected energy and vary the floor before interpreting the pressure or spectrum of cold gas.
+
 ## Compare with equilibrium cooling
 
 The bundled [solar loss curve](../rincewind/radhydro/solar.txt) comes from [Gnat & Sternberg (2007), Tables 2a and 4a](https://vizier.cfa.harvard.edu/viz-bin/VizieR-3?-source=J%2FApJS%2F168%2F213). We multiply their coefficient per $n_e n_{\rm H}$ by their equilibrium $n_e/n_{\rm H}$, normalizing each element's printed ion fractions to unity. For the same solar composition, form the control as follows.
@@ -139,6 +143,7 @@ Use `wind.residuals(state)` to check mass, radial momentum, wind mass, energy an
 | `ions` per shell | Shell mass times each element's ionic fractions. Multiply by `plasma.weight` for ion counts |
 | `initial`, `source`, `out` | Totals with the same entries as `U` and a fifth entry for ionization energy. The momentum source includes pressure geometry and gravity |
 | `energy` | Radiation emitted, radiation absorbed by wind gas, radial impulse, kinetic work of that impulse, ionization energy assigned in equilibrium |
+| `floor_heat` | Heat supplied by the optional temperature floor [erg], recorded separately from the stars and photons |
 | `photons` per group | Incident plus stellar, wind photons transported, absorbed in wind gas, escaping |
 | `shielded` per group | Photons absorbed in the passive screen. Their energy and momentum leave the modeled gas and light |
 | `stored` | Photon counts on the inward and outward rays and in the cavity, or `None` |

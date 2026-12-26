@@ -26,6 +26,7 @@ class Plasma(NamedTuple):
     weight: np.ndarray           # [ion] nuclei per gram of its element
     electrons: np.ndarray        # [ion] charge times weight
     binding: np.ndarray          # [ion] cumulative ionization cost times weight
+    neutral_lines: tuple | None = None  # collider indices, target indices, loss coefficients
 
 
 def checked(value, shape, label):
@@ -33,6 +34,24 @@ def checked(value, shape, label):
     if a.shape != shape or not np.all(np.isfinite(a) & (a >= 0.)):
         raise ValueError(f"Expected finite nonnegative {label} of shape {shape}")
     return a
+
+
+def neutral_lines(rates, shape, Z):
+    """Pack the few target ions excited by neutral H and He into one table."""
+    partners, targets, power = [], [], []
+    for name, partner in (("cool_H0", 0), ("cool_He0", 2)):
+        if name not in rates:
+            continue
+        if partner == 2 and 2 not in Z:
+            raise ValueError("Neutral He excitation requires helium in the plasma")
+        table = checked(rates[name], shape, name)
+        active = np.flatnonzero(np.any(table > 0., axis=0))
+        if active.size:
+            partners.extend([partner]*len(active))
+            targets.extend(active)
+            power.append(table[:, active])
+    if power:
+        return np.asarray(partners), np.asarray(targets), np.hstack(power)
 
 
 def plasma(rates, emission):
@@ -98,7 +117,7 @@ def plasma(rates, emission):
     return Plasma(knots, impact, alpha, sigma+double, double, power,
                   bands, energy*EV, from_tables(rates, charge, bare, threshold),
                   members, element, nuclei, number,
-                  number*charge, number*cost*EV)
+                  number*charge, number*cost*EV, neutral_lines(rates, shape, Z))
 
 
 def hydrogen(edges=None):
