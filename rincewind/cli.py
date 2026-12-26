@@ -34,6 +34,8 @@ def common_options(parser):
                         help="Target cells per cold shell width with --turbulence, without --field-cells")
     parser.add_argument("--outer-contact", action="store_true",
                         help="Follow a detached outer cold contact on the --shell-cells mesh (experimental)")
+    parser.add_argument("--inner-contact", action="store_true",
+                        help="Fit both cold contacts at each hydro stage with --outer-contact (experimental)")
     parser.add_argument("--spitzer", type=float, help="Coefficient of T^(5/2) in code units")
     parser.add_argument("--saturation", type=float, nargs="?", const=.3,
                         help="Limit only Spitzer heat flux to 5 phi rho T^(3/2), optional phi (default 0.3)")

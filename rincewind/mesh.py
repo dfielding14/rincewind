@@ -7,6 +7,7 @@ import numpy as np
 from scipy.optimize import brentq
 
 from .outer_contact import propose as fit_contact
+from .outer_contact import propose_inner as fit_inner
 from .physics import COLD, GAMMA
 from .radial import centers, volumes
 
@@ -308,7 +309,8 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
 
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
-                 *, precursor_cells=0, launch_radius=None, shell_target=0., outer_contact=False, gravity=None):
+                 *, precursor_cells=0, launch_radius=None, shell_target=0., outer_contact=False,
+                 inner_contact=False, gravity=None):
     """Follow the wind tracer until a radiative shell exposes its inner edge."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
@@ -316,6 +318,8 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     start = x0[k] if launch_radius is None else launch_radius
     rout = x0[-1]
 
+    if inner_contact and not outer_contact:
+        raise ValueError("inner_contact requires outer_contact")
     if outer_contact and (shell_target < 4 or field_cells or gravity is None or cooling is None
                           or transport is not None or focus is not None):
         raise ValueError("outer_contact needs the cooling shell mesh and the hydro gravity parameters")
@@ -333,10 +337,14 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         if outer_contact:
             ref = ambient(centers(x)) if callable(ambient) else ambient
             _, a, b, shock = shell_bounds(q, ref, cooling.cutoff, ns)
-            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity)
+            options = dict(by_radius=True) if inner_contact else {}
+            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity, **options)
+            if inner_contact:
+                inside_fit = fit_inner(x, q, desired, fit, a, cooling.cutoff, gravity, outer=b, shocked=shock)
+                pair = jnp.stack((inside_fit.selected(), fit.selected()))
             if fitted_face:
-                return jnp.where(fit.weight[fit.face] > 0., fit.face, -1)
-            desired = fit.target
+                return pair if inner_contact else jnp.where(fit.weight[fit.face] > 0., fit.face, -1)
+            desired = inside_fit.target if inner_contact else fit.target
 
         # Stretch each side with the contact. Relax the spacing independently.
         # A timestep <= tau prevents the central face crossing either buffer.
@@ -358,10 +366,17 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         w = jnp.where((x > rsrc) & (x < rout), w + adjust, 0.)
         if outer_contact:
             w = fit.velocity(w)
+        if inner_contact:
+            w = inside_fit.velocity(w)
         horizon = jnp.where(formed, tau/32, tau/4) if field_cells else tau
         if precursor_cells:
             horizon = jnp.minimum(horizon, .5*shock_tau)
-        return w, horizon, lambda dt: x+dt*w
+        prediction = w, horizon, lambda dt: x+dt*w
+        if inner_contact:
+            # Hydro updates the speed at each selected face after heating
+            # and again after the predictor. A missing fit has index -1.
+            return (*prediction, pair)
+        return prediction
 
     if not (field_cells or shell_target):
         return motion
