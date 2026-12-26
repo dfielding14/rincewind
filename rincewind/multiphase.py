@@ -129,6 +129,32 @@ def _condensation(Mh, Th, Tc, hh, slip, predicted, transfer):
     return G, jnp.where(pure, jnp.maximum(mean, CP*Tc), hh)
 
 
+def _thermal_cost(Tc, hh, slip, G, L, D):
+    """Decrease in hot thermal energy above the cloud temperature."""
+    return _sum_classes(G*(hh-Tc/(GAMMA-1)) - L*(Tc+.5*slip**2) - D*slip)
+
+
+def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D):
+    """Find the fraction of mixed exchange that leaves the gas at Tc."""
+    def cost(f):
+        _, _, hot, cold = _donors(Mh, Mc, f*G, f*L, f*D, vh, vc, 0., 0.)
+        return f*_thermal_cost(Tc, hh, hot-cold, G, L, D)
+
+    stop = (excess > 0.) & (cost(1.) > excess+64*jnp.finfo(Mh.dtype).eps*Mh*Tc)
+
+    def limit():
+        # A fraction 2^-36 of a substep is below the temperature tolerance.
+        def bisect(i, f):
+            trial = f + 2.**(-1-i)
+            return jnp.where(cost(trial) > excess, f, trial)
+
+        f = jax.lax.fori_loop(0, 36, bisect, jnp.zeros_like(Mh))
+        f = jnp.where(stop, f, 1.)
+        return f*G, f*L, f*D
+
+    return jax.lax.cond(stop.any(), limit, lambda: (G, L, D))
+
+
 def _donors(Mh, Mc, G, L, D, vh, vc, zh, zc):
     """Solve the momentum and tracer exchange for one shared hot donor per shell.
 
@@ -176,6 +202,19 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None, re
     r, counts = coupled_rates(q, C, model, cooling, time=time, **geom)
     freq = frequency(q, Mh, C, r, hc, counts)
     g, l, d = (.5*dt*value for value in r[:3])
+    Tc = model.temperature
+    predicted = g, l, d
+    # A higher cooling cutoff can switch off growth before reaching Tc.
+    growth = callable(model.law) or (cooling is not None and model.f_cool > 0. and model.f_turb > 0.)
+    equilibrate = growth and (cooling is None or Tc >= cooling.cutoff*(1.-TEMPERATURE_RTOL))
+    if equilibrate:
+        # Predict halfway to the estimated time of reaching Tc, so the
+        # temperature switch cannot erase both transfers at the midpoint.
+        excess = Mh*(p/rho-Tc)/(GAMMA-1)
+        available = jnp.maximum(excess-4*TEMPERATURE_RTOL*Mh*Tc/(GAMMA-1), 0.)
+        full = 2*_thermal_cost(Tc, CP*p/rho, slip, g, l, d)
+        f = jnp.where(full > available, available/jnp.where(full > 0., full, 1.), 1.)
+        g, l, d = f*g, f*l, f*d
     hm, cm = Mh+_sum_classes(l)-_sum_classes(g), Mc+g-l
     vm = vc+(g*slip+d)/safe
     heat = l*(hc+.5*slip**2) - g*CP*p/rho + d*slip
@@ -188,11 +227,11 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None, re
     peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, hc, counts))
     G, L, D = (dt*value for value in r[:3])
     hh = CP*qm[:, 2]/qm[:, 0]
-    # FB22 with stripping or drag cannot have pure growth. A cooling
-    # cutoff above Tc can switch off growth before the phases equilibrate.
-    if ((callable(model.law) or not (model.f_mix or model.c_drag))
-            and (cooling is None or model.temperature >= cooling.cutoff*(1.-TEMPERATURE_RTOL))):
-        G, hh = _condensation(Mh, p/rho, model.temperature, hh, slip, (g, l, d), (G, L, D))
+    if equilibrate:
+        # FB22 with stripping or drag cannot have pure growth.
+        if callable(model.law) or not (model.f_mix or model.c_drag):
+            G, hh = _condensation(Mh, p/rho, Tc, hh, slip, predicted, (G, L, D))
+        G, L, D = _mixed_stop(excess, Tc, hh, Mh, safe, vh, vc, G, L, D)
     dm = G-L
 
     dp, dw, hstar, cstar = _donors(Mh, safe, G, L, D, vh, vc, zh, zc)

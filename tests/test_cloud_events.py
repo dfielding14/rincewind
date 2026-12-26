@@ -1,4 +1,4 @@
-"""Pure condensation to the cloud temperature in a single shell."""
+"""Reaching the cloud temperature with pure growth or simultaneous stripping."""
 
 from dataclasses import replace
 import unittest
@@ -85,6 +85,32 @@ class Condensation(unittest.TestCase):
             self.assertGreater(tally.cloud_grown, 0.)
             q = primitives(after, self.x, self.gravity)
             self.assertAlmostEqual(float(q[0, 2]/q[0, 0]), Tc, delta=1.e-13)
+
+    def test_opposing_streams_stop_together(self):
+        Tc = .01
+        model = Clouds(0., 0., Sizes([1.e-5, 1.e-3], [.5, .5]), Tc)
+        table = Cooling.power_law(3., 0., Tc)
+        step = jax.jit(lambda h, c, dt: exchange(h, c, self.x, dt, self.gravity, model, table))
+        u, _ = self.pair(1.0002*Tc, 0., 0.)
+        start = population(.05*self.V, jnp.array([[-.04], [.04]]), self.x, self.gravity, model)
+        totals = []
+        for n in (1, 32):
+            h, c = u, start
+            grown = shed = energy = 0.
+            for _ in range(n):
+                h, c, tally, peak = step(h, c, .0075/n)
+                self.assertLess(peak, model.step_fraction)
+                grown += tally.cloud_grown
+                shed += tally.cloud_shed
+                energy += tally.mix_radiated
+            self.assertGreater(grown, shed)
+            self.assertGreater(shed, 0.)
+            q = primitives(h, self.x, self.gravity)
+            self.assertAlmostEqual(float(q[0, 2]/q[0, 0]), Tc, delta=1.e-13)
+            net = h-u+(c-start).sum(0)[:, :4]
+            np.testing.assert_allclose(net, [[0., 0., -energy, 0.]], atol=1.e-14)
+            totals.append([grown, shed, energy])
+        np.testing.assert_allclose(totals[0], totals[1], rtol=5.e-5)
 
     def test_midpoint_can_switch_off_away_from_cutoff(self):
         model = replace(self.model, law=lambda s, m, table: Exchange(grow=s.M*(s.time == 0.)))
