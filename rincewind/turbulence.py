@@ -47,7 +47,8 @@ def eligible(rho, p, v, wind):
     # The less dense side is upstream at a compressive shock. Normalizing by
     # the cold shell sound speed instead can misidentify its cooling edge.
     incoming = jnp.where(drho > 0., sound[:-1], sound[1:])
-    drop = -jnp.diff(v)/incoming
+    dv = -jnp.diff(v)
+    drop = dv/incoming
     compress = (drop > .025) & (abs(dp) > .025*jnp.minimum(p[1:], p[:-1])) & (dp*drho > 0.)
     # Also veto strong converging flow if cooling has erased the pressure jump.
     shock = compress | (drop > .25)
@@ -69,7 +70,15 @@ def eligible(rho, p, v, wind):
     jump = v[left]-v[right]
     same_material = (wind[pre] >= .5) == reverse
     same_material &= (wind[post] >= .5) == reverse
-    resolved = (shock & same_material & (rho[post] > 1.08*rho[pre]) & (p[post] > 1.08*p[pre]) &
+    # A smooth isentropic compression can pass the Mach and jump tests.
+    # Require a peak carrying a substantial fraction of the compression
+    # in a five-face stencil and a change in entropy (either sign for cooling).
+    total = jax.lax.reduce_window(jnp.maximum(dv, 0.), 0., jax.lax.add, (5,), (1,), "SAME")
+    peak = (dv > jnp.pad(dv[:-1], (1, 0))) & (dv >= jnp.pad(dv[1:], (0, 1)))
+    localized = peak & (dv > .3*total) & (face >= 3) & (face <= len(rho)-3)
+    dlogK = jnp.log(p[post]/p[pre]) - GAMMA*jnp.log(rho[post]/rho[pre])
+    resolved = (shock & localized & (abs(dlogK) > 1.e-4) & same_material &
+                (rho[post] > 1.08*rho[pre]) & (p[post] > 1.08*p[pre]) &
                 (rho[post]*jump > sound[pre]*(rho[post]-rho[pre])))
     bracket = jnp.any(resolved & reverse) & jnp.any(resolved & ~reverse)
 

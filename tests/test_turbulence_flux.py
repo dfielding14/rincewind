@@ -159,3 +159,23 @@ class TurbulentFlux(unittest.TestCase):
         result = solve(T[j]*(1.-.03*ramp), rho[j]*(1.-.05*ramp), v[j]-.09*ramp, wind)
         for value in result:
             np.testing.assert_array_equal(value, 0.)
+
+    def test_isentropic_compression_cannot_replace_a_shock(self):
+        # A smooth simple wave can satisfy the shock-frame Mach and
+        # compression thresholds even though it contains no shock.
+        x = np.linspace(1., 3., 81)
+        s = (np.arange(40)+.5)/40
+        density = 3*np.exp(-.5*(1.-np.cos(np.pi*s)))
+        pressure = 6.6*(density/3)**GAMMA
+        velocity = 1.+3*(np.sqrt(GAMMA*pressure/density)-np.sqrt(GAMMA*6.6/3))
+        rho = np.r_[np.repeat([.25, .75], 20), density]
+        p = np.r_[np.repeat([.6, 6.6], 20), pressure]
+        v = np.r_[np.repeat([5., 1.], 20), velocity]
+        wind = (np.arange(80) < 40).astype(float)
+        X = np.full(80, .01)
+        # Reflect the profile to test both prerequisites independently.
+        for T, d, speed in ((p/rho, rho, v), ((p/rho)[::-1], rho[::-1], -v[::-1])):
+            out = diagnose(T, d, speed, X, x, centers(x), Turbulence(), wind)
+            self.assertTrue(out["turbulent_blocked"].all())
+            np.testing.assert_array_equal(out["turbulent_power"], 0.)
+            np.testing.assert_array_equal(out["turbulent_growth_rate"], 0.)
