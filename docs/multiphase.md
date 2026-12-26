@@ -52,6 +52,8 @@ $$
 
 The defaults `f_turb=.1`, `f_cool=2`, `f_mix=2` and `c_drag=.5` follow the journal article. With equal area factors, $\xi>1$ gives net growth and $\xi<1$ gives net shredding. The [preprint](https://arxiv.org/abs/2108.05355) uses $1/3$ for both area factors, reducing both gross rates by a factor of six at fixed gas and cloud properties.
 
+For a cloud-crushing model with the same drag and shredding laws, set `f_cool=0`. To isolate drag, set `f_turb=0`. The hot gas retains its own cooling law in either case.
+
 Growth, shredding and drag stop when $T_h\le T_c$ or $w=0$. With `cooling=None` or $T_m$ at or below the cooling cutoff, only growth stops. Gas cannot condense into new clouds in an empty shell. When $M/N$ falls to or below `destroy_fraction` (default $0.01$) times $m_0$, the remaining mass, momentum, energy and wind mass return to the gas and the count is set to zero.
 
 ## Where do momentum and energy go?
@@ -117,3 +119,26 @@ The following totals accumulate from the start of the run.
 | `cold_gravity_error` | Signed energy discrepancy between discrete gravitational work and the change in potential energy |
 
 `hot_residual` and `cold_residual` check each phase in the order of `U` and `cold_U`, including cloud count in the latter. `residual` checks combined mass, radial momentum, energy and wind mass. Its energy balance adds both radiation terms, `cold_merged` and `cold_gravity_error` to the change on the grid and the net boundary loss, then subtracts the energy injected into both phases. A small residual alone does not imply accurate cloud transport. Check the stream averaging loss and gravity error separately and repeat at higher resolution if they are appreciable.
+
+## A resolution check in a cooling halo
+
+The following moving-grid example uses the [dimensionless halo units](physics.md) of `bubble`. The cloud mass rate is in those units directly. It is independent of the accretion rate that sets the hot wind power.
+
+```python
+from rincewind.bubble import bubble
+from rincewind.clouds import Clouds
+
+model = Clouds(mdot=.001, velocity=.3, mass=1.e-5, temperature=.01)
+for n in (32, 64, 128, 256):
+    run = bubble(sonic=.1, energy=50., speed=5., clouds=model, n=n, end=.5, frames=4)
+    print(n, *(run[k][-1] for k in ("contact", "mix_radiated", "cold_merged", "cold_gravity_error")))
+```
+
+| Cells | Gas contact radius | Mixing radiation | Stream averaging loss | Gravity error |
+| ---: | ---: | ---: | ---: | ---: |
+| 32  | 1.2731 | 0.005818 | 0.00003879 | −0.00004113 |
+| 64  | 1.3163 | 0.006727 | 0.00004149 | −0.00002206 |
+| 128 | 1.3332 | 0.007169 | 0.00003651 | −0.00001153 |
+| 256 | 1.3399 | 0.007386 | 0.00003207 | −0.00000597 |
+
+The change in mixing radiation approximately halves with each doubling of the cell count, consistent with first-order spatial convergence for this example. Stream averaging also includes mixing of newly injected clouds with existing clouds and need not vanish with refinement. A separate [one-shell test](../tests/test_multiphase.py) checks second-order convergence in time for smooth exchange. These checks do not establish convergence through cloud destruction or in a highly mass-loaded flow.
