@@ -104,6 +104,10 @@ class TestResolution(unittest.TestCase):
         self.assertEqual(m["precursor_no_jump_frames"], 1)
         self.assertEqual(m["precursor_no_room_frames"], 1)
         self.assertEqual(m["precursor_mismatch_frames"], 1)
+        q[:, 70] = [1., -1., .01, 0.]  # The shock can remain separate from the cold edge.
+        cold = measure(run)
+        self.assertEqual(cold["precursor_active_frames"], 2)
+        self.assertEqual(cold["warm_samples"], 0)
 
     def test_transient_and_missing(self):
         run = example()
@@ -124,3 +128,23 @@ class TestResolution(unittest.TestCase):
         m = measure(run)
         self.assertEqual(m["shell_labeled_ambient"], 1.)
         self.assertEqual(m["shell_untagged_ambient"], .5)
+
+    def test_field_length_with_cold_exterior(self):
+        run = example()
+        run["q"][1:, 10] = [1., -1., .01, 0.]  # Cold, outside the compressed band.
+        m = measure(run)
+        self.assertEqual(m["shell_without_hot_edges_frames"], 3)
+        self.assertEqual(m["field_samples"], 3)
+        self.assertEqual(m["field_cells_p50"], measure(example())["field_cells_p50"])
+        self.assertEqual(m["warm_samples"], 0)
+        self.assertEqual(m["cooling_samples"], 0)
+        run.update(diffusivity=.075, shock_speed=np.ones(4), shock_v_pre=np.zeros(4))
+        m = measure(run)
+        self.assertEqual(m["precursor_upstream_samples"], 2)
+        self.assertEqual(m["precursor_downstream_samples"], 2)
+        run["diffusivity"] = .225  # Downstream length now extends into cold gas.
+        self.assertEqual(measure(run)["precursor_downstream_samples"], 0)
+        run["q"][1, 7, 2] = .01  # No inner crossing.
+        run["q"][2, 10:] = [20., .5, .2, .1]  # Band reaches the domain edge.
+        run["q"][3] = run["q"][0]  # No shell.
+        self.assertEqual(measure(run)["field_samples"], 0)

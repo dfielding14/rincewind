@@ -161,6 +161,9 @@ def read_case(path):
             flags.append("median cold shell width below 4 cells")
         elif lower is not None and lower < 4:
             flags.append("cold shell width below 4 cells at the 10th percentile")
+        field = stats["mesh"].get("field_cells_p10")
+        if run["field_cells"] >= 1 and field is not None and field < 1:
+            flags.append("inner Field length below 1 cell at the 10th percentile")
     if energy and "shock_speed" in run:
         stats.update(jump_check(t, shock, run["shock_speed"]))
     if "launch_flux" in run:

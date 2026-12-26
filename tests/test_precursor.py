@@ -159,3 +159,83 @@ class Precursor(unittest.TestCase):
         # A thinner shell leaves the shock behind the tracking face.
         q[k+gap-20:-20] = q[k+gap:]
         np.testing.assert_allclose(precursor(x, q), default(x, q))
+
+    def test_cold_exterior_keeps_inner_edge(self):
+        n = 256
+        k = n//2
+        a, b = k-3, k+shell_cells(n)[0]
+        curve = Cooling.power_law(1., 0., .01)
+        x0, _, _ = grid(n, .5, 1., 3.5, None, curve, 0, False, False)
+        x = jnp.concatenate((x0[:n//32], jnp.linspace(1., 3.5, n-n//32+1)))
+        motion = redistribute(x0, 1., curve, Transport(diffusivity=.003), 1., 4, 16, precursor_cells=4)
+
+        @jax.jit
+        def move(x, q):
+            w, horizon, advance = motion(1., x, q)
+            return w, advance(horizon)
+
+        for v in (-.3, .3):
+            # The tracer is ahead of k but the thermal edge lies behind it.
+            q = np.tile([1., -1., .1, 0.], (n, 1))
+            q[:a] = [1., v, 1., 1.]
+            q[a:b] = [100., v, 1., 0.]
+            q[a:k+6, 3] = 1.
+            reference, _ = move(x, q)  # Shell ends at the shock.
+            self.assertLess(reference[k], v)
+            for separate in (False, True):
+                # No outer temperature rise, even with a shock farther out.
+                q[b, 2] = .01
+                if separate:
+                    q[b+1:b+12] = [4., .5, 4., 0.]
+                w, updated = move(x, q)
+                np.testing.assert_allclose(w[:b+1], reference[:b+1])
+                self.assertTrue(np.all(np.diff(updated) > 0.))
+                self.assertEqual(updated[-1], x[-1])
+                np.testing.assert_array_equal(updated[:n//32+1], x[:n//32+1])
+
+            # A contracting shell cannot push the tracker inside the launch buffer.
+            if v < 0:
+                _, pinned = move(x0, q)
+                self.assertEqual(pinned[k], x0[k])
+                self.assertTrue(np.all(np.diff(pinned) > 0.))
+
+            # Without an inner temperature drop we still follow the tracer.
+            q[a-1, 2] = .01
+            self.assertGreater(move(x, q)[0][k], v)
+
+    def test_shock_moves_independently_of_expanding_shell(self):
+        n, cells, width = 256, 4, 1.e-5
+        gap, band, _ = shell_cells(n)
+        k, b = n//2, n//2+gap
+        x = 1.+(jnp.arange(n+1)-8)*width
+        x = x.at[-1].set(100.)
+        # Fill the cooling budget and leave nine fine cells behind the
+        # shock (one length, a cell for interpolation, one length for lag).
+        target = b+(band-gap)//2+9
+        incoming = 1.6
+        transport = Transport(diffusivity=1.5*incoming*cells*width)
+        curve = Cooling.power_law(1.e4, 0., .01)
+        motion = redistribute(x, 1., curve, transport, 1., 4, 16, precursor_cells=cells)
+
+        @jax.jit
+        def move(x, q):
+            w, horizon, advance = motion(1., x, q)
+            return w, advance(horizon)
+
+        # A Mach 3 jump displaced from its intended position.
+        # For the retreating jump the gas crosses the mesh faster
+        # than it enters the shock. For the expanding jump it is slower.
+        p = (incoming/3)**2/(5/3)
+        for speed, offset in ((-1., -2), (1.2, 3)):
+            front = target+offset
+            q = np.tile([1., speed-incoming, p, 0.], (n, 1))
+            q[:k] = [1., .3, 1., 1.]
+            q[k:b] = [100., .3, 1., 0.]
+            q[b:front] = [3., speed-incoming/3, 11*p, 0.]
+            w, updated = move(x, q)
+            base = w[b]*(x[-1]-x[front])/(x[-1]-x[b])
+            crossing = max(incoming, abs(q[front+2, 1]-float(base)))
+            self.assertAlmostEqual(float(w[front]-base), offset*crossing/cells)
+            self.assertGreater((w[front]-speed)*offset, 0.)
+            self.assertTrue(np.all(np.diff(updated) > 0.))
+            self.assertEqual(updated[-1], x[-1])

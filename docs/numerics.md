@@ -271,7 +271,9 @@ The face can reverse direction. During launch and fallback we keep a buffer of $
 
 With `--field-cells` enabled, a [compressed layer](../rincewind/mesh.py#L144-L157) can take priority over the tracer. The mesh estimates the shock radius $R_s$ from the outer edge of the last cell outside the source with $X_{\mathrm{w}}<1/2$ and $\rho>1.1\rho_0(r)$. Here $\rho_0(r)$ is the undisturbed density at the current radius. This proxy can differ from the [shock located by the velocity and pressure jumps](outputs.md#identify-the-forward-shock).
 
-The mesh begins to follow the hot compression peak in swept gas when $\rho/\rho_0>4.1$ and the cooling time falls below the age. Once a dense band drops below $1.5T_{\mathrm{cut}}$, we select the band containing the largest compression among cold swept cells, including contiguous cold, dense wind material. With hotter gas on both sides, [two faces](../rincewind/mesh.py#L348-L423) follow the two temperature crossings independently. A limit on their closing speed protects the $\lfloor N/10\rfloor$ cells between them.
+The mesh begins to follow the hot compression peak in swept gas when $\rho/\rho_0>4.1$ and the cooling time falls below the age. Once a dense band drops below $1.5T_{\mathrm{cut}}$, we select the band containing the largest compression among cold swept cells, including contiguous cold, dense wind material.
+
+While the band has a hot inner neighbor and ends inside the grid, the [central face](../rincewind/mesh.py#L368-L404) follows the inner temperature drop. The [second face](../rincewind/mesh.py#L413-L447) follows the outer temperature rise when it lies inside the swept gas. If the band ends at the shock proxy or the gas just outside it is cold, the second face targets the outer face of the compressed band. The inner edge keeps its Field spacing target through this transition. A limit on the closing speed protects the $\lfloor N/10\rfloor$ cells between the two faces.
 
 **Inner edge.** To estimate the Field length, balance conduction over a distance $\lambda_F$ against radiation just above the cutoff. Estimate the edge density using the pressure on the hot side,
 
@@ -282,7 +284,7 @@ $$
 \lambda_F=\frac{\sqrt{\kappa_{\mathrm{eff}}T_{\mathrm{cut}}^3/\Lambda(T_{\mathrm{cut}}^+)}}{P_{\mathrm{hot}}}.
 $$
 
-[The estimate](../rincewind/mesh.py#L160-L178) uses the combined conductivity at $T_{\mathrm{cut}}$, with the local temperature gradient for the Spitzer limiter. For a formed shell the target $h_F$ is the finer of the graded spacing at the current radius and $\lambda_F/N_F$, where $N_F$ is `--field-cells`.
+[The estimate](../rincewind/mesh.py#L165-L183) uses the combined conductivity at $T_{\mathrm{cut}}$, with the local temperature gradient for the Spitzer limiter. For a formed shell the target $h_F$ is the finer of the graded spacing at the current radius and $\lambda_F/N_F$, where $N_F$ is `--field-cells`.
 
 **Postshock cooling layer.** Take the upstream state to be $(\rho_1,v_1)$. In a thin steady layer behind a shock moving at $V_s$, mass conservation gives $\rho_i(V_s-v_i)=\rho_1(V_s-v_1)$. Eliminate $V_s$ to estimate how far each cell's gas travels in one cooling time,
 
@@ -292,7 +294,7 @@ $$
 \frac{T_i}{(\gamma-1)\rho_i\Lambda(T_i)}.
 $$
 
-The mesh samples the upstream state two cells beyond the shock proxy where possible. The denominator floor bounds the speed estimate at weak compression. Let $N_c$ be the requested number of cells per cooling length (`--cooling-cells`). From the outer face $r_b$ of the cold band to $R_s$, the [requested spacing](../rincewind/mesh.py#L181-L200) is
+The mesh samples the upstream state two cells beyond the shock proxy where possible. The denominator floor bounds the speed estimate at weak compression. Let $N_c$ be the requested number of cells per cooling length (`--cooling-cells`). From the outer face $r_b$ of the cold band to $R_s$, the [requested spacing](../rincewind/mesh.py#L186-L205) is
 
 $$
 h_i=\max\left(h_F,\min\left[
@@ -301,11 +303,11 @@ h_F+\frac{2.5(r_i-r_b)}{N_c}
 \right]\right).
 $$
 
-The three inner terms target the cooling length, keep cells across a slowly cooling layer and limit how rapidly spacing grows away from the cold gas. The floor $h_F$ limits the timestep cost. The [mesh](../rincewind/mesh.py#L332-L346) relaxes toward equal increments of $\int dr/h_i$. If the requested count exceeds the layer budget $N_{\mathrm{layer}}$, given by `n//4 - n//10 - n//32`, it scales up the spacings together, reserving a buffer ahead of the shock.
+The three inner terms target the cooling length, keep cells across a slowly cooling layer and limit how rapidly spacing grows away from the cold gas. The floor $h_F$ limits the timestep cost. The [mesh](../rincewind/mesh.py#L352-L366) relaxes toward equal increments of $\int dr/h_i$. If the requested count exceeds the layer budget $N_{\mathrm{layer}}$, given by `n//4 - n//10 - n//32`, it scales up the spacings together, reserving a buffer ahead of the shock.
 
 ### Resolve the conductive precursor
 
-When a forward shock pulls away from the cold gas, increasing $N_F$ can leave the spacing at the shock almost unchanged. With $\kappa=\rho D$, the optional [precursor refinement](../rincewind/mesh.py#L203-L275) looks for the outermost sharp compression of swept ambient gas. Across a candidate face $j$, velocity, pressure and density must decrease outward. Gas must enter supersonically and leave subsonically in the frame of the jump. This rejects a large velocity drop near the cold edge when a separate shock lies farther out. For overlapping stencils or a continuous decline in pressure and velocity, the mesh uses the largest velocity jump across the stencil. Two unresolved shocks can still merge. Parcel passages use the separate [shock diagnostic](outputs.md#identify-the-forward-shock).
+When a forward shock pulls away from the cold gas, increasing $N_F$ can leave the spacing at the shock almost unchanged. With $\kappa=\rho D$, the optional [precursor refinement](../rincewind/mesh.py#L208-L290) looks for the outermost sharp compression of swept ambient gas. Across a candidate face $j$, velocity, pressure and density must decrease outward. Gas must enter supersonically and leave subsonically in the frame of the jump. This rejects a large velocity drop near the cold edge when a separate shock lies farther out. For overlapping stencils or a continuous decline in pressure and velocity, the mesh uses the largest velocity jump across the stencil. Two unresolved shocks can still merge. Parcel passages use the separate [shock diagnostic](outputs.md#identify-the-forward-shock).
 
 In a steady, strong shock the upstream temperature excess decays over roughly
 
@@ -321,7 +323,17 @@ $$
 
 We first estimate $\ell_{\rm pre}$ with $v_1=v_u$, then sample $v_1$ five trial lengths ahead of the jump, at least as far out as cell $u$. The relative speed is bounded below by the sound speed in cell $u$. Check the estimate against the shock trajectory when the jump is broad or varies rapidly.
 
-Set `--precursor-cells` to $N_p>0$ to request spacing $\ell_{\rm pre}/N_p$ on both sides of the jump. The cooling layer gets half of the fine cells outside the cold band. The fine band stays at the measured shock radius even while the shell tracking face is catching up. It begins one thermal length plus a buffer of $\max(0.25,1/N_p)\ell_{\rm pre}$ behind the jump. Its inner end must lie outside both the cold gas and its tracking face. If the cooling layer needs more cells than its share, the mesh stretches the middle of the layer while keeping fine spacing near both ends. Faces outside the cold shell respond on the precursor crossing time, with a speed limit that allows distant faces to approach on the slower shell timescale. The separate shock band is inactive until a shell forms and whenever the jump is missing or the band does not fit.
+Set `--precursor-cells` to $N_p>0$ to request spacing $\ell_{\rm pre}/N_p$ on both sides of the jump. The cooling layer gets half of the fine cells outside the cold band. If this share is too small the mesh stretches the middle of the layer while keeping fine spacing near both ends. The separate shock band is inactive until a shell forms and whenever the jump is missing or the band does not fit.
+
+The target band begins at least one thermal length plus $\max(0.25,1/N_p)\ell_{\rm pre}$ behind the jump. Its inner end must clear both the cold gas and its tracking face. A retreating shock can cross into the coarser cooling layer while the grid adjusts. Where the radial extent and cell budget allow, the mesh reserves up to one more thermal length behind the jump. This extra buffer uses at most half the remaining gap to the shell and leaves at least as many fine cells ahead as behind.
+
+The forward shock can move inward while the cold shell expands. The gas can then cross the moving grid faster than it enters the shock. To [move the fine band](../rincewind/mesh.py#L311-L332), let $w_j^{(0)}$ be the mesh velocity at the jump due to shell motion alone. Use the faster of the two crossing speeds,
+
+$$
+u_{\rm move}=\max\left(V_{\rm fs}-v_1,\ \left|v_{j+2}-w_j^{(0)}\right|\right).
+$$
+
+The response time is the shorter of the shell's exterior relaxation time and $\ell_{\rm pre}/u_{\rm move}$. The speed limit for correcting the grid is the larger of $u_{\rm move}$ and $1.5$ times the shell speed scale, plus the distance from each face to its target divided by the shell relaxation time. The shell speed scale is the larger of the absolute gas velocity at the inner edge and $\sqrt{T_{\mathrm{cut}}}$. Only the grid motion uses $u_{\rm move}$. The physical length $\ell_{\rm pre}$ still uses the inflow speed in the shock frame.
 
 For a convergence test hold $N_F$, $N_c$ and the physical parameters fixed while doubling $N_p$. Measure the widest cell intersecting one thermal length on **each** side of the detected jump, together with the spacing at the cold edge. The requested resolution alone cannot establish convergence. Switching from zero to positive $N_p$ also changes the cooling layer budget and the rate at which exterior faces move.
 

@@ -99,6 +99,16 @@ class Analysis(unittest.TestCase):
             flags = read_case(path)["stats"]["flags"]
             self.assertEqual("cold shell width below 4 cells at the 10th percentile" in flags, warn)
 
+    def test_wide_shell_can_have_an_unresolved_inner_edge(self):
+        path = self.root/"wind.npz"
+        wind = archive(256, True)
+        for target, measured, warn in ((4, .15, True), (4, 1., False), (4, None, False), (0, .15, False)):
+            wind["field_cells"] = target
+            np.savez(path, **wind)
+            self.measure.return_value = {"shell_cells_p10": 100., "field_cells_p10": measured}
+            flags = read_case(path)["stats"]["flags"]
+            self.assertEqual("inner Field length below 1 cell at the 10th percentile" in flags, warn)
+
     def test_upstream_cooling_layer(self):
         path = self.root/"wind.npz"
         wind = archive(256, True)

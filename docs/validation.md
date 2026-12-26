@@ -79,11 +79,15 @@ The run asks for two cells per Field length at the inner edge of the shell and e
 | `cooling_cells_p50` | 392 | Median $\ell_{\mathrm{cool}}/\Delta r$ over warm cells and outputs |
 | `warm_loss_fraction_below_target` | 0.51 | Estimated fraction of warm layer radiation in cells with $\ell_{\mathrm{cool}}/\Delta r<8$ |
 
+The Field length uses the wider cell next to the inner temperature crossing. Compare `field_cells_p10` with the requested number of cells and `field_samples` with `shell_samples`. A shell can have a well-defined inner crossing while the gas outside it is cold. Such a frame contributes to both `field_samples` and `shell_without_hot_edges_frames`. Only a continuous warm layer contributes to the cooling statistics.
+
+If the outer temperature rise disappears, cold inflow near the compression threshold can temporarily join the measured band. Check the pressure and velocity profiles before interpreting a sudden change in shell width or mass as accretion. During shock retreat inspect both sides of the jump separately. Fine spacing upstream can coexist with a single wide cell immediately downstream.
+
 How can the median exceed the target by so much while half the radiation comes from cells below target? The median counts each cell once per output. The last row instead weights each cell by the energy it radiates. A few rapidly cooling cells can dominate that sum.
 
 For each output interval the report assigns the energy lost by a moving cell to its **final** location. A cell can have crossed the cooling layer in the meantime. Repeat with more frequent outputs to check the sensitivity of the estimate. Check `missing_warm_layer_frames` and `shock_proxy_mismatch_frames` too. A gap in shock detections can remove precisely the intervals of interest.
 
-For pure thermal diffusivity the report also estimates the [precursor length](numerics.md#resolve-the-conductive-precursor) from `shock_speed - shock_v_pre`. The keys `precursor_upstream_cells_p10` and `precursor_downstream_cells_p10` give the 10th percentile of that length divided by the widest cell it intersects on each side of the measured shock. Check the sample counts. The downstream sample requires a full length between the shock and the cold gas. If the shock speed or upstream state looks unreliable, repeat the estimate with the slope of the shock trajectory and a matched wind-off profile.
+For pure thermal diffusivity the report also estimates the [precursor length](numerics.md#resolve-the-conductive-precursor) from `shock_speed - shock_v_pre`. The keys `precursor_upstream_cells_p10` and `precursor_downstream_cells_p10` give the 10th percentile of that length divided by the widest cell it intersects on each side of the measured shock. Check the sample counts. A separate front can still have measurable widths when the gas next to the shell is cold. The downstream sample requires warm gas over the entire length immediately behind the shock. If the shock speed or upstream state looks unreliable, repeat the estimate with the slope of the shock trajectory and a matched wind-off profile.
 
 For runs with `--precursor-cells`, the report also replays the current mesh rule on the saved states. The following counts partition `monitored_layer_frames`.
 

@@ -7,8 +7,8 @@ import json
 import numpy as np
 
 from rincewind.inflow import sonic_flow
-from rincewind.mesh import (cooling_scales, field_length, field_spacing, layer_spacing, precursor_grid, precursor_scale,
-                            shell_bounds, shell_cells, spacing_at_contact)
+from rincewind.mesh import (cooling_scales, field_length, field_spacing, has_inner_edge, layer_spacing,
+                            precursor_grid, precursor_scale, shell_bounds, shell_cells, spacing_at_contact)
 from rincewind.physics import COLD, GAMMA, Cooling, Transport
 from rincewind.radial import centers
 
@@ -27,6 +27,7 @@ def measure(run):
     The initial inflow length is evaluated at Tcut. Later inflow samples use
     |v| tcool at the unique rising 1.5 Tcut crossing in unshocked accreting
     gas. Both it and the inner Field length use the wider adjacent cell.
+    The inner crossing remains measurable when the outer gas is cold.
     Cooling percentiles pool warm cells between the shell and a persistent
     shock, using the mesh's upstream sample two cells beyond its density
     proxy. Flag disagreements over two cells between proxy and measured jump.
@@ -95,8 +96,7 @@ def measure(run):
             continue
         shell[i] = True
         samples["shell"].append(b-a)
-        # A compressed band need not have hot gas on both sides.
-        if not (0 < a < b < n and T[a-1] >= cold and T[b] >= cold):
+        if not has_inner_edge(T, cold, a, b):
             detached += 1
             continue
         field = field_length(a, True, r[a], r, p, v, T, curve, transport, xp=np)
@@ -131,19 +131,26 @@ def measure(run):
             over += int(exceeded)
         if np.isfinite(jump) and abs(j-s) > 2:
             mismatch += 1
-        if j >= n or j < b or x[j] != jump or np.any(T[b:j] < cold):
-            missing += 1
-            continue
+        # A distinct shock can be resolved even without a continuous warm
+        # layer. Check its widths independently of the outer temperature.
+        at_front = b <= j < n and x[j] == jump
         # A single small cell at the front can conceal a coarsening just
         # upstream. Include every cell intersecting the estimated length.
-        if thermal is not None and thermal[i] > 0:
+        if at_front and thermal is not None and thermal[i] > 0:
             lo, hi = jump-thermal[i], jump+thermal[i]
             if jump < hi <= x[-1]:
                 stop = np.searchsorted(x, hi)
                 samples["precursor_upstream"].append(thermal[i]/dx[j:stop].max())
             if x[b] <= lo < jump:
                 start_face = np.searchsorted(x, lo, side="right")-1
-                samples["precursor_downstream"].append(thermal[i]/dx[start_face:j].max())
+                if np.all(T[start_face:j] >= cold):
+                    samples["precursor_downstream"].append(thermal[i]/dx[start_face:j].max())
+        if T[b] < cold:
+            detached += 1
+            continue
+        if not at_front or np.any(T[b:j] < cold):
+            missing += 1
+            continue
         samples["warm"].append(j-b)
         cells = length[b:j]/dx[b:j]
         samples["cooling"].extend(cells)
