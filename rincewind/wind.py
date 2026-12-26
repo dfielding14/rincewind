@@ -13,7 +13,7 @@ from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
 from .checkpoint import check_clouds, load, lock, save
 from .cli import common_options, run_and_save
-from .geometry import Flared, Fluted, add_options, describe, parse_options
+from .geometry import Flared, Fluted, Tabulated, add_options, describe, parse_options
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
 from .mesh import grid, redistribute, stationary, tracer_contact
@@ -80,7 +80,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              clouds=None, cold_profile=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
-    By default the cells are spherical. geometry.Flared or geometry.Fluted
+    By default the cells are spherical. A Flared, Fluted or Tabulated geometry
     prescribes a stationary tube. Injection rates are totals within the tube.
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
@@ -158,8 +158,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("inflow_cells requires a cooling flow and a nonnegative finite target")
 
     if geometry is not None:
-        if not isinstance(geometry, (Flared, Fluted)) or geometry.R != rsrc:
-            raise ValueError("Use a Flared or Fluted geometry with R equal to rsrc")
+        if not isinstance(geometry, (Flared, Fluted, Tabulated)) or geometry.R != rsrc:
+            raise ValueError("Use a Flared, Fluted or Tabulated geometry with R equal to rsrc")
     tube = {} if geometry is None else dict(geometry=geometry)
     if sonic is None:
         profile, inflow, vc = None, 0., 0.

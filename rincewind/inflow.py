@@ -47,15 +47,17 @@ def sonic_flow(rin, rout, vc, sonic, cooling, *, geometry=None):
     # point would give incompatible regularity conditions on its two sides.
     h, j = 2., 0.
     if geometry is not None:
-        if sonic == geometry.R and getattr(geometry, "factor", None) != 1.:
-            raise ValueError("Place the sonic point away from the change in slope at the tube base")
+        joins = getattr(geometry, "knots", [geometry.R])
+        distance = np.min(np.abs(np.log(np.asarray(joins)/sonic)))
+        if distance == 0 and getattr(geometry, "factor", None) != 1.:
+            raise ValueError("Place the sonic point away from joins in the area slope or curvature")
         h = float(geometry.dlog_area(sonic))
         j = float(geometry.d2log_area(sonic))
         if h <= 0:
             raise ValueError("A cooling sonic point requires increasing cross-sectional area")
         area_s = float(geometry.area(sonic))
-        if sonic != geometry.R:
-            eps = min(eps, abs(np.log(geometry.R/sonic))*.1)
+        if distance > 0:
+            eps = min(eps, distance*.1)
 
     def launch(a):
         temp = a*vc**2/g
@@ -204,6 +206,10 @@ def _cold_tube(geometry, sonic, floor, xc, xmin, wc, cooling_power):
     if hasattr(geometry, "width"):
         r = geometry.center + geometry.width*np.linspace(-20., 20., 321)
         check = np.r_[check, np.clip(np.log(r[r > 0]/sonic), xmin, xc)]
+    if hasattr(geometry, "knots"):
+        r = geometry.knots
+        samples = np.linspace(r[:-1], r[1:], 17).ravel()
+        check = np.r_[check, np.clip(np.log(samples/sonic), xmin, xc)]
     w = speed(check)
     r = sonic*np.exp(check)
     required = floor*(geometry.dlog_area(r)*w-1)/(w-floor)
