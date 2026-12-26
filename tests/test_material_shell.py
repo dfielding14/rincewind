@@ -1,0 +1,133 @@
+"""Following swept gas as it cools into a dense shell."""
+
+import unittest
+
+import jax.numpy as jnp
+import numpy as np
+
+from rincewind import budgets, material_shell, radial, wind
+from rincewind.advance import _split_step, hydro_step
+from rincewind.bubble import bubble
+from rincewind.physics import COLD, Cooling
+from rincewind.turbulence import Turbulence
+
+
+class MaterialShell(unittest.TestCase):
+    def setUp(self):
+        self.x = jnp.linspace(1., 3., 65)
+        self.gravity = (0., 3.)
+        self.cooling = Cooling.power_law(3., -.5, .01)
+        # Wind ends at face 32, hot compressed gas at 41, swept gas at 54.
+        q = jnp.tile(jnp.array([1., .4, 1., 0.]), (64, 1))
+        self.q = q.at[:32, 3].set(1.).at[32:54, 0].set(2.).at[35:41, 0].set(8.)
+
+    def motion(self, x, q, t=1., shock=54, **limits):
+        return material_shell.motion(t, x, q, jnp.zeros_like(x), 1.25, 1.,
+                                     self.cooling, self.gravity, shock, **limits)
+
+    def gas(self, q):
+        state, _ = wind.initial_state(self.x, q[:, :3], self.gravity, 1.25, 0., 0., 0.)
+        return state.U.at[:, 3].set(q[:, 3]*state.U[:, 0])
+
+    def test_follow_warm_gas_but_leave_space_at_shock(self):
+        x, q = self.x, self.q
+        w, faces = self.motion(x, q)
+        np.testing.assert_array_equal(faces[32:42], np.arange(32, 42))
+        np.testing.assert_allclose(w[32:42], .4)
+        np.testing.assert_array_equal(faces[50:], -1)
+        np.testing.assert_array_equal(w[x <= 1.25], 0.)
+        self.assertEqual(w[-1], 0.)
+        # A flat density maximum must clear the shock. A lower shoulder may approach it.
+        _, faces = self.motion(x, q.at[37, 0].set(9.), shock=46)
+        self.assertEqual(faces[37], 37)
+        np.testing.assert_array_equal(faces[42:], -1)
+        # Release on launch, near the shock, or if the tracer leaves its anchor or retreats too far.
+        for w, faces in (self.motion(x, q, t=0.), self.motion(x, q, shock=46),
+                         self.motion(x, q.at[32, 3].set(1.)),
+                         self.motion(x, q.at[:, 1].set(-1.), start=x[32]-.005, tau=.01)):
+            np.testing.assert_array_equal(faces, -1)
+            np.testing.assert_array_equal(w, 0.)
+
+    def test_release_local_compressions_and_reopen_a_narrow_cell(self):
+        for q in (self.q.at[38:, 1].set(-1.), self.q.at[38:, 2].set(3.)):
+            _, faces = self.motion(self.x, q)
+            self.assertEqual(faces[38], -1)
+        for i in (31, 32, 37, 44):
+            x = self.x.at[i+1].set(self.x[i]+1.e-5)
+            w, faces = self.motion(x, self.q)
+            np.testing.assert_array_equal(faces[i:i+2], -1)
+            self.assertGreater(w[i+1], w[i])
+            self.assertEqual(faces[41], 41)
+            # Protect narrow cells after the entire layer loses its fit.
+            w, faces = self.motion(x, self.q, shock=46)
+            np.testing.assert_array_equal(faces, -1)
+            self.assertGreater(w[i+1], w[i])
+
+    def test_material_faces_pass_pressure_work_and_preserve_scalars(self):
+        x, dt = self.x, .001
+        w, faces = self.motion(x, self.q)
+        probe = jnp.arange(32, 42)
+        U = self.gas(self.q)
+        U = jnp.column_stack((U, .01*U[:, 0], .02*U[:, 0]))
+        # Deliberately miss the gas speed in the mesh prediction.
+        trial = x+dt*(w+.01*(faces >= 0))
+        gas, flux, _, ok, parts, edges = hydro_step(
+            U, x, trial, dt, self.gravity, None, 0., probe,
+            contacts=faces, turbulence=Turbulence(length_growth=1.))
+        self.assertTrue(ok)
+        self.assertTrue(np.all(edges[probe] < trial[probe]))
+        carried = [0, 3, 4, 5]  # Mass, wind mass, turbulence variance and length.
+        np.testing.assert_allclose(flux[probe][:, carried], 0., atol=1.e-12)
+        np.testing.assert_allclose(gas[32:41, carried], U[32:41, carried], rtol=0., atol=1.e-12)
+        self.assertTrue(np.all(parts[:, 0] > 0.))
+        np.testing.assert_allclose(flux[probe, 2], parts[:, 0], rtol=0., atol=1.e-12)
+
+    def test_a_material_cell_can_cross_the_cold_threshold(self):
+        # In the uniform interior d(T**1.5)/dt = -3*rho for this cooling law.
+        warm, cold = .016, .99*COLD*self.cooling.cutoff
+        q = self.q.at[:, 1].set(0.).at[35:41, 0].set(1./warm)
+        dt = (warm**1.5-cold**1.5)*warm/3.
+        w, faces = self.motion(self.x, q)
+        np.testing.assert_array_equal(faces[37:39], [37, 38])
+        gas, _, _, loss, _, _, ok, _, _, edges = _split_step(
+            self.gas(q), self.x, self.x+dt*w, dt, 0., self.cooling, None,
+            self.gravity, None, None, contacts=faces)
+        self.assertTrue(ok)
+        self.assertGreater(loss[37], 0.)
+        rho, _, p, _ = radial.primitives(gas, edges, self.gravity)[37]
+        self.assertAlmostEqual(float(p/rho), cold, places=12)
+
+    def test_avoid_spurious_radiation_at_a_cold_contact(self):
+        # At rest and at the cutoff the shell cannot cool any further.
+        # An ordinary moving face sweeps hot gas into a cold cell.
+        x, dt = self.x, 1.e-5
+        q = self.q.at[:, 1].set(0.).at[35:41, 0].set(1./self.cooling.cutoff)
+        _, faces = self.motion(x, q, t=0.)
+        trial = x.at[35].add(-.02*dt).at[41].add(.02*dt)
+
+        def radiated(selected):
+            _, _, _, loss, _, _, ok, *_ = _split_step(
+                self.gas(q), x, trial, dt, 0., self.cooling, None,
+                self.gravity, None, None, contacts=selected)
+            self.assertTrue(ok)
+            return loss
+
+        ordinary, material = radiated(None), radiated(faces)
+        np.testing.assert_allclose(material[35:41], 0., atol=1.e-12)
+        self.assertGreater(float((ordinary-material).sum()), 1.e-6)
+
+    def test_wind_and_option_limits(self):
+        options = dict(n=128, turbulence=True, shell_cells=12, material_shell=True)
+        run = bubble(10., 30., 8., end=1.2, frames=6, moving_budgets=True, **options)
+        self.assertTrue(run["material_shell"])
+        mask = run["material_shell_faces"]
+        self.assertEqual(mask.dtype, bool)
+        self.assertEqual(mask.shape, run["edges"].shape)
+        self.assertFalse(mask[0].any())
+        self.assertTrue(mask[:, 64].any())
+        self.assertTrue(np.all(np.diff(run["edges"]) > 0.))
+        self.assertLess(max(budgets.check_budgets(run).values()), 1.e-10)
+        for change in (dict(material_shell=1), dict(outer_contact=True), dict(inner_contact=True),
+                       dict(shell_cells=3), dict(conductivity=.01), dict(inflow_cells=1), dict(turbulence=False)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                wind.simulate(**(options | change))

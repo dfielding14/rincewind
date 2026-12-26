@@ -5,7 +5,7 @@ from collections import namedtuple
 import jax
 import jax.numpy as jnp
 
-from . import budgets
+from . import budgets, material_shell
 from .history import record
 from .mesh import shell_bounds
 from .outer_contact import stage_motion, swept_edges
@@ -84,13 +84,18 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, turbulence
     """
     area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
     speed = (xn-x)/dt
+    if contacts is not None:
+        # The dual fit passes two indices. The material mesh tests every face.
+        material = len(contacts) == len(x)
+        correct = material_shell.stage_motion if material else stage_motion
+        faces = jnp.arange(len(x)) if material else contacts
 
     def rhs(state, edges):
         q = primitives(state, edges, gravity)
         w, volume = speed, None
         if contacts is not None:
-            w, shift = stage_motion(edges, q, speed, contacts, gravity)
-            volume = dt*area[contacts]*shift
+            w, shift = correct(edges, q, speed, contacts, gravity)
+            volume = dt*area[faces]*shift
         du, flux, force, *parts = rate(q, edges, area, w, gravity, reservoir, probes=probes)
         ok = valid(q)
         if turbulence is not None:
@@ -104,14 +109,14 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, turbulence
         return dt*(du+src), dt*flux, dt*force, ok, parts[0] if parts else None, volume
 
     k1, flux1, impulse1, ok1, p1, vol1 = rhs(U, x)
-    trial = xn if contacts is None else swept_edges(xn, contacts, vol1)
+    trial = xn if contacts is None else swept_edges(xn, faces, vol1)
     k2, flux2, impulse2, ok2, p2, vol2 = rhs(U+k1, trial)
     parts = None if probes is None else .5*dt*(p1+p2)
     if contacts is not None:
         ok2 &= jnp.all(jnp.diff(trial) > 0.)
     result = .5*(U+(U+k1+k2)), .5*(flux1+flux2), .5*(impulse1+impulse2), ok1 & ok2, parts
     if contacts is not None:
-        return (*result, swept_edges(xn, contacts, .5*(vol1+vol2)))
+        return (*result, swept_edges(xn, faces, .5*(vol1+vol2)))
     return result
 
 

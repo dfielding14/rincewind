@@ -1,4 +1,4 @@
-[Outer contact](outer-contact.md) · [Moving budgets](outputs.md) · [Turbulent transport](turbulence.md) · [Tests](../tests/test_inner_contact.py)
+[Formation mesh](material-shell.md) · [Outer contact](outer-contact.md) · [Moving budgets](outputs.md) · [Turbulent transport](turbulence.md) · [Tests](../tests/test_inner_contact.py)
 
 # Follow both faces of a detached cold shell
 
