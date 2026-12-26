@@ -9,16 +9,18 @@ pc = 3.085677581e18
 Myr = 3.15576e13
 
 
-def cluster():
+def cluster(**options):
     bands = spectra.groups(2)
+    edges = np.linspace(0., 250.*pc, 51)
     return radhydro.Wind(
-        np.linspace(0., 250.*pc, 51),
-        radius=50.*pc,
+        edges,
+        radius=edges[10],   # 50 pc
         plasma=radhydro.hydrogen(bands),
         mass=9.5e23,         # g/s
         power=1.e39,         # erg/s
         photons=spectra.blackbody(bands, 40000., 1.e49),
         injected=[0., 1.],   # the added hydrogen is ionized
+        **options,
     )
 
 

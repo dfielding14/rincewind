@@ -6,6 +6,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from .. import radial
+
 
 C = 2.99792458e10  # speed of light [cm/s]
 
@@ -50,24 +52,84 @@ def chords(edges, annuli):
             raise ValueError("Need increasing nonnegative radii")
     if annuli[0] != 0 or edges[-1] != annuli[-1]:
         raise ValueError("Impact parameters must cover the whole projected disk")
+    return geometry(edges, annuli, np)
+
+
+def geometry(edges, annuli, xp=jnp):
+    """Build chords on a validated grid, including after a hydro step."""
     r = edges[:, None]
     a, b = annuli[:-1], annuli[1:]
-    area = np.pi * (b-a)*(b+a)
+    area = xp.pi * (b-a)*(b+a)
     # Integrate sqrt(r^2-p^2) and r-p over d(p^2), truncating at tangency.
-    stop = np.clip(r, a, b)
+    stop = xp.clip(r, a, b)
     overlap = (stop-a)*(stop+a)/((b-a)*(b+a))
-    x = np.sqrt(np.maximum((r-a)*(r+a), 0.))
-    y = np.sqrt(np.maximum((r-b)*(r+b), 0.))
+    x = xp.sqrt(xp.maximum((r-a)*(r+a), 0.))
+    y = xp.sqrt(xp.maximum((r-b)*(r+b), 0.))
 
     def mean(u, v):
-        return (2/3)*(u*u+u*v+v*v)/np.where(u+v > 0., u+v, 1.)
+        return (2/3)*(u*u+u*v+v*v)/xp.where(u+v > 0., u+v, 1.)
 
     half_chord = overlap*mean(x, y)
-    length = np.diff(half_chord, axis=0)
-    radial = np.diff(overlap*(r-mean(a, stop)), axis=0)
+    # Adjacent faces may differ by one floating-point spacing near the
+    # source edge. Keep roundoff from giving a negative optical depth.
+    length = xp.maximum(xp.diff(half_chord, axis=0), 0.)
+    moment = xp.clip(xp.diff(overlap*(r-mean(a, stop)), axis=0), 0., length)
     half = area*length
-    fraction = .5*half/half.sum(axis=1, keepdims=True)
-    return Chords(area, length, radial, 2*half_chord[0], fraction)
+    volume = half.sum(axis=1, keepdims=True)
+    # A virtual source face can coincide with a gas face.
+    fraction = .5*half/xp.where(volume > 0., volume, 1.)
+    return Chords(area, length, moment, 2*half_chord[0], fraction)
+
+
+class SourceGrid(NamedTuple):
+    edge: jax.Array
+    parent: jax.Array      # gas shell containing each radiation shell
+    fraction: jax.Array    # share of its parent volume
+    stars: jax.Array       # share of the total stellar emission
+
+
+def split(grid, radius):
+    """Insert a virtual face at the source radius without moving the gas."""
+    k = jnp.searchsorted(grid.edge, radius)
+    i = jnp.arange(len(grid.edge))
+    parent = i - (i >= k)
+    x = jnp.concatenate((grid.edge[parent], grid.edge[-1:])).at[k].set(radius)
+    volume = radial.volumes(x)
+    stars = jnp.where(x[1:] <= radius, volume, 0.)
+    return SourceGrid(x, parent, volume/grid.volume[parent], stars/stars.sum())
+
+
+def stellar_transport(paths, split_grid, opacity, stars, wind, background, stored=None, dt=None):
+    """Sweep both parts of the straddling cell and sum the absorbed light."""
+    g = split_grid
+    emitted = g.stars[:, None]*stars + g.fraction[:, None]*wind[g.parent]
+    light = transport(paths, opacity[g.parent], emitted, background, stored, dt)
+    def join(x):
+        return jnp.zeros_like(opacity).at[g.parent].add(x)
+    return Light(join(light.path), join(light.radial), light.escaped, light.stored)
+
+
+def remap(stored, old, new, annuli):
+    """Keep photons in place as gas faces move between transport steps.
+
+    Each segment holds a constant count per unit path length. Cut the
+    rays at both sets of radii and partition each donor's photons among
+    the new segments. This also handles tangency and gas faces crossing
+    the virtual stellar face. The sky grid and both end radii stay fixed.
+    """
+    x = jnp.sort(jnp.concatenate((old, new[1:-1])))
+    donor = jnp.searchsorted(old, x[:-1], side="right")-1
+    target = jnp.searchsorted(new, x[:-1], side="right")-1
+    length = geometry(x, annuli).length
+    total = jnp.zeros((len(old)-1, len(annuli)-1)).at[donor].add(length)
+    share = length/jnp.where(total[donor] > 0., total[donor], 1.)
+
+    def move(count):
+        empty = jnp.zeros((len(new)-1, *count.shape[1:]), dtype=count.dtype)
+        return empty.at[target].add(share[..., None]*count[donor])
+
+    inward, outward, cavity = stored
+    return move(inward), move(outward), cavity
 
 
 def weights(tau):
@@ -80,7 +142,7 @@ def weights(tau):
     return jnp.exp(-tau), incoming, local
 
 
-def segment(length, k, incoming, born, previous=None, dt=None):
+def segment(length, k, incoming, born, previous=None, dt=None, coefficients=None):
     """Outgoing and mean rates for one radiating and absorbing segment.
 
     The steady source is uniform. In time-dependent transfer store one
@@ -89,7 +151,7 @@ def segment(length, k, incoming, born, previous=None, dt=None):
     See docs/radhydro.md for the derivation and timing error.
     """
     tau = length*k
-    p, e, local = weights(tau)
+    p, e, local = weights(tau) if coefficients is None else coefficients
     out = p*incoming + e*born
     mean = e*incoming + local*born
     if previous is None:
@@ -138,13 +200,18 @@ def transport(rays, opacity, emitted, background, stored=None, dt=None):
     plus escape and accumulation equals emission plus incident light.
     """
     beam = (4*jnp.pi*rays.area[:, None])*background
-    layers = rays.length, rays.radial, rays.fraction, opacity, emitted
+    # The two sweeps have identical optical depths. Limit the three arrays
+    # to 48 MiB and recompute weights for larger angle or frequency grids.
+    coefficients = None
+    if rays.length.size*opacity.shape[1] <= 2**21:
+        coefficients = weights(rays.length[..., None]*opacity[:, None, :])
+    layers = rays.length, rays.radial, rays.fraction, opacity, emitted, coefficients
 
     def cross(incoming, layer):
-        distance, radial, fraction, k, photons, previous = layer
+        distance, radial, fraction, k, photons, coeff, previous = layer
         length = distance[:, None]
         born = fraction[:, None]*photons
-        outgoing, mean, count = segment(length, k, incoming, born, previous, dt)
+        outgoing, mean, count = segment(length, k, incoming, born, previous, dt, coeff)
         return outgoing, (distance @ mean, radial @ mean, count)
 
     inward, outward, cavity = (None, None, None) if stored is None else stored

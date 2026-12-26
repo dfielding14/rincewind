@@ -19,6 +19,25 @@ def inputs():
 
 
 class Charges(unittest.TestCase):
+    def test_neutrals_cool_without_electrons(self):
+        rates = inputs()
+        # Two escaping lines, one excited by H and one by He.
+        rates["cool_H0"] = np.zeros((2, 5))
+        rates["cool_He0"] = np.zeros((2, 5))
+        rates["cool_H0"][:, 2] = 1.e-23
+        rates["cool_He0"][:, 0] = 2.e-23
+        net = plasma(rates, np.zeros((2, 5, 2)))
+        x = [1., 0., 1., 0., 0.]
+        edges = np.linspace(0., 1.e18, 5)
+        for mode in ("nei", "cie"):
+            w = Wind(edges, edges[1], net, mode=mode)
+            s = w.advance(w.initial(10., 1.e4, ions=x), 1.e9)
+            loss = 10.*1.*3.e-23*1.e9*(4*np.pi/3)*edges[-1]**3
+            assert_allclose(s.energy[0], loss, rtol=1.e-11)
+            assert_allclose(s.photons, 0., atol=0.)
+            self.assertLess(w.profile(s)["temperature"].max(), 1.e4)
+            self.assertLess(abs(w.residuals(s)["energy"])/loss, 1.e-11)
+
     def test_against_dense_matrix(self):
         rng = np.random.default_rng(139)
         n = 17
@@ -145,3 +164,16 @@ class Charges(unittest.TestCase):
         # He + H+ <-> He+ + H cancels in the free electron equation.
         expected = (cH + .1*cHe)/rate
         assert_allclose(q["ne"]/q["nH"], expected, rtol=2.e-6)
+
+    def test_spectrum_uses_each_shells_ions_and_temperature(self):
+        net = hydrogen()
+        T = np.geomspace(2.e3, 5.e6, 17)
+        pairs = np.random.default_rng(7).exponential(size=(len(T), 2))
+        at = charge.interval(net.logT, T)
+        found = charge.spectrum(net, at, pairs)
+        expected = np.zeros_like(found)
+        for ion in range(2):
+            for group in range(len(net.photon)):
+                coefficient = np.interp(np.log10(T), net.logT, net.bands[:, ion, group])
+                expected[:, group] += coefficient*pairs[:, ion]
+        assert_allclose(found, expected, rtol=5.e-12, atol=1.e-35)

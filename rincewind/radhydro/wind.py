@@ -10,7 +10,7 @@ import numpy as np
 from .. import checkpoint
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, gas, rays
+from . import charge, gas, rays, material
 from .advance import Inputs, Options, State, integrate
 from .tables import checked
 
@@ -58,7 +58,8 @@ class Wind:
                  age=0., background=0., potential=None, injected=None,
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
-                 light_travel=False, max_step=np.inf, screen=None):
+                 light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
+                 material_face=None, focus=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -66,6 +67,8 @@ class Wind:
             raise ValueError("Check CFL, maximum thermal change and field tolerance")
         if light_travel and mode != "nei":
             raise ValueError("Evolving photon inventories requires time-dependent ionization")
+        if not 0. <= temperature_floor < np.inf:
+            raise ValueError("The temperature floor must be finite and nonnegative")
         if not max_step > 0.:
             raise ValueError("max_step is a positive time in seconds")
         g = gas.grid(edges, radius, potential)
@@ -74,6 +77,13 @@ class Wind:
         elif isinstance(annuli, (int, np.integer)):
             annuli = rays.source_annuli(g.edge[0], radius, g.edge[-1], annuli)
         chords = rays.chords(g.edge, annuli)
+        mesh = None
+        if material_face is not None:
+            if screen is not None:
+                raise ValueError("Use fixed shells for a stationary screen")
+            mesh = material.setup(g, material_face, radius, annuli, focus, potential)
+        elif focus is not None:
+            raise ValueError("Set material_face before requesting mesh focus")
         ng = len(plasma.photon)
         source = history(age, mass, power, photons, ng)
         background = checked(np.broadcast_to(background, ng), (ng,), "background")
@@ -97,9 +107,16 @@ class Wind:
                 raise ValueError("A cooling curve requires cie and increasing temperatures [K]")
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         self.inputs = jax.device_put(
-            Inputs(g, plasma, chords, source, background, injected, curve, screen))
+            Inputs(g, plasma, chords, source, background, injected, curve, screen, mesh))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
-                               light_travel, float(max_step))
+                               light_travel, float(max_step), float(temperature_floor))
+
+    def _background_light(self):
+        paths, mesh = self.inputs.chords, self.inputs.mesh
+        if mesh is not None:
+            g = material.grid(mesh, self.inputs.grid.edge[len(mesh.hot)])
+            paths = rays.geometry(rays.split(g, mesh.source).edge, mesh.annuli)
+        return rays.isotropic(paths, self.inputs.background)
 
     def initial(self, nH, temperature, velocity=0., *, ions=None, time=0.):
         """Shell gas with n_H [cm^-3], T [K], v [cm/s] and optional ion fractions.
@@ -114,6 +131,8 @@ class Wind:
         if (not np.isfinite([nH, T, v]).all() or not np.all((nH > 0) & (T > 0))
                 or not 0 <= time < np.inf):
             raise ValueError("Need positive density and temperature, finite velocity and time")
+        if np.any(T < self.options.temperature_floor):
+            raise ValueError("Initial gas is colder than the temperature floor")
         field = np.broadcast_to(4*np.pi*self.inputs.background, (n, len(net.photon)))
         x = charge.equilibrium(net, T, nH, field) if ions is None else fractions(net, ions, n)
         M = (nH/net.nuclei[0])*g.volume
@@ -121,14 +140,16 @@ class Wind:
         U = np.column_stack((M, M*v, M*(internal+.5*v*v+g.phi), np.zeros(n)))
         populations = np.asarray(M[:, None]*x)
         zero = np.zeros(5)
-        stored = None
-        if self.options.light_travel:
-            stored = rays.isotropic(self.inputs.chords, self.inputs.background)
+        mesh = self.inputs.mesh
+        radius = 0. if mesh is None else g.edge[len(mesh.hot)]
+        stored = self._background_light() if self.options.light_travel else None
         return jax.device_put(State(
+            contact_radius=np.float64(radius),
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
             initial=inventory(net, U, populations), source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
-            steps=np.int64(0), rejected=np.int64(0), sweeps=np.int64(0), stored=stored))
+            steps=np.int64(0), rejected=np.int64(0), sweeps=np.int64(0),
+            stored=stored, floor_heat=np.float64(0.)))
 
     def advance(self, state, stop, *, limit=100000):
         """Return a new state at absolute time stop [s]. The input is unchanged."""
@@ -141,9 +162,16 @@ class Wind:
             raise AdvanceError(result, reason)
         return result
 
+    def grid(self, state):
+        """Shell geometry at the time of state, including edges in centimeters."""
+        mesh = self.inputs.mesh
+        if mesh is None:
+            return self.inputs.grid
+        return material.grid(mesh, state.contact_radius)
+
     def profile(self, state):
         """Cell averages and the photon field from the last accepted source step."""
-        net, g = self.inputs.plasma, self.inputs.grid
+        net, g = self.inputs.plasma, self.grid(state)
         rho, v, p, tracer = gas.primitive_gas(g, state.U).T
         x = state.ions/state.U[:, :1]
         ne, T = charge.thermal(net, rho, p, x)
@@ -160,11 +188,10 @@ class Wind:
         external, emitted, intercepted, escaped = state.photons
         change = 0.
         if state.stored is not None:
-            initial = rays.isotropic(self.inputs.chords, self.inputs.background)
-            change = rays.inventory(state.stored)-rays.inventory(initial)
+            change = rays.inventory(state.stored)-rays.inventory(self._background_light())
         light = change+escaped+intercepted+state.shielded-external-emitted
         return jax.device_get(dict(mass=mass, momentum=momentum-impulse, wind=wind,
-                                   energy=energy+stored+radiated-absorbed-assigned,
+                                   energy=energy+stored+radiated-absorbed-assigned-state.floor_heat,
                                    photons=light))
 
     @cached_property

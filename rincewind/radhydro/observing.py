@@ -23,7 +23,7 @@ def columns(wind, state, impact):
     A background sightline crosses both sides of each shell. For a point
     source at the center use half the b=0 column. The screen is excluded.
     """
-    g, net = wind.inputs.grid, wind.inputs.plasma
+    g, net = wind.grid(state), wind.inputs.plasma
     distance = lengths(g, impact)
     density = np.asarray(state.ions*net.weight/g.volume[:, None])
     return 2*distance.T @ density
@@ -59,7 +59,7 @@ def intensity(wind, state, impact):
     p = wind.inputs
     if p.curve is not None:
         raise ValueError("A bolometric cooling curve does not specify a spectrum")
-    net, g = p.plasma, p.grid
+    net, g = p.plasma, wind.grid(state)
     q = wind.profile(state)
     n = state.ions*net.weight/g.volume[:, None]
     opacity = n @ net.sigma
@@ -69,5 +69,12 @@ def intensity(wind, state, impact):
     sources = (g.source/g.volume)[:, None]*stars
     at = charge.interval(net.logT, q["temperature"])
     emitted = charge.spectrum(net, at, n*q["ne"][:, None])
+    if p.mesh is not None:
+        sub = rays.split(g, p.mesh.source)
+        volume = g.volume[sub.parent]*sub.fraction
+        source = sub.stars/jnp.where(volume > 0., volume, 1.)
+        sources = source[:, None]*stars
+        opacity, emitted = opacity[sub.parent], emitted[sub.parent]
+        g = sub
     result = _intensity(lengths(g, impact), opacity, sources, emitted, p.background)
     return dict(zip(("stars", "wind", "background"), np.asarray(result)))
