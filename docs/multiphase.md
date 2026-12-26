@@ -54,7 +54,7 @@ The defaults `f_turb=.1`, `f_cool=2`, `f_mix=2` and `c_drag=.5` follow the journ
 
 For a cloud-crushing model with the same drag and shredding laws, set `f_cool=0`. To isolate drag, set `f_turb=0`. The hot gas retains its own cooling law in either case.
 
-Growth, shredding and drag stop when $T_h\le T_c$ or $w=0$. With `cooling=None` or $T_m$ at or below the cooling cutoff, only growth stops. Gas cannot condense into new clouds in an empty shell. When $M/N$ falls to or below `destroy_fraction` (default $0.01$) times $m_0$, the remaining mass, momentum, energy and wind mass return to the gas and the count is set to zero.
+Growth, shredding and drag stop when $T_h\le T_c$ or $w=0$. With `cooling=None` or $T_m$ at or below the cooling cutoff, only growth stops. Both temperature comparisons treat a relative excess up to $10^{-10}$ as equality to allow for roundoff in pressure recovery. Gas cannot condense into new clouds in an empty shell. When $M/N$ falls to or below `destroy_fraction` (default $0.01$) times $m_0$, the remaining mass, momentum, energy and wind mass return to the gas and the count is set to zero.
 
 ## Where do momentum and energy go?
 
@@ -92,6 +92,8 @@ The gas loses the cloud energy gain plus the mixing radiation computed with the 
 Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. A failed check rolls back both phases and halves the step. Parcel tracking, history files, checkpoints, checkpoint refinement, face budgets and moving budgets are unavailable with clouds.
 
 [Cloud transport](../rincewind/cold_flow.py) is pressureless. First-order upwind fluxes use each donor's velocity relative to the moving face. Streams on both sides can cross a face in one step. Gravity kicks bracket two-stage Runge–Kutta transport (SSPRK2). Open boundaries supply no clouds. A closed inner wall reflects them.
+
+`contact` locates the outermost downward crossing of a 50% stellar wind mass fraction in the gas. Strong mass loading can dilute this tracer until the crossing retreats or disappears (`NaN`), even as the swept shell expands. The moving mesh follows this tracer, so check its resolution near the shell. `rincewind.bubble.compare` rejects coupled runs and `study.analyze` skips them because their single-fluid diagnostics omit cloud momentum and mixing radiation.
 
 The [usual outputs](outputs.md) `q` and `U` describe the gas. `cold_U` has shape `(frames+1, n, 5)` and columns $(M,Mu,E_c,MX_c,N)$, where $X_c$ is the stellar wind mass fraction in clouds. [`rates`](../rincewind/clouds.py) returns instantaneous shell rates `grow`, `loss`, `drag` and diagnostics `radius`, `chi`, `xi`, `tcc`, `tcool`. To inspect the last snapshot, reconstruct the cooling law from the saved table.
 

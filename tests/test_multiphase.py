@@ -1,13 +1,15 @@
 """Cloud feedback, exchange accuracy, and global budgets on real wind grids."""
 
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rincewind.bubble import bubble
+from rincewind.bubble import bubble, compare
 from rincewind.clouds import Clouds, rates
 from rincewind.multiphase import CP, exchange, population
 from rincewind.physics import GAMMA, Cooling, potential
@@ -121,3 +123,18 @@ class MultiphaseWind(unittest.TestCase):
             simulate(clouds=self.model, rout=.045)
         with self.assertRaisesRegex(ValueError, "parcel"):
             simulate(clouds=self.model, parcel_edges=[0., 1.])
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            bubble(.1, 1., 5., clouds=self.model, checkpoint="unused")
+
+    def test_single_fluid_diagnostics_reject_clouds(self):
+        from study.analyze import analyze
+
+        coupled = dict(cold_U=np.zeros((2, 16, 5)), energy=0.)
+        for wind, control in ((coupled, {}), ({}, coupled)):
+            with self.assertRaisesRegex(ValueError, "multiphase"):
+                compare(wind, control)
+        with TemporaryDirectory() as folder:
+            np.savez(Path(folder)/"coupled.npz", **coupled)
+            result = analyze(Path(folder))
+            self.assertFalse(result["runs"])
+            self.assertIn("multiphase", result["skipped"]["coupled.npz"])

@@ -12,6 +12,10 @@ import jax.numpy as jnp
 
 from .physics import GAMMA
 
+# Recovering pressure subtracts kinetic and potential energy. Small errors
+# at either temperature threshold must not switch on a finite source.
+TEMPERATURE_RTOL = 1.e-10
+
 
 @dataclass(frozen=True)
 class Clouds:
@@ -86,7 +90,7 @@ def rates(q, C, model, cooling):
     chi = rho_cl / jnp.where(present, rho, 1.)
     root_chi = jnp.sqrt(chi)
     radius = jnp.cbrt((3/(4*jnp.pi))*mass/rho_cl)
-    active = present & (pressure > rho*model.temperature)
+    active = present & (chi > 1.+TEMPERATURE_RTOL)
     slip = jnp.where(active, v - momentum/jnp.where(present, M, 1.), 0.)
     speed = jnp.abs(slip)
     crossing = speed/radius
@@ -98,7 +102,7 @@ def rates(q, C, model, cooling):
     inv_cool = jnp.zeros_like(speed)
     if cooling is not None:
         Tmix = model.temperature*root_chi
-        inv_cool = jnp.where(active & (Tmix > cooling.cutoff),
+        inv_cool = jnp.where(active & (Tmix > cooling.cutoff*(1.+TEMPERATURE_RTOL)),
                              (GAMMA-1)*rho*cooling.rate_at(Tmix)/model.temperature, 0.)
     tcool = jnp.where(inv_cool > 0., 1./jnp.where(inv_cool > 0., inv_cool, 1.), jnp.inf)
     inv_mix = model.f_turb*crossing

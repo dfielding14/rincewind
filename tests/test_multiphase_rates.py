@@ -7,7 +7,8 @@ import jax
 import numpy as np
 
 from rincewind.clouds import Clouds, rates
-from rincewind.physics import Cooling
+from rincewind.physics import GAMMA, Cooling
+from rincewind.riemann import conserved, primitive
 
 
 class CloudRates(unittest.TestCase):
@@ -54,6 +55,20 @@ class CloudRates(unittest.TestCase):
         # In rapid cooling at fixed radius the growth rate scales as |slip|^(3/4).
         self.assertGreater(r.grow[0], 0.)
         np.testing.assert_allclose(r.grow[1]/r.grow[0], 8.)
+
+    def test_roundoff_at_temperature_thresholds(self):
+        model = replace(self.model, temperature=.0025)
+        cooling = Cooling.power_law(.03, 0., .005)
+        # Nonzero slip and T_hot=T_c, then T_mix at and just above the cutoff.
+        q = np.array([[1., 1., T] for T in (.0025, .01, .01*(1.+1.e-8))])
+        recovered = primitive(conserved(q, GAMMA), GAMMA)
+        C = np.tile([1., 0., 1., 0., 1.], (3, 1))
+        r = rates(np.column_stack((recovered, np.zeros(3))), C, model, cooling)
+        np.testing.assert_array_equal(np.array(r[:3])[:, 0], 0.)
+        self.assertEqual(r.grow[1], 0.)
+        self.assertGreater(r.loss[1], 0.)
+        self.assertGreater(r.drag[1], 0.)
+        self.assertGreater(r.grow[2], 0.)
 
     def test_cutoff_and_independent_channels(self):
         q = np.array([[2., 3., 50., 1.]])

@@ -35,6 +35,8 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
     if not (0 <= energy < np.inf and 0 < speed < np.inf and 0 <= fp <= 1):
         raise ValueError("Require nonnegative power, positive speed and 0 <= fp <= 1")
     if checkpoint is not None:
+        if options.get("clouds") is not None:
+            raise ValueError("Cloud runs do not support checkpoints")
         origin = {} if _refinement is None else dict(refined_from=_refinement.origin)
         checkpoint = claim(checkpoint, sonic=sonic, energy=energy, speed=speed, fp=fp, alpha=alpha,
                            parcel_edges=parcel_edges, **origin, **options)
@@ -52,6 +54,8 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
 
 def compare(wind, control):
     """Excess losses and radial momentum of ambient gas remaining on the grid."""
+    if "cold_U" in wind or "cold_U" in control:
+        raise ValueError("compare requires single-fluid runs. Use the multiphase budgets for clouds")
     keys = ("sonic", "cooling", "conductivity", "diffusivity", "spitzer", "saturation", "t")
     if np.any(control["injection"]) or any(not np.array_equal(wind[k], control[k]) for k in keys):
         raise ValueError("Use a wind-off run with matching inflow, transport and output times")
