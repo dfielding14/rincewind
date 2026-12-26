@@ -18,7 +18,8 @@ Transfer = namedtuple("Transfer", "hot_exchange cloud_grown cloud_shed drag_impu
                                   "cloud_dissolved cloud_destroyed cloud_fragmented cloud_coagulated")
 CoupledState = namedtuple("CoupledState", State._fields + (
     "C", "cold_outward", "cold_force", "cold_injected", "cold_merged", "cold_gravity_error",
-    "transfer", "exchange_peak", "launch_hot_exchange", "moving_hot_exchange"), defaults=(None, None))
+    "transfer", "exchange_peak", "launch_hot_exchange", "moving_hot_exchange",
+    "mix_shell_radiated"), defaults=(None, None, None))
 
 
 def population(M, v, x, gravity, model, *, geometry=None):
@@ -48,7 +49,8 @@ def initial(state, gravity, model, cold_profile, *, geometry=None):
     launch = jnp.zeros(4) if state.budgets is not None and len(state.budgets) > 1 else None
     moving = jnp.zeros((len(state.moving.faces), 4)) if state.moving is not None else None
     return CoupledState(*state, C, jnp.zeros(5), 0., jnp.zeros(5), 0., 0.,
-                        Transfer(jnp.zeros(4), 0., 0., 0., 0., 0., 0., 0., 0.), 0., launch, moving)
+                        Transfer(jnp.zeros(4), 0., 0., 0., 0., 0., 0., 0., 0.), 0.,
+                        launch, moving, jnp.zeros_like(state.rad))
 
 
 def frequency(q, Mh, C, r, hc, counts=None):
@@ -156,6 +158,8 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None, re
     hstar = vh-(L*slip+extra)/ah
     cstar = vc+(G*slip+extra)/ac
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
+    # Growth requires a donor hotter than the cloud. At the stopping
+    # event _condensation also guarantees mean donor enthalpy >= hc.
     radiation = G*(hh - hc + .5*(hstar-cstar)**2)
     delta = jnp.column_stack((dm, dp, de, dw))
     C = C.at[:, :4].add(delta)
@@ -217,6 +221,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
         peak = jnp.maximum(a, b)
         ok &= cold.ok & (s.t+dt > s.t) & (change.max() <= thermal_limit)
         ok &= (peak <= model.step_fraction) & valid(primitives(U, xn, gravity, geometry))
+        ok &= jnp.all((left.mix_radiated >= 0.) & (right.mix_radiated >= 0.))
         ok &= jnp.all(jnp.isfinite(C)) & jnp.all(C[:, 0] >= 0.)
         ok &= jnp.all(C[:, 4] >= 0.) & jnp.all((C[:, 4] > 0.) | (C[:, 0] == 0.))
         ok &= jnp.all((C[:, 3] >= -1.e-10*C[:, 0]) & (C[:, 3] <= (1.+1.e-10)*C[:, 0]))
@@ -243,6 +248,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
             cold_outward=s.cold_outward+cold.outward, cold_force=s.cold_force+cold.force,
             cold_injected=s.cold_injected+dt*inject.sum(0), cold_merged=s.cold_merged+cold.merged.sum(),
             cold_gravity_error=s.cold_gravity_error+cold.gravity_error.sum(),
+            mix_shell_radiated=s.mix_shell_radiated+left.mix_radiated+right.mix_radiated,
             transfer=transfer, exchange_peak=jnp.maximum(s.exchange_peak, peak))
         retry = s._replace(retries=s.retries+1, fraction=.5*s.fraction)
         return jax.lax.cond(ok, lambda: take, lambda: retry), rows, used+ok.astype(int)
@@ -256,7 +262,9 @@ def snapshot(s, q, model):
     row = dict(cold_U=s.C, cloud_filling=filling, cold_injected=s.cold_injected,
                cold_outward=s.cold_outward, cold_force=s.cold_force,
                cold_merged=s.cold_merged, cold_gravity_error=s.cold_gravity_error,
+               mix_shell_radiated=s.mix_shell_radiated,
                exchange_peak=s.exchange_peak, **s.transfer._asdict())
+    row["mix_radiated"] = s.mix_shell_radiated.sum()
     if s.launch_hot_exchange is not None:
         row["launch_hot_exchange"] = s.launch_hot_exchange
     if s.moving_hot_exchange is not None:
@@ -279,18 +287,23 @@ def check_filling(run):
 def budgets(run, model):
     """Separate the exchange defect from boundary, source and radiative budgets."""
     check_filling(run)
+
+    def change(key):
+        # A refined run keeps cumulative transfers from the parent grid.
+        return run[key]-run[key][0]
+
     total = run["cold_U"].sum(axis=1)
-    net = total-total[0] - run["cold_injected"] + run["cold_outward"]
-    net[:, 1] -= run["cold_force"]
-    net[:, 2] += run["cold_merged"] + run["cold_gravity_error"]
+    net = total-total[0] - change("cold_injected") + change("cold_outward")
+    net[:, 1] -= change("cold_force")
+    net[:, 2] += change("cold_merged") + change("cold_gravity_error")
     # Energy removed from the hot phase can either enter clouds or escape
     # as mixing radiation. The rest of the exchange cancels between phases.
     cold = -run["hot_exchange"]
     cold[:, 2] -= run["mix_radiated"]
     number = run["cloud_fragmented"] - run["cloud_coagulated"] - run["cloud_destroyed"]
     run["cold_exchange"] = np.column_stack((cold, number))
-    run["hot_residual"] = run["residual"] - run["hot_exchange"]
-    run["cold_residual"] = net - run["cold_exchange"]
+    run["hot_residual"] = run["residual"] - change("hot_exchange")
+    run["cold_residual"] = net - change("cold_exchange")
     run["residual"] += net[:, :4]
-    run["residual"][:, 2] += run["mix_radiated"]
+    run["residual"][:, 2] += change("mix_radiated")
     run.update({"cloud_"+k: v for k, v in model.metadata().items()})

@@ -17,7 +17,7 @@ Run the Python blocks in order from the repository root. Start with `output/fast
 | `shell_radiated` | $(n_t,N)$ | Cumulative radiated energy in each moving shell |
 | `radiated` | $(n_t,)$ | Sum over all shells |
 | `outward`, `residual` | $(n_t,4)$ | Net boundary flux integrals and budget errors in the order of `U` |
-| `force` | $(n_t,)$ | Radial impulse from spherical geometry and gravity |
+| `force` | $(n_t,)$ | Radial impulse from the change in cross-sectional area and from gravity |
 
 ```python
 import numpy as np
@@ -68,6 +68,37 @@ By $t=0.7$ the wind has supplied $0.700$ energy units and the gas has radiated $
 
 Use `np.diff(a["launch_flux"][:, 2]) / np.diff(a["t"])` on such an archive for the mean power crossing the source edge, including enthalpy, kinetic and potential energy, and conduction. [`source_balance`](../rincewind/diagnostics.py) checks mass, energy and wind mass inside that edge and returns the radiative losses there.
 
+### Account for cold clouds
+
+With [clouds](multiphase.md), `U` describes only the diffuse gas, even where it has cooled. Add the change in `hot_exchange` to the supply side of each diffuse-gas balance above. The cold phase has its own injection, boundary fluxes and signed exchange. `hot_residual` and `cold_residual` check the phases separately. `residual` now checks the combined mass, momentum, energy and wind mass.
+
+| Array | Shape | Contents in code units |
+| --- | --- | --- |
+| `cold_U` | $(n_t,N,5)$ | Cold mass, momentum, energy including cloud enthalpy and potential, wind mass and effective cloud count |
+| `hot_exchange` | $(n_t,4)$ | Cumulative signed changes to the diffuse gas from cloud exchange, in `U` order |
+| `cold_exchange` | $(n_t,5)$ | Cumulative signed changes to the clouds, in `cold_U` order, including changes in count from destruction, fragmentation and coagulation |
+| `mix_shell_radiated`, `mix_radiated` | $(n_t,N)$, $(n_t,)$ | Cumulative mixing radiation per moving cell and its sum over cells |
+| `cold_merged`, `cold_gravity_error` | $(n_t,)$ | Kinetic energy lost by averaging cloud streams and the signed gravitational work error, both separate from radiation |
+| `launch_hot_exchange` | $(n_t,4)$ | Diffuse-gas exchange inside the source edge, saved for powered winds with face budgets |
+
+Positive exchange adds to a phase. Mass, momentum and wind mass exchange cancel between phases. The energy entries sum to `-mix_radiated`. The solver computes `cold_exchange` from that balance and the changes in count, then checks it against the cloud inventory. The total physical radiation in an interval is the change in `radiated + mix_radiated`. When balancing just the diffuse gas, `hot_exchange` already accounts for mixing radiation. `source_balance` includes `launch_hot_exchange` automatically.
+
+With [turbulent transport](turbulence-models.md), condensing gas takes its share of the hot Mach variance and eddy length out of the diffuse phase. Shedding and dissolution return gas with both scalars set to zero. This dilutes the specific scalars of the remaining gas, even when growth and shedding balance. The scalars have no separate energy reservoir.
+
+This short wind calculation gives the mean power emitted in each moving cell over each output interval.
+
+```python
+from rincewind.clouds import Clouds
+from rincewind.wind import simulate
+
+w = simulate(n=32, rho0=.01, end=.01, frames=2, clouds=Clouds(.002, .3, 1.e-7, .0025))
+dt = np.diff(w["t"])
+power = np.diff(w["shell_radiated"] + w["mix_shell_radiated"], axis=0) / dt[:, None]
+print("Total power per interval", power.sum(axis=1))
+```
+
+Each row integrates over the trajectory of the cell during the interval. A fixed radial aperture can cut through moving cells. Use their edges at both outputs when estimating how much power falls inside it.
+
 ## Follow moving boundaries
 
 For a powered wind, add `--moving-budgets` to either command or pass `moving_budgets=True` to `simulate` or `bubble`. This also enables the source and boundary integrals. Use `face_budgets=True` alone for the wind-off control. The [budget reader](../rincewind/budgets.py) returns **integrals over successive output intervals**. Divide by `dt` for rates.
@@ -105,6 +136,8 @@ $$
 
 Mass is split into wind and ambient gas. Energy includes thermal, kinetic and gravitational energy. Each face's energy integral includes conductive heat, pressure work, transported kinetic and potential energy, and a remainder called enthalpy that includes numerical diffusion. The work and kinetic split is approximate during HLLE fallback. Check `hlle_fraction` for its time fraction. `check_budgets` reports the maximum absolute discrepancy across snapshots for total mass, wind mass and energy, scaled by the wind mass or mechanical energy injected over the full run. It checks the regions and every source-to-face inventory against the independent launch integrals.
 
+With clouds these regions still track **diffuse gas only**. `region_budget` returns an interval array `hot_exchange` in `U` order. Add column 0 to the right side of the mass equation and column 2 to the energy equation. `check_budgets` and the hot `retention_proxy` include these sources automatically. The turbulent heat flux, when enabled, contributes to the heat at each boundary.
+
 At each accepted synchronization the solver integrates through the moving faces at the previous indices, using the fine fluxes on a subcycled patch. Radiation belongs to cells between those indices. It then locates the boundaries again and accounts for cells gained or lost at that instant. For an advancing outer face the added cells enter with a negative outward transfer and positive $P\,\Delta V$ work. The `sweep_*` entries isolate this change of index and are already included in each transfer. Check them before interpreting inward ambient transfer at the inner shell face as evaporation. Look for sustained exchange with a resolved front, outward heat supply and returning enthalpy.
 
 Use `persistent` to exclude intervals with a missing region, formation, disappearance or disjoint replacement. For the hot region, `fed` also requires adjacent supersonic outward wind at every accepted synchronization in the interval. This is a proxy for a reverse shock. Where both checks pass, `retention_proxy` gives $(\Delta E_{\rm th}+W_{\rm outer})/(\dot E_{\rm w}\Delta t)$ from the flux balance. Elsewhere it is NaN. The [confinement criterion](../paper/wind.tex#L336-L398) compares this estimate of $f_b$ with $\dot M_{\rm sh} v_c^2/(2\dot E_{\rm w})$ using **all** shell mass. Apply it only near force balance at nearly fixed radius with a pressure-supported bubble of nearly uniform pressure and steady exterior stress. It predicts the change in force there. An inward net force can already be driving fallback.
@@ -118,6 +151,7 @@ The raw arrays use five faces in order of source edge, hot inner edge, shell inn
 | `moving_ale` | $(n_t,5,8)$ | Moving mesh mass, wind mass, hydro energy including potential, work, kinetic and potential energy, HLLE duration, conducted heat |
 | `moving_sweep` | $(n_t,5,6)$ | Transfers from index changes in the first six columns of the same order |
 | `moving_radiated` | $(n_t,5)$ | Radiation between the source and each face |
+| `moving_hot_exchange` | $(n_t,5,4)$ | With clouds, signed diffuse-gas exchange from the source edge to each face in `U` order. Both exchange half steps belong to the old face indices before the sweep. |
 | `moving_resets` | $(n_t,3)$ | Interruptions for the hot region, shell and contact region |
 | `moving_unfed` | $(n_t,)$ | Synchronizations without a hot region fed by supersonic wind |
 

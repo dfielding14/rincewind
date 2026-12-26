@@ -44,11 +44,13 @@ $$
 
 The estimate of $L$ assumes a roughly spherical expanding flow with expansion rate of order $c_s/r$. Only $X$ is evolved. It is a dimensionless proxy for fluctuations. There is no independent turbulent energy reservoir, turbulent pressure, viscous stress or dissipative heating. The equations add no energy to the gas. They also omit shear-driven stirring and any angular structure of a cooling shell.
 
+In a [flow tube](geometry.md), the solver uses the local cross section $\mathcal A(r)$, cell volumes and volume centroids for transport. The default is $\mathcal A(r)=4\pi r^2$. The eddy length and its optional bounds still scale with radius, and the optional instability filter averages over log radius. These choices are uncalibrated in narrowing or flaring tubes.
+
 Before limiting the fluxes, the extra outward heat flux per unit area is $-\rho D\,\partial_r T$. Here $T=P/\rho$, so the temperature diffusivity at constant density is $(\gamma-1)D$. In eligible gas the intensity equation is
 
 $$
-\partial_t(\rho X)+\frac{1}{r^2}\partial_r
-  \left[r^2\left(\rho v X-\rho D\,\partial_r X\right)\right]
+\partial_t(\rho X)+\frac{1}{\mathcal A(r)}\partial_r
+  \left[\mathcal A(r)\left(\rho v X-\rho D\,\partial_r X\right)\right]
 =\rho\left[(A+B X)\left(1-\frac{X}{X_{\max}}\right)\Gamma
              -E\frac{c_s}{r}X\right],
 \qquad
@@ -102,7 +104,7 @@ The extra column in a checkpoint contains $M X$. Restart and conservative cell s
 | `turbulent_mach2` | Cell | $X$ |
 | `turbulent_diffusivity` | Cell | Nominal $C r c_s X$ before masking and saturation |
 | `turbulent_growth_rate` | Cell | Eligible, capped $\Gamma$ |
-| `turbulent_blocked` | Face | True where the geometry forbids exchange, including both boundaries |
+| `turbulent_blocked` | Face | True at both boundaries and wherever the eligibility test forbids exchange |
 | `turbulent_conductance` | Face | Instantaneous allowed heat power per temperature difference |
 | `turbulent_power` | Face | Instantaneous signed outward heat power |
 | `turbulent_outward` | Output | Cumulative net outward boundary transport of $M X$ |
@@ -117,12 +119,14 @@ For the cooling-flow example above, this measures the net energy that passed thr
 import jax
 import numpy as np
 from rincewind.budgets import check_budgets
+from rincewind.geometry import from_run
 from rincewind.physics import Cooling
 from rincewind.shock import find_shock
 
 with np.load("output/turbulent-flow.npz") as a:
     curve = Cooling(*a["cooling"].T)
-    locate = jax.jit(jax.vmap(lambda x, q: find_shock(x, q, 1., curve).radius))
+    tube = from_run(a)
+    locate = jax.jit(jax.vmap(lambda x, q: find_shock(x, q, 1., curve, geometry=tube).radius))
     front = np.asarray(locate(a["edges"], a["q"]))
     upstream = a["edges"] >= front[:, None]
     print("Outputs with a shock", np.isfinite(front).sum())
@@ -163,7 +167,7 @@ The [mesh](../rincewind/mesh.py) estimates the width of a thin shell of mass $M_
 
 $$
 \rho_{\rm cold} = P_{\rm hot}/T_{\rm cut},\qquad
-\Delta_{\rm sh} = \frac{M_{\rm sh}}{4\pi R^2 \rho_{\rm cold}}.
+\Delta_{\rm sh} = \frac{M_{\rm sh}}{\mathcal A(R) \rho_{\rm cold}}.
 $$
 
 During rapid compression use the total swept mass and the radius and pressure of the compression peak. As the local cooling time shortens, approach a spacing of $\Delta_{\rm sh}/N_{\rm sh}$, where $N_{\rm sh}$ is `shell_cells`. Once the [cold band](numerics.md#follow-the-two-thermal-interfaces) forms, use the mass in that band, the radius of its inner edge and the pressure immediately inside. The central face keeps following the tracer. The grid stretches more gradually away from it as the requested spacing shrinks. Spacing at the tracer never exceeds that of the usual graded mesh.
