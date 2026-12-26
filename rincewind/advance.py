@@ -13,6 +13,8 @@ from .radial import centers, primitives, rate, volumes
 from .turbulence import advected, mix
 
 
+# U holds shell integrals of mass, momentum, energy including gravity and wind
+# mass. Turbulence adds mass times Mach variance and optionally mass times length.
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction track budgets moving",
                    defaults=[None, None, None])
 Patch = namedtuple("Patch", "tau U rad flux impulse peaks caps steps retries fraction rows sources probes")

@@ -1,4 +1,4 @@
-"""One-dimensional spherical wind bubbles."""
+"""Moving-mesh winds in spheres and radial flow tubes."""
 
 import jax
 

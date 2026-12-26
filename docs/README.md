@@ -7,17 +7,21 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | To answer this question | Start here |
 | --- | --- |
 | Can I reproduce the shell in the README? | [First calculation](getting-started.md) |
+| Which models can I use together? | [Choose a model](models.md) |
 | How do I specify a wind, restart it or run on a GPU? | [Running a wind](running.md) |
 | How does the sonic radius set the inflow? When does a shock shorten the cooling time? | [Physical model](physics.md) |
 | What if the wind fills a changing solid angle? | [Flow tube geometry](geometry.md) |
+| Can a flow tube reproduce the temperature of M82? | [X-ray comparison](m82.md) |
 | What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
 | Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
 | How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
 | What happens when clouds break up or merge? | [Population dynamics](population.md) |
+| Can two winds with identical dynamics have different spectra? | [Launch classes](cloud-sizes.md) and [cloud size](cloud-scale.md) |
 | How do I predict spectra and infer outflow rates? | [Absorption](absorption.md), [emission](emission.md) and [rate estimates](inference.md) |
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
 | Can light from stars and cooling gas change the ionization of the wind? | [Radiation and ionization](radiation.md) |
+| How much absorbed light returns to the aperture? | [Resonant scattering and fluorescence](radiation-lines.md) |
 | What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |
 | How do I know which measurements to trust? | [Validation and resolution](validation.md) |
 

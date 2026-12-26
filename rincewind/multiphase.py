@@ -16,6 +16,8 @@ from .radial import centers, primitives, volumes
 CP = GAMMA/(GAMMA-1)
 Transfer = namedtuple("Transfer", "hot_exchange cloud_grown cloud_shed drag_impulse mix_radiated "
                                   "cloud_dissolved cloud_destroyed cloud_fragmented cloud_coagulated")
+# C has the four gas fields followed by cloud number. Multiple streams add a
+# leading class axis so each has its own velocity even in the same shell.
 CoupledState = namedtuple("CoupledState", State._fields + (
     "C", "cold_outward", "cold_force", "cold_injected", "cold_merged", "cold_gravity_error",
     "transfer", "exchange_peak", "launch_hot_exchange", "moving_hot_exchange",

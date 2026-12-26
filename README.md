@@ -4,7 +4,9 @@
 
 A galactic wind sweeps up gas as it expands. Does that gas cool into a thin shell? If it was already falling into the galaxy, would it have cooled sooner without the wind?
 
-Rincewind solves the equations of spherical hydrodynamics with gravity, radiative cooling and thermal conduction. The mesh follows the bubble and concentrates cells at the two edges of the cold shell. The solver runs in double precision on CPUs and GPUs using JAX.
+Rincewind solves the equations of hydrodynamics along a radial flow tube. The default is a sphere with gravity, radiative cooling and thermal conduction. The mesh follows the bubble and concentrates cells at the two edges of the cold shell. The JAX solver uses double precision.
+
+Start with the example below. To vary the wind's opening angle, drive turbulent heat transport, inject cold clouds or calculate spectra from saved winds, see [Choose a model for a wind](docs/models.md). Two short investigations use [Chandra measurements of M82](docs/m82.md) and [absorption by clouds of different sizes](docs/cloud-scale.md).
 
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
