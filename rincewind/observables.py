@@ -89,8 +89,8 @@ def snapshot(run, frame=-1, *, cloud_class=None):
     'all' keeps a leading class axis on cold_U, radius and vc, even for a
     single population. Gas and mesh arrays are shared by all classes.
     """
-    if "cold_U" not in run:
-        raise ValueError("A coupled run with cold_U is required")
+    if "cold_U" not in run and "cold_classes" not in run:
+        raise ValueError("A coupled run with cold_U or cold_classes is required")
     x = bin_edges(run["edges"][frame], "edges")
     q = np.asarray(run["q"][frame], float)
     if "cold_classes" in run:
