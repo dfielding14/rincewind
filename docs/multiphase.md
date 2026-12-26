@@ -6,6 +6,12 @@ Can a cloud gain speed even as it loses mass? Hot gas condensing onto a cloud br
 
 Pass `clouds` to [`simulate`](../rincewind/wind.py) to evolve both phases on the same spherical mesh. The local exchange laws follow [Fielding & Bryan (2022), §3](https://doi.org/10.3847/1538-4357/ac2f41). The hot phase uses the usual [gas equations](physics.md) and can itself cool. The cloud population has its own velocity and a fixed internal temperature. Omitting `clouds` gives the single-fluid calculation.
 
+## Choose a model and an observation
+
+- Keep the default rates below, try a [different exchange law](cloud-laws.md) or [supply a Python function](cloud-api.md). All use the same transfer of momentum, energy and tracer mass.
+- Allow [fragmentation and coagulation](population.md) to change the cloud number at fixed mass. Each cell still has a single mean cloud size.
+- Predict [absorption profiles](absorption.md) or [emission as a function of radius and velocity](emission.md) from a saved frame. Compare [rates inferred from the blue wing](inference.md) with the actual cold mass flux through the grid.
+
 ## Launch clouds
 
 ```python
@@ -49,7 +55,7 @@ T_h=P/\rho,\qquad \rho_c=P/T_c,\qquad \chi=\rho_c/\rho,\qquad
 R_c=\left(\frac{3m}{4\pi\rho_c}\right)^{1/3}.
 $$
 
-The internal density $\rho_c$ sets the cloud radius. The ratio of the shell-averaged density $M/V$ to $\rho_c$ gives `cloud_filling`. **Check that this fraction stays much smaller than one.** The gas solver assigns the full volume to the hot phase. The model assumes pressure balance is instantaneous and cannot describe a distribution of cloud sizes or velocities in one shell.
+The internal density $\rho_c$ sets the cloud radius. The ratio of the shell-averaged density $M/V$ to $\rho_c$ gives `cloud_filling`. **Check that this fraction stays much smaller than one.** The solver warns if a saved frame reaches 0.1 and reports the time and cell of the largest sampled fraction. This is an early warning chosen to help diagnose a breakdown of the approximation. A value above one is unphysical. The check does not change the evolution and can miss peaks between outputs. The gas solver assigns the full volume to the hot phase. The model assumes pressure balance is instantaneous and cannot describe a distribution of cloud sizes or velocities in one shell.
 
 Let $w=v-u$ and $v_{\rm turb}=f_{\rm turb}|w|$. Evaluate the [cooling law](physics.md) at $T_m=\sqrt{T_hT_c}$ and $\rho_m=P/T_m$. Compare the mixing time to the cooling time in that layer (equation 29),
 
@@ -106,7 +112,7 @@ $$
 
 The gas loses the cloud energy gain plus the mixing radiation computed with the difference of the two averaged velocities.
 
-Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. A failed check rolls back both phases and halves the step. Parcel tracking, history files, face budgets and moving budgets are unavailable with clouds.
+Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. For pure condensation the [temperature limit](cloud-events.md) prevents growth from cooling the donor below the cloud temperature when the law remains active down to that temperature. A failed check rolls back both phases and halves the step. Parcel tracking, history files, face budgets and moving budgets are unavailable with clouds.
 
 [Cloud transport](../rincewind/cold_flow.py) is pressureless. First-order upwind fluxes use each donor's velocity relative to the moving face. Streams on both sides can cross a face in one step. Gravity kicks bracket two-stage Runge–Kutta transport (SSPRK2). Open boundaries supply no clouds. A closed inner wall reflects them.
 
@@ -131,7 +137,8 @@ The following totals accumulate from the start of the run.
 | `cold_injected`, `cold_outward` | Cloud source and net loss through both boundaries in the order of `cold_U`, including potential energy |
 | `cold_force`, `drag_impulse` | Impulses on clouds from gravity and wall reflection, and from drag, respectively |
 | `cloud_grown`, `cloud_shed`, `cloud_dissolved` | Mass condensed, stripped and returned at destruction, respectively |
-| `cloud_destroyed` | Effective number of clouds removed |
+| `cloud_destroyed` | Effective number removed by dissolution |
+| `cloud_fragmented`, `cloud_coagulated` | Number gained through breakup and lost to mergers, respectively |
 | `hot_exchange` | Net change to the gas from cloud interactions, in the order of `U` |
 | `radiated`, `mix_radiated` | Energy radiated by the diffuse gas and by the mixing layer, respectively |
 | `cold_merged` | Kinetic energy lost when cloud streams are averaged, including numerical diffusion |
