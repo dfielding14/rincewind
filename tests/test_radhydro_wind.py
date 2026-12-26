@@ -217,11 +217,48 @@ class RadiationHydrodynamics(unittest.TestCase):
         self.assertLess(np.max(abs(w.profile(end)["nH"][20:]-1.)), .021)
         self.check_budget(w, end)
 
+    def test_photons_stay_on_their_rays_when_faces_move(self):
+        sky = np.array([0., .1, .7, .99, 1., 3.])
+        # A coincident pair of faces arises when the source ends at a gas face.
+        x = np.array([.1, .2, .5, 1., 1., 2., 3.])
+        y = np.array([.1, .9, 1., 1.1, 1.2, 1.4, 3.])
+        def counts(edge):
+            return rays.isotropic(rays.geometry(edge, sky, np), np.array([2., 5.]))
+
+        for old, new in ((x, y), (y, x), (x, x)):
+            initial = counts(old)
+            moved = rays.remap(initial, old, new, sky)
+            for a, b in zip(moved, counts(new)):
+                assert_allclose(a, b, rtol=1.e-12, atol=1.e-24)
+            # A nonuniform field must conserve each direction and group.
+            beam = np.arange(len(old)-1)[:, None, None]
+            source = initial[0]*beam, initial[1]*beam[::-1], initial[2]
+            target = rays.remap(source, old, new, sky)
+            for a, b in zip(source, target):
+                self.assertTrue(np.all(b >= 0.))
+                assert_allclose(a.sum(axis=0), b.sum(axis=0), rtol=2.e-14)
+
+    def test_moving_gas_can_store_and_restart_a_light_pulse(self):
+        w = Wind(RADII, 1.e18, absorber(20.), material_face=2, light_travel=True,
+                 age=[0., 1.e7, 2.e7], photons=[[0.], [1.e44], [0.]], background=1.)
+        s = w.initial(1., 1.e5, velocity=1.e7, ions=[1., 0.])
+        middle = w.advance(s, 1.e7)
+        self.assertGreater(float(middle.contact_radius), float(s.contact_radius))
+        self.assertGreater(float(rays.inventory(middle.stored)[0]), 1.e49)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"pulse.npz"
+            w.save(middle, path)
+            resumed = w.advance(w.resume(path), 1.e10)
+        end = w.advance(middle, 1.e10)
+        self.check_budget(w, end)
+        for a, b in zip(resumed.stored, end.stored):
+            assert_array_equal(a, b)
+        assert_array_equal(resumed.U, end.U)
+
     def test_material_grid_limits(self):
         for options in (dict(material_face=0), dict(material_face=1),
                         dict(material_face=6), dict(focus=(1.e18, 2.e18, 3.)),
                         dict(material_face=2, focus=(1.e18, 2.e18, .5)),
-                        dict(material_face=2, light_travel=True),
                         dict(material_face=2, screen=np.zeros((6, 1)))):
             with self.assertRaises(ValueError):
                 Wind(RADII, 1.e18, absorber(), **options)

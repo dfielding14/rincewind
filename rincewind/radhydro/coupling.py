@@ -45,7 +45,7 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
         light = rays.transport(chords, opacity, sources, background, stored, dt)
     else:
         paths, source = chords
-        light = rays.stellar_transport(paths, source, opacity, stars, wind, background)
+        light = rays.stellar_transport(paths, source, opacity, stars, wind, background, stored, dt)
     shielded = 0. if screen is None else (screen*light.path).sum(axis=0)
     absorbed = k*light.path
     force = (k*light.radial) @ (net.photon/rays.C)

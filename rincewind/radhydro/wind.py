@@ -79,8 +79,8 @@ class Wind:
         chords = rays.chords(g.edge, annuli)
         mesh = None
         if material_face is not None:
-            if light_travel or screen is not None:
-                raise ValueError("Use fixed shells for photon storage or a stationary screen")
+            if screen is not None:
+                raise ValueError("Use fixed shells for a stationary screen")
             mesh = material.setup(g, material_face, radius, annuli, focus, potential)
         elif focus is not None:
             raise ValueError("Set material_face before requesting mesh focus")
@@ -111,6 +111,13 @@ class Wind:
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor))
 
+    def _background_light(self):
+        paths, mesh = self.inputs.chords, self.inputs.mesh
+        if mesh is not None:
+            g = material.grid(mesh, self.inputs.grid.edge[len(mesh.hot)])
+            paths = rays.geometry(rays.split(g, mesh.source).edge, mesh.annuli)
+        return rays.isotropic(paths, self.inputs.background)
+
     def initial(self, nH, temperature, velocity=0., *, ions=None, time=0.):
         """Shell gas with n_H [cm^-3], T [K], v [cm/s] and optional ion fractions.
 
@@ -133,11 +140,9 @@ class Wind:
         U = np.column_stack((M, M*v, M*(internal+.5*v*v+g.phi), np.zeros(n)))
         populations = np.asarray(M[:, None]*x)
         zero = np.zeros(5)
-        stored = None
-        if self.options.light_travel:
-            stored = rays.isotropic(self.inputs.chords, self.inputs.background)
         mesh = self.inputs.mesh
         radius = 0. if mesh is None else g.edge[len(mesh.hot)]
+        stored = self._background_light() if self.options.light_travel else None
         return jax.device_put(State(
             contact_radius=np.float64(radius),
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
@@ -183,8 +188,7 @@ class Wind:
         external, emitted, intercepted, escaped = state.photons
         change = 0.
         if state.stored is not None:
-            initial = rays.isotropic(self.inputs.chords, self.inputs.background)
-            change = rays.inventory(state.stored)-rays.inventory(initial)
+            change = rays.inventory(state.stored)-rays.inventory(self._background_light())
         light = change+escaped+intercepted+state.shielded-external-emitted
         return jax.device_get(dict(mass=mass, momentum=momentum-impulse, wind=wind,
                                    energy=energy+stored+radiated-absorbed-assigned-state.floor_heat,

@@ -99,14 +99,37 @@ def split(grid, radius):
     return SourceGrid(x, parent, volume/grid.volume[parent], stars/stars.sum())
 
 
-def stellar_transport(paths, split_grid, opacity, stars, wind, background):
+def stellar_transport(paths, split_grid, opacity, stars, wind, background, stored=None, dt=None):
     """Sweep both parts of the straddling cell and sum the absorbed light."""
     g = split_grid
     emitted = g.stars[:, None]*stars + g.fraction[:, None]*wind[g.parent]
-    light = transport(paths, opacity[g.parent], emitted, background)
+    light = transport(paths, opacity[g.parent], emitted, background, stored, dt)
     def join(x):
         return jnp.zeros_like(opacity).at[g.parent].add(x)
-    return Light(join(light.path), join(light.radial), light.escaped, None)
+    return Light(join(light.path), join(light.radial), light.escaped, light.stored)
+
+
+def remap(stored, old, new, annuli):
+    """Keep photons in place as gas faces move between transport steps.
+
+    Each segment holds a constant count per unit path length. Cut the
+    rays at both sets of radii and partition each donor's photons among
+    the new segments. This also handles tangency and gas faces crossing
+    the virtual stellar face. The sky grid and both end radii stay fixed.
+    """
+    x = jnp.sort(jnp.concatenate((old, new[1:-1])))
+    donor = jnp.searchsorted(old, x[:-1], side="right")-1
+    target = jnp.searchsorted(new, x[:-1], side="right")-1
+    length = geometry(x, annuli).length
+    total = jnp.zeros((len(old)-1, len(annuli)-1)).at[donor].add(length)
+    share = length/jnp.where(total[donor] > 0., total[donor], 1.)
+
+    def move(count):
+        empty = jnp.zeros((len(new)-1, *count.shape[1:]), dtype=count.dtype)
+        return empty.at[target].add(share[..., None]*count[donor])
+
+    inward, outward, cavity = stored
+    return move(inward), move(outward), cavity
 
 
 def weights(tau):

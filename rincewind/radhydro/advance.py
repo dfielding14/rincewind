@@ -87,12 +87,16 @@ def trial(p, opt, s, dt):
         y, field, error, count = coupling.dark(g, net, rho, pressure, x, p.curve)
     else:
         chords = p.chords
+        stored = s.stored
         if p.mesh is not None:
             source = rays.split(g, p.mesh.source)
             chords = rays.geometry(source.edge, p.mesh.annuli), source
+            if stored is not None:
+                old = rays.split(p.grid, p.mesh.source)
+                stored = rays.remap(stored, old.edge, source.edge, p.mesh.annuli)
         y, field, error, count = coupling.illuminated(
             g, net, chords, opt, rho, pressure, x, s.flux, dt, stars,
-            p.background, s.stored, p.screen)
+            p.background, stored, p.screen)
     U, ions, change, budget = coupling.update(g, net, U, ions, y, dt, field, opt.mode == "nei")
     floor_heat = s.floor_heat
     if opt.temperature_floor > 0.:
