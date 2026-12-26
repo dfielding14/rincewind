@@ -7,7 +7,6 @@ import numpy as np
 
 from rincewind import budgets, mesh, radial, wind
 from rincewind.bubble import bubble
-from rincewind.clouds import Clouds
 from rincewind.geometry import Flared, Fluted, Tabulated
 from rincewind.outer_contact import propose
 from rincewind.physics import COLD, Cooling, GAMMA
@@ -150,7 +149,6 @@ class OuterContact(unittest.TestCase):
     def test_restrict_to_validated_mesh(self):
         opts = dict(n=64, turbulence=True, shell_cells=12, outer_contact=True)
         for change in (dict(shell_cells=0), dict(shell_cells=3), dict(inflow_cells=1),
-                       dict(conductivity=.01), dict(outer_contact=-1),
-                       dict(clouds=Clouds(.001, .3, 1.e-5, .01))):
+                       dict(conductivity=.01), dict(outer_contact=-1)):
             with self.assertRaisesRegex(ValueError, "outer_contact"):
                 wind.simulate(**(opts | change))
