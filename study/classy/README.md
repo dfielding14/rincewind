@@ -4,6 +4,8 @@ Can three summaries of a column profile determine the sizes of the clouds? This 
 
 The [equations](MODEL.md) give a spherical, supersonic, steady limit of Rincewind's single-population cloud wind. A small C++ kernel integrates the equations for every proposal. There is no grid of precomputed winds. The time-dependent solver is used in an independent transfer test. Neither fit models propagation through the swept shell of a wind bubble.
 
+For J1416+1223, [test a cooler envelope around small clouds](ENVELOPE.md). Start with a limit on how much energy the gas can radiate. Then fit the VLT Hα and HST/COS Si II wings together, predict a withheld line and check whether the warm gas can carry the cloudlets.
+
 ## Start with a model you can solve analytically
 
 Run these commands from the repository root, with Rincewind installed. NumPy and SciPy are sufficient for the sampler. Start with a wind of constant speed and constant mass flux.
