@@ -21,6 +21,7 @@ from .parcels import parcel_data, tracker
 from .physics import GAMMA, Cooling, Transport, potential
 from .radial import centers, primitives, volumes
 from .riemann import conserved
+from .turbulence import diagnostics as turbulent_diagnostics, model_for
 
 
 def density_reference(profile, rin, rout):
@@ -70,9 +71,10 @@ def heat_transport(conductivity, diffusivity, spitzer, saturation):
 
 def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
-             diffusivity=0., spitzer=0., saturation=0.,
+             diffusivity=0., spitzer=0., saturation=0., turbulence=None,
              rin=.01, rsrc=.04, rout=3., geometry=None, n=256, end=1., frames=50, cfl=.35, history=None,
-             field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, perturb=None, parcel_edges=None,
+             field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, shell_cells=0.,
+             perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf, _refinement=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
@@ -82,6 +84,10 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
+    turbulence=True or a turbulence.Turbulence configuration replaces constant
+    diffusivity by a shock-confined, evolved mixing model on one clock.
+    Optional shell_cells targets the estimated cold shell thickness near the
+    moving tracer without requiring an independent conductivity.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
     face_budgets records cumulative fluxes toward increasing radius at the sink
     and (when powered) the source edge. moving_budgets adds the hot wind, cold
@@ -109,6 +115,17 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("checkpoint_minutes must be nonnegative and needs a checkpoint folder")
 
     transport = heat_transport(conductivity, diffusivity, spitzer, saturation)
+    model = model_for(turbulence)
+    if not 0 <= shell_cells <= n//2:
+        raise ValueError("Use shell_cells between zero and n//2")
+    if shell_cells and (off or fixed or cooling is None or model is None or field_cells):
+        raise ValueError("shell_cells needs a powered moving wind with cooling, turbulence and field_cells=0")
+    if model is not None:
+        if diffusivity or precursor_cells:
+            raise ValueError("Turbulence replaces diffusivity and cannot use precursor_cells")
+        if field_cells and transport is None:
+            raise ValueError("With turbulence, field_cells requires an independent conductivity or Spitzer term")
+        subcycle_enabled = False
     if not (0 <= field_cells < np.inf and 0 < cooling_cells < np.inf):
         raise ValueError("Use nonnegative field_cells and positive cooling_cells")
     if fixed and field_cells:
@@ -148,14 +165,24 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     gravity = (vc, rout)
     state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power, geometry=geometry)
+    if model is not None:
+        # New wind and the inflow reservoir supply zero variance and length.
+        mass = state.U[:, 0]
+        scalars = [mass*model.initial_mach**2]
+        if model.length_growth:
+            initial = np.clip(model.initial_mach, model.length_min, model.length_max) if model.initial_mach else 0.
+            scalars.append(mass*r*initial)
+        state = state._replace(U=jnp.column_stack((state.U, *scalars)), out=jnp.zeros(4+len(scalars)))
+        src = jnp.pad(src, ((0, 0), (0, len(scalars))))
+        diagnose = jax.jit(turbulent_diagnostics, static_argnames=("model", "cooling", "geometry"))
     if moving_budgets:
         start = int(jnp.count_nonzero(src[:, 0]))
-        state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference, geometry=geometry))
+        state = state._replace(moving=budgets.initial(x, state.U[:, :4], start, gravity, cooling, reference, geometry=geometry))
     if face_budgets:
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus,
-        precursor_cells=precursor_cells, launch_radius=launch_radius, geometry=geometry)
+        precursor_cells=precursor_cells, launch_radius=launch_radius, shell_target=shell_cells, geometry=geometry)
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
@@ -165,7 +192,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if _refinement is not None:
         state = _refinement.restore(state, gravity, observe, **tube)
     step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
-                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit, geometry=geometry)
+                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit, turbulence=model, geometry=geometry)
     # Round away the last digits, so that a longer run passes through the same output times.
     times = np.array([float(f"{t:.12g}") for t in np.linspace(float(state.t), end, frames+1)])
     times[0] = float(state.t)
@@ -177,8 +204,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
         q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
-        snapshot = dict(edges=state.x, q=q, U=state.U, shell_radiated=state.rad,
-                        outward=state.out, force=state.force, steps=state.steps,
+        snapshot = dict(edges=state.x, q=q, U=state.U[:, :4], shell_radiated=state.rad,
+                        outward=state.out[:4], force=state.force, steps=state.steps,
                         substeps=state.substeps, retries=state.retries,
                         contact=tracer_contact(state.x, q[:, 3], geometry=geometry), advance_seconds=seconds)
         if face_budgets:
@@ -186,13 +213,27 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             if not off:
                 snapshot["launch_flux"] = state.budgets[1]
         if moving_budgets:
-            snapshot.update(budgets.snapshot(state.moving, state.x, state.U, vc, rout, geometry=geometry))
+            snapshot.update(budgets.snapshot(state.moving, state.x, state.U[:, :4], vc, rout, geometry=geometry))
+        if model is not None:
+            rho, v, p, wind = q.T
+            X = state.U[:, 4]/state.U[:, 0]
+            L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
+            snapshot.update(jax.device_get(diagnose(p/rho, rho, v, X, state.x, centers(state.x, geometry), model, wind,
+                                                   L, cooling if model.entrainment else None, geometry=geometry)))
+            snapshot["turbulent_outward"] = state.out[4]
+            if model.length_growth:
+                snapshot["turbulent_length_outward"] = state.out[5]
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
+    src = src[:, :4]
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
     result.update(describe(geometry))
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
+    if model is not None:
+        params = model.parameters()
+        result.update(turbulence_parameters=np.asarray(params), turbulence_names=np.asarray(model._fields[:len(params)]),
+                      shell_cells=shell_cells)
     if _refinement is not None:
         result.update(parent_n=_refinement.origin["n"], parent_sha256=_refinement.origin["sha256"])
     if observe:

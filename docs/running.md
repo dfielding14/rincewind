@@ -104,6 +104,8 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--cooling-cells` | `16` | Target cells per local cooling length behind the shock when thermal refinement is active |
 | `--precursor-cells` | `0` | Experimental [shock refinement](numerics.md#resolve-the-conductive-precursor). Request an integer up to `n//32` cells per thermal length. Requires a powered wind, `--field-cells` and positive `--diffusivity` with no other conductivity |
 | `--conductivity`, `--diffusivity` | Both `0` | Background conductivity $\kappa$ and mixing coefficient $D$, giving $\kappa+\rho D$ |
+| `--turbulence` | Off | [Evolve turbulent heat transport](turbulence.md) between the two wind shocks. Replaces `--diffusivity`, excludes `--precursor-cells` and disables subcycling. |
+| `--shell-cells` | `0` | [Target cells across the cold shell](turbulence.md#refine-the-shell-without-adding-conductivity) near the wind tracer. Requires a powered moving wind, cooling, `--turbulence` and no `--field-cells`. |
 | `--spitzer`, `--saturation` | Both `0` | Coefficient of $T^{5/2}$ and flux limiter $\phi$. Bare `--saturation` sets $\phi=0.3$ and requires positive `--spitzer` |
 | `--history` | Off | Write a step history beside the archive, with suffix `.hst` |
 | `--moving-budgets` | Off | Record [mass and energy transfers](outputs.md#follow-moving-boundaries) through the hot wind, cold shell and tracer contact, plus the source and boundary fluxes. Requires a powered wind |

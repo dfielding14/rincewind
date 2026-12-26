@@ -9,6 +9,7 @@ from .cli import common_options, run_and_save
 from .geometry import add_options, describe, from_run, parse_options
 from .inflow import sonic_flow
 from .physics import Cooling
+from .turbulence import Turbulence, model_for
 from .wind import simulate
 
 R_star = v_circ = 1.
@@ -42,6 +43,8 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
     cooling = halo_cooling(alpha)
     _, accretion = sonic_flow(R_in, R_t, v_circ, sonic, cooling, **tube)
     if checkpoint is not None:
+        if isinstance(options.get("turbulence"), Turbulence):
+            options["turbulence"] = list(model_for(options["turbulence"]).parameters())
         origin = {} if _refinement is None else dict(refined_from=_refinement.origin)
         checkpoint = claim(checkpoint, sonic=sonic, energy=energy, speed=speed, fp=fp, alpha=alpha,
                            parcel_edges=parcel_edges, **describe(geometry), **origin, **options)
@@ -59,6 +62,7 @@ def compare(wind, control):
     """Excess losses and radial momentum of ambient gas remaining on the grid."""
     keys = ("sonic", "cooling", "conductivity", "diffusivity", "spitzer", "saturation", "t")
     if (np.any(control["injection"]) or from_run(wind) != from_run(control)
+            or not np.array_equal(wind.get("turbulence_parameters"), control.get("turbulence_parameters"))
             or any(not np.array_equal(wind[k], control[k]) for k in keys)):
         raise ValueError("Use a wind-off run with matching inflow, transport, geometry and output times")
 

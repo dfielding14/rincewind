@@ -164,6 +164,8 @@ Spherical symmetry suppresses the instabilities that stir the contact between ho
 
 Set $D$ with `--diffusivity`. In code units $\mathcal R=1$, so the [mixing conductivity](../rincewind/physics.py#L82-L87) is $\kappa_{\mathrm{mix}}=\rho D$. At uniform density, dividing by the heat capacity per unit volume $\rho/(\gamma-1)$ gives a temperature diffusivity of $(\gamma-1)D$. The tracer $X_{\mathrm{w}}$ has no explicit diffusion.
 
+The experimental [turbulence model](turbulence.md) replaces constant $D$ with an evolved local intensity and confines turbulent heat exchange to the contact layer between the two wind shocks. Use `--turbulence` to enable it. The constant-$D$ prescription below remains available unchanged.
+
 We [add the heat fluxes](../rincewind/physics.py) from mixing, a prescribed conductivity $\kappa$ and electron conduction. In Python, $\kappa$ can be a function of $(T,v,r)$. All three default to zero. Writing $T'=dT/dr$,
 
 $$

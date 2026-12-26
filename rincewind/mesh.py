@@ -7,7 +7,7 @@ import numpy as np
 from scipy.optimize import brentq
 
 from .physics import COLD, GAMMA
-from .radial import centers
+from .radial import centers, volumes
 
 
 def tracer_contact(x, fraction, xp=np, *, geometry=None):
@@ -58,14 +58,24 @@ def spacing_at_contact(c, rsrc, rout, inner, outer, xp=jnp):
     return xp.minimum(xp.minimum(.1*c, .8*(c-rsrc))/inner, .04*(rout-c)/outer)
 
 
-def graded(source, c, rout, n):
-    """Join the contact to each boundary with a smooth quartic stretch."""
+def graded(source, c, rout, n, *, spacing=None):
+    """Join the contact to each boundary, optionally refining a thin shell."""
     k, ns = n//2, len(source)-1
-    h = spacing_at_contact(c, source[-1], rout, k-ns, n-k)
+    coarse = spacing_at_contact(c, source[-1], rout, k-ns, n-k)
+    h = coarse if spacing is None else jnp.minimum(coarse, spacing)
+
+    def stretch(z):
+        if spacing is None:
+            return z**4
+        # As the desired width falls, delay stretching to leave more of
+        # the cells next to the contact close to the requested width.
+        ratio = (h/coarse)**2
+        return z**4*(ratio+(1.-ratio)*z**2)
+
     left = jnp.arange(k-ns-1, 0, -1)
     right = jnp.arange(n-k)
-    inner = h*left + (c-source[-1]-h*(k-ns))*(left/(k-ns))**4
-    outer = h*right + (rout-c-h*(n-k))*(right/(n-k))**4
+    inner = h*left + (c-source[-1]-h*(k-ns))*stretch(left/(k-ns))
+    outer = h*right + (rout-c-h*(n-k))*stretch(right/(n-k))
     return jnp.concatenate((source, c-inner, c+outer, jnp.array([rout])))
 
 
@@ -183,6 +193,13 @@ def field_spacing(coarse, field, field_cells, active=True, approach=0., xp=jnp):
                     xp.minimum(coarse, xp.maximum(field/field_cells, coarse*approach)), coarse)
 
 
+def shell_thickness(x, rho, selected, radius, pressure, cut, *, geometry=None):
+    """Thin-shell width if the selected mass cools to the cutoff at fixed P."""
+    mass = jnp.sum(jnp.where(selected, rho*volumes(x, geometry), 0.))
+    area = 4*jnp.pi*radius**2 if geometry is None else geometry.area(radius, jnp)
+    return mass/(area*(pressure/cut))
+
+
 def cooling_scales(rho, v, T, shock, cooling, xp=jnp):
     """Cooling time and distance traveled in the shock frame by mass conservation."""
     tcool = T/((GAMMA-1)*rho*cooling.rate_at(T, xp))
@@ -291,7 +308,7 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
 
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
-                 *, precursor_cells=0, launch_radius=None, geometry=None):
+                 *, precursor_cells=0, launch_radius=None, shell_target=0., geometry=None):
     """Follow the wind tracer until a radiative shell exposes its inner edge."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
@@ -302,7 +319,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     def motion(t, x, q):
         c = x[k]
         bulk, speed, tau = follow_contact(x, q, start, geometry=geometry)
-        if field_cells:
+        if field_cells or shell_target:
             bulk, speed, tau, desired, second, formed, focus_start, precursor = shell_motion(t, x, q, bulk, speed)
         else:
             desired = graded(x[:ns+1], c, rout, n)
@@ -333,7 +350,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             horizon = jnp.minimum(horizon, .5*shock_tau)
         return w, horizon, lambda dt: x+dt*w
 
-    if not field_cells:
+    if not (field_cells or shell_target):
         return motion
 
     cut = cooling.cutoff
@@ -395,10 +412,23 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         drift = v[i]+jnp.clip(gain*error, -.45*speed, .45*speed)
         bulk = jnp.where(active, drift, tracer_speed)
 
-        field = field_length(i, formed, target, r, p, v, T, cooling, transport)
         coarse = spacing_at_contact(c, rsrc, rout, k-ns, n-k)
         # Tighten the mesh as the cooling time falls below half a flow time.
         approach = jnp.where(formed, 0., jnp.minimum(1., cooling_time*2*speed/c)**3)
+        if shell_target:
+            # Lead collapse with the swept mass. Once cold, use only the
+            # contiguous dense band. No conductivity enters the width estimate.
+            mass_mask = jnp.where(formed, (index >= cold_in) & (index < cold_out), swept)
+            pressure = jnp.where(formed, p[i-1], p[i])
+            thickness = shell_thickness(x, rho, mass_mask, target, pressure, cut, geometry=geometry)
+            h = field_spacing(coarse, thickness, shell_target, active, approach)
+            # Keep the tracer anchor and its relaxation time. Moving it to
+            # the temperature drop can move the contact into a shock guard.
+            desired = graded(x[:ns+1], c, rout, n, spacing=h)
+            focus_start = jnp.where(formed, jnp.maximum(k, cold_out), k)
+            return tracer_speed, signal, 2*(x[k+1]-c)/signal, desired, 0., False, focus_start, None
+
+        field = field_length(i, formed, target, r, p, v, T, cooling, transport)
         h = field_spacing(coarse, field, field_cells, active, approach)
 
         local = length/cooling_cells
