@@ -199,6 +199,10 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None, re
 
     # Return the remnant and its tracer, momentum and energy before removing N.
     destroyed = (C[..., 4] > 0.) & (C[..., 0] <= model.destroy_fraction*_launch_mass(model)*C[..., 4])
+    # Far down an upwind tail, floating-point underflow can erase the count
+    # first. Return any residual cloud mass too small to change the gas mass.
+    tiny = .25*jnp.finfo(Mh.dtype).eps*Mh
+    destroyed |= (C[..., 4] == 0.) & (C[..., 0] >= 0.) & (C[..., 0] < tiny)
     remnant = jnp.where(destroyed[..., None], C, 0.)
     hot += remnant[..., :4]
     tallies = Transfer(hot, G, L, D, radiation, remnant[..., 0], remnant[..., 4], added, removed)

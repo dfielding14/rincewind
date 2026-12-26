@@ -141,3 +141,13 @@ class SharedGas(unittest.TestCase):
         np.testing.assert_array_equal(a[0], c[0])
         np.testing.assert_array_equal(a[1], 0.)
         self.assertEqual(t.cloud_destroyed, c[1, 0, 4])
+
+    def test_transport_tail_with_underflowed_count(self):
+        model = replace(self.model, mass=Sizes([1., 1.e6], [.7, .3]))
+        u, c = self.pair(model)
+        c = c.at[1].multiply(1.e-302)
+        c = c.at[1, :, 4].set(0.)
+        _, a, t, _ = self.step(u, c, .001, model)
+        np.testing.assert_array_equal(a[1], 0.)
+        self.assertGreater(float(a[0, 0, 0]), 0.)
+        self.assertEqual(t.cloud_dissolved, c[1, 0, 0])
