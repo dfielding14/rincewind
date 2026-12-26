@@ -31,12 +31,17 @@ def spectrum(net, at, density):
 
     density is the integral of n_e times each instantaneous ionic density.
     """
-    i, w = at
+    bands = jnp.asarray(net.bands)
 
-    def evaluated(k):
-        return jnp.einsum("ni,nig->ng", density, net.bands[k])
+    def emission(row):
+        i, w, pairs = row
+        return (1-w)*(pairs @ bands[i]) + w*(pairs @ bands[i+1])
 
-    return (1-w[:, None])*evaluated(i) + w[:, None]*evaluated(i+1)
+    # Avoid materializing two copies of every ion spectrum on the CPU.
+    rows = (*at, density)
+    if jax.default_backend() == "cpu":
+        return jax.lax.map(emission, rows)
+    return jax.vmap(emission)(rows)
 
 
 @jax.jit

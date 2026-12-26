@@ -80,7 +80,7 @@ def weights(tau):
     return jnp.exp(-tau), incoming, local
 
 
-def segment(length, k, incoming, born, previous=None, dt=None):
+def segment(length, k, incoming, born, previous=None, dt=None, coefficients=None):
     """Outgoing and mean rates for one radiating and absorbing segment.
 
     The steady source is uniform. In time-dependent transfer store one
@@ -89,7 +89,7 @@ def segment(length, k, incoming, born, previous=None, dt=None):
     See docs/radhydro.md for the derivation and timing error.
     """
     tau = length*k
-    p, e, local = weights(tau)
+    p, e, local = weights(tau) if coefficients is None else coefficients
     out = p*incoming + e*born
     mean = e*incoming + local*born
     if previous is None:
@@ -138,13 +138,18 @@ def transport(rays, opacity, emitted, background, stored=None, dt=None):
     plus escape and accumulation equals emission plus incident light.
     """
     beam = (4*jnp.pi*rays.area[:, None])*background
-    layers = rays.length, rays.radial, rays.fraction, opacity, emitted
+    # The two sweeps have identical optical depths. Limit the three arrays
+    # to 48 MiB and recompute weights for larger angle or frequency grids.
+    coefficients = None
+    if rays.length.size*opacity.shape[1] <= 2**21:
+        coefficients = weights(rays.length[..., None]*opacity[:, None, :])
+    layers = rays.length, rays.radial, rays.fraction, opacity, emitted, coefficients
 
     def cross(incoming, layer):
-        distance, radial, fraction, k, photons, previous = layer
+        distance, radial, fraction, k, photons, coeff, previous = layer
         length = distance[:, None]
         born = fraction[:, None]*photons
-        outgoing, mean, count = segment(length, k, incoming, born, previous, dt)
+        outgoing, mean, count = segment(length, k, incoming, born, previous, dt, coeff)
         return outgoing, (distance @ mean, radial @ mean, count)
 
     inward, outward, cavity = (None, None, None) if stored is None else stored

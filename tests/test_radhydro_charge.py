@@ -145,3 +145,16 @@ class Charges(unittest.TestCase):
         # He + H+ <-> He+ + H cancels in the free electron equation.
         expected = (cH + .1*cHe)/rate
         assert_allclose(q["ne"]/q["nH"], expected, rtol=2.e-6)
+
+    def test_spectrum_uses_each_shells_ions_and_temperature(self):
+        net = hydrogen()
+        T = np.geomspace(2.e3, 5.e6, 17)
+        pairs = np.random.default_rng(7).exponential(size=(len(T), 2))
+        at = charge.interval(net.logT, T)
+        found = charge.spectrum(net, at, pairs)
+        expected = np.zeros_like(found)
+        for ion in range(2):
+            for group in range(len(net.photon)):
+                coefficient = np.interp(np.log10(T), net.logT, net.bands[:, ion, group])
+                expected[:, group] += coefficient*pairs[:, ion]
+        assert_allclose(found, expected, rtol=5.e-12, atol=1.e-35)

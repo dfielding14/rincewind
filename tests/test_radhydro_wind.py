@@ -189,3 +189,21 @@ class RadiationHydrodynamics(unittest.TestCase):
         continued = wind.advance(midway, 4.e4)
         whole = wind.advance(start, 4.e4)
         assert_array_equal(continued.U, whole.U)
+
+    def test_stretching_length_and_time_preserves_ionic_columns(self):
+        # At fixed temperature, n -> n/a and r -> a*r preserve optical
+        # depths. Binary reaction times and flow times both grow by a.
+        net = hydrogen()
+
+        def stretch(a):
+            w = Wind(a*RADII, a*1.e18, net, mass=a*4.e19, power=a*2.e33,
+                     photons=a*1.e41, background=5.e3/a, light_travel=True)
+            initial = w.initial(2./a, 1.e4, ions=[.3, .7])
+            s = w.advance(initial, a*1.e10)
+            self.check_budget(w, s)
+            q = w.profile(s)
+            return (q["temperature"], a*q["pressure"], q["velocity"],
+                    columns(w, s, a*np.array([0., 1.e18])))
+
+        for original, larger in zip(stretch(1.), stretch(1.7)):
+            assert_allclose(larger, original, rtol=1.e-8)

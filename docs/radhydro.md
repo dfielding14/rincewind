@@ -40,7 +40,7 @@ Each call to `save` atomically replaces the named file. Use a separate path per 
 | `"pie"` | Instantaneous ionization balance | Same sources | Records the cost of assigning equilibrium populations separately |
 | `"cie"` | Instantaneous collisional balance | None | Per-ion losses or a supplied equilibrium cooling curve |
 
-Set `self_light=False` in NEI or PIE to let wind photons escape without acting back on the flow. The emitting gas still loses their energy. To isolate the reaction time, hold the radiation sources, emission and composition fixed between NEI and PIE. The CIE experiment also removes photoionization.
+Set `self_light=False` in NEI or PIE to let wind photons escape without acting back on the flow. The emitting gas still loses their energy. When comparing the reaction times, hold the radiation sources, emission model and composition fixed between NEI and PIE. Check the change in stored ionization energy as well. NEI pays for this change from the gas energy. PIE records it separately. CIE also removes photoionization.
 
 [The wind experiment of Sarkar, Sternberg & Gnat (2022)](https://doi.org/10.3847/1538-4357/ac9835) uses a 200 pc star-forming region, ten elements and evolving stellar inputs. Compare NEI, PIE and both with wind light. Their [public code and tables](https://gitlab.com/kartickchsarkar/pluto-neq-radiation) have ionization and recombination rates and stellar histories. The photoionized equilibrium routine in the [2021 release](https://gitlab.com/kartickchsarkar/pluto-neq-radiation/-/blob/d91d76b4a11453e2d781ff25670aef29c702631c/MINEq/comp_equil.c) treats an Auger absorption as a single ionization. To reproduce that choice, add `sigma2` to `sigma` before omitting `sigma2` in the PIE comparison. By default Rincewind uses the same branching in PIE and NEI.
 
@@ -92,7 +92,7 @@ control = radhydro.Wind(edges, radius, solar, mass=mass, power=power,
                         age=age, mode="cie", cie_curve=radhydro.solar_cooling())
 ```
 
-A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]. It replaces all per-ion losses with $n_{\rm H}^2\Lambda$. Interpolation is linear in $\log T$. Cooling is zero below the first temperature and uses the last coefficient above the last temperature. The solar table spans $10^4$–$10^8$ K. The ten-element mixture has He/H = 1/12 and Ne/H = 1.95 × 10⁻⁴ by number. The plasma's own equilibrium electrons still determine its temperature. Both equilibrium modes record the change in ionization energy without charging it to the gas. Use the same potential, injection convention, initial atmosphere and numerical settings as in the illuminated run.
+A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]. It replaces all per-ion losses with $n_{\rm H}^2\Lambda$. Interpolation is linear in $\log T$. Cooling is zero below the first temperature and uses the last coefficient above the last temperature. The solar table spans $10^4$–$10^8$ K. The table uses the ten-element mixture in [Table 1](https://arxiv.org/abs/astro-ph/0608181) with He/H = 1/12 and Ne/H = 1.95 × 10⁻⁴ by number. Changing the input abundances does not rescale the tabulated losses. The plasma's own equilibrium electrons still determine its temperature. Both equilibrium modes record the change in ionization energy without charging it to the gas. Use the same potential, injection convention, initial atmosphere and numerical settings as in the illuminated run.
 
 ## How a step works
 
