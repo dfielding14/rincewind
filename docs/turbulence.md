@@ -89,7 +89,7 @@ Prescribed conductivity and flux-limited Spitzer conduction use their original s
 
 The [integrator](../rincewind/advance.py) uses the ALE mass flux and donor-cell $X$ in both hydro stages. At fixed shell mass it splits local growth and decay about the exchange step. The backward Euler solve with frozen links returns **integrated face transfers**. The code reapplies the speed bounds, limits each face to half the available donor inventory and limits incoming intensity to half the receiver's remaining capacity. A transfer is subtracted from one neighbor and added to the other. Both ends are insulated. Donor-cell advection and backward Euler exchange are first order. Thermal step rejection, parcel entropy increments and moving-face heat budgets include the turbulent channel.
 
-This mode disables subcycling because a merged predictor cell could span a shock. The usual moving mesh follows the tracer. `field_cells` requires an independent prescribed or Spitzer conductivity and uses only that physical Field length. A dedicated mesh treatment of the changing turbulent scale, including regions where it vanishes, is needed for quantitative work.
+This mode disables subcycling because a merged predictor cell could span a shock. The usual moving mesh follows the tracer. `field_cells` requires an independent prescribed or Spitzer conductivity and uses only that physical Field length. The separate [`shell_cells` option](#refine-the-shell-without-adding-conductivity) estimates a cold shell thickness without adding physical conductivity. Neither option directly targets a turbulent Field length.
 
 The extra column in a checkpoint contains $M X$. Restart and conservative cell splitting preserve it. Snapshot `q`, `U`, `source`, `outward` and `residual` retain their original four components. In addition to the coefficient names and values in `turbulence_names` and `turbulence_parameters`, enabled runs include these arrays.
 
@@ -142,3 +142,42 @@ The cooling-flow example injects $5420.25$ energy units by $t=2$. These double-p
 | 512 | 0.102 | 0.00364 | 0 | 0 |
 
 The largest moving budget error is below $2\times10^{-14}$ of the injected mass or energy in each run. **The contact heat is not converged.** At 512 shells, a secondary compression in a very thin cooling layer brings the two-cell guard up to the tracer contact. No turbulent links are open in the snapshots from $t=0.8$ onward. The guard deliberately takes precedence over stirring there. Doubling the total number of cells does not necessarily resolve the collapsed shell. Local pressure deficits at an unresolved cooling edge can also mimic instability. Check the shell width in cells, shock separation, guard coverage and sensitivity to mesh and timestep before comparing with multidimensional calculations.
+
+## Refine the shell without adding conductivity
+
+With `--turbulence`, request `--shell-cells 12` to concentrate the mesh near the wind tracer as a thin shell forms. This option changes **only the mesh motion**. It is off by default. It adds no heat flux or diffusivity floor and leaves the shock guards and production terms unchanged.
+
+```sh
+python -m rincewind.bubble 10 30 8 --n 128 --end 2 --frames 10 \
+    --turbulence --shell-cells 12 --moving-budgets --out output/turbulent-shell.npz
+```
+
+Set `shell_cells=12` in Python. Use a powered moving wind with cooling and clear `field_cells`. The largest allowed target is `n//2`. A checkpoint refinement scales the target by the ratio of grid sizes unless you override it.
+
+The [mesh](../rincewind/mesh.py) estimates the width of a thin shell of mass $M_{\rm sh}$ cooled to $T_{\rm cut}$ in pressure equilibrium at radius $R$,
+
+$$
+\rho_{\rm cold} = P_{\rm hot}/T_{\rm cut},\qquad
+\Delta_{\rm sh} = \frac{M_{\rm sh}}{4\pi R^2 \rho_{\rm cold}}.
+$$
+
+During rapid compression use the total swept mass and the radius and pressure of the compression peak. As the local cooling time shortens, approach a spacing of $\Delta_{\rm sh}/N_{\rm sh}$, where $N_{\rm sh}$ is `shell_cells`. Once the [cold band](numerics.md#follow-the-two-thermal-interfaces) forms, use the mass in that band, the radius of its inner edge and the pressure immediately inside. The central face keeps following the tracer. The grid stretches more gradually away from it as the requested spacing shrinks. Spacing at the tracer never exceeds that of the usual graded mesh.
+
+This is a **target**. Measure the actual count with `np.diff(a["moving_faces"][:, 2:4], axis=1)[:, 0]`. The band can be displaced from the tracer, out of pressure balance, or too thin for the available cells. This option does not use the two-edge Field length tracker or its `cooling_cells` target. Inspect the temperature drop and the postshock cooling layer separately.
+
+The following runs repeat the cooling-flow example with the same turbulence coefficients. Times are integration seconds on one CPU node with four cores available to each run, excluding compilation. The cold cell count, allowed face count and contact radius are measured at $t=2$.
+
+| Shells | Target | Cold cells | Eligible faces | Contact radius | Net contact heat | Steps | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | off | 1 | 35 | 4.939 | 8.65 | 32,366 | 5.4 |
+| 128 | 6 | 6 | 24 | 5.009 | 1.33 | 65,272 | 11.4 |
+| 128 | 12 | 8 | 26 | 4.995 | 1.50 | 77,423 | 13.8 |
+| 256 | off | 1 | 83 | 4.866 | 5.37 | 48,233 | 13.8 |
+| 256 | 12 | 11 | 59 | 4.893 | 1.61 | 124,099 | 38.0 |
+| 512 | off | 2 | 0 | 4.887 | 0.00364 | 140,679 | 74.5 |
+| 512 | 12 | 12 | 110 | 4.856 | 2.11 | 180,453 | 102.4 |
+| 512 | 24 | 23 | 125 | 4.853 | 2.09 | 270,856 | 155.9 |
+
+At 512 shells and target 12, the cold band extended from $4.85579$ to $4.85766$, with the tracer face one cell inward from its inner edge. The forward shock lay at $6.369$. The turbulent links were open in every snapshot from $t=0.6$ on. At 128 shells and target 12 the links still closed intermittently. In all the tabulated runs the largest measured upstream power was zero and the largest moving budget error was below $10^{-13}$ of injection. At 128 shells and target 12, increasing $C$ to $10^8$ raised contact heat to $4.98$ and kept the measured upstream power zero.
+
+**Refining the cold shell avoids the prolonged shutdown in the 512-cell example. The heat integral still depends on resolution and timestep.** At a fixed target of 12, heat increased by 31% from 256 to 512 shells. At 256 shells, halving the Courant number from 0.35 to 0.175 reduced heat from $1.61$ to $1.41$ and the guard was closed at the final output. Doubling the output frequency at the original Courant number gave $1.60$. Vary both total cell count and shell target when checking convergence.

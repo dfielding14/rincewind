@@ -72,7 +72,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0., turbulence=None,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
-             field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, perturb=None, parcel_edges=None,
+             field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, shell_cells=0.,
+             perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf, _refinement=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
@@ -82,6 +83,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
     turbulence=True or a turbulence.Turbulence configuration replaces constant
     diffusivity by a shock-confined, evolved mixing model on one clock.
+    Optional shell_cells targets the estimated cold shell thickness near the
+    moving tracer without requiring an independent conductivity.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
     face_budgets records cumulative fluxes toward increasing radius at the sink
     and (when powered) the source edge. moving_budgets adds the hot wind, cold
@@ -110,6 +113,10 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     transport = heat_transport(conductivity, diffusivity, spitzer, saturation)
     model = model_for(turbulence)
+    if not 0 <= shell_cells <= n//2:
+        raise ValueError("Use shell_cells between zero and n//2")
+    if shell_cells and (off or fixed or cooling is None or model is None or field_cells):
+        raise ValueError("shell_cells needs a powered moving wind with cooling, turbulence and field_cells=0")
     if model is not None:
         if diffusivity or precursor_cells:
             raise ValueError("Turbulence replaces diffusivity and cannot use precursor_cells")
@@ -165,7 +172,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus,
-        precursor_cells=precursor_cells, launch_radius=launch_radius)
+        precursor_cells=precursor_cells, launch_radius=launch_radius, shell_target=shell_cells)
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
@@ -209,7 +216,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if model is not None:
-        result.update(turbulence_parameters=np.asarray(model), turbulence_names=np.asarray(model._fields))
+        result.update(turbulence_parameters=np.asarray(model), turbulence_names=np.asarray(model._fields),
+                      shell_cells=shell_cells)
     if _refinement is not None:
         result.update(parent_n=_refinement.origin["n"], parent_sha256=_refinement.origin["sha256"])
     if observe:

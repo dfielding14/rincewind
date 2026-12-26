@@ -16,7 +16,7 @@ from .cli import run_and_save
 from .physics import potential
 from .radial import centers, primitives, volumes
 
-TARGETS = dict(inflow_cells=0., field_cells=0., cooling_cells=16., precursor_cells=0)
+TARGETS = dict(inflow_cells=0., field_cells=0., cooling_cells=16., precursor_cells=0, shell_cells=0.)
 
 
 def subdivide(x, factor):
@@ -144,7 +144,7 @@ def refine(parent, *, n, checkpoint, end, frames, checkpoint_minutes=np.inf, pro
     """Continue a completed bubble checkpoint at a higher resolution.
 
     end is absolute. frames counts intervals after the split. By default
-    multiply all four mesh targets by the cell count ratio. Repeat the same
+    multiply mesh targets by the cell count ratio. Repeat the same
     command to resume a partial child or extend at the same output spacing.
     """
     if history is not None or checkpoint is None:
@@ -159,6 +159,8 @@ def refine(parent, *, n, checkpoint, end, frames, checkpoint_minutes=np.inf, pro
         raise ValueError("end must be later than the parent output")
     opts = branch.setup.copy()
     for key, default in TARGETS.items():
+        if key == "shell_cells" and key not in opts and key not in targets:
+            continue
         opts[key] = targets.get(key, opts.get(key, default)*branch.factor)
     opts["n"] = int(n)
     return bubble(**opts, checkpoint=checkpoint, end=end, frames=frames, progress=progress,
