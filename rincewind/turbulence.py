@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import eddy, entrainment, filtered_rt
+from . import eddy, entrainment, filtered_rt, radial
 from .physics import GAMMA
 
 # Older archives and numbered checkpoint claims have only these first six.
@@ -277,3 +277,30 @@ def diagnostics(T, rho, v, X, edges, centers, model, wind=None, L=None, cooling=
                 turbulent_conductance=jnp.pad(heat, (1, 1)),
                 turbulent_heat_cap=jnp.pad(cap, (1, 1)),
                 turbulent_power=jnp.pad(-heat*jnp.diff(T), (1, 1)), **extra)
+
+
+def initial(state, src, radius, model):
+    """Append the mass-weighted turbulent fields. New wind has zero variance."""
+    mass = state.U[:, 0]
+    scalars = [mass*model.initial_mach**2]
+    if model.length_growth:
+        fraction = np.clip(model.initial_mach, model.length_min, model.length_max) if model.initial_mach else 0.
+        scalars.append(mass*radius*fraction)
+    state = state._replace(U=jnp.column_stack((state.U, *scalars)), out=jnp.zeros(4+len(scalars)))
+    return state, jnp.pad(src, ((0, 0), (0, len(scalars))))
+
+
+_diagnose = jax.jit(diagnostics, static_argnames=("model", "cooling", "geometry"))
+
+
+def snapshot(state, q, model, cooling, geometry):
+    """Recover Mach variance and any evolved length from their cell integrals."""
+    rho, v, p, wind = q.T
+    X = state.U[:, 4]/state.U[:, 0]
+    L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
+    result = _diagnose(p/rho, rho, v, X, state.x, radial.centers(state.x, geometry), model, wind,
+                       L, cooling if model.entrainment else None, geometry=geometry)
+    result["turbulent_outward"] = state.out[4]
+    if model.length_growth:
+        result["turbulent_length_outward"] = state.out[5]
+    return jax.device_get(result)

@@ -21,7 +21,7 @@ from .parcels import parcel_data, tracker
 from .physics import GAMMA, Cooling, Transport, potential
 from .radial import centers, primitives, volumes
 from .riemann import conserved
-from .turbulence import diagnostics as turbulent_diagnostics, model_for
+from .turbulence import initial as turbulent_initial, model_for, snapshot as turbulent_snapshot
 
 
 def density_reference(profile, rin, rout):
@@ -195,15 +195,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     gravity = (vc, rout)
     state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power, geometry=geometry)
     if model is not None:
-        # New wind and the inflow reservoir supply zero variance and length.
-        mass = state.U[:, 0]
-        scalars = [mass*model.initial_mach**2]
-        if model.length_growth:
-            initial = np.clip(model.initial_mach, model.length_min, model.length_max) if model.initial_mach else 0.
-            scalars.append(mass*r*initial)
-        state = state._replace(U=jnp.column_stack((state.U, *scalars)), out=jnp.zeros(4+len(scalars)))
-        src = jnp.pad(src, ((0, 0), (0, len(scalars))))
-        diagnose = jax.jit(turbulent_diagnostics, static_argnames=("model", "cooling", "geometry"))
+        state, src = turbulent_initial(state, src, r, model)
     if moving_budgets:
         start = int(jnp.count_nonzero(src[:, 0]))
         state = state._replace(moving=budgets.initial(x, state.U[:, :4], start, gravity, cooling, reference, geometry=geometry))
@@ -243,29 +235,12 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                                     parent=_refinement):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
-        q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
-        snapshot = dict(edges=state.x, q=q, U=state.U[:, :4], shell_radiated=state.rad,
-                        outward=state.out[:4], force=state.force, steps=state.steps,
-                        substeps=state.substeps, retries=state.retries,
-                        contact=tracer_contact(state.x, q[:, 3], geometry=geometry), advance_seconds=seconds)
-        if face_budgets:
-            snapshot["inner_flux"] = state.budgets[0]
-            if not off:
-                snapshot["launch_flux"] = state.budgets[1]
-        if moving_budgets:
-            snapshot.update(budgets.snapshot(state.moving, state.x, state.U[:, :4], vc, rout, geometry=geometry))
+        snapshot = gas_snapshot(state, gravity, geometry, seconds)
+        q = snapshot["q"]
         if outer_contact:
             snapshot["outer_contact_face"] = int(fitted_face(state.t, state.x, q))
         if model is not None:
-            rho, v, p, wind = q.T
-            X = state.U[:, 4]/state.U[:, 0]
-            L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
-            mixing = diagnose(p/rho, rho, v, X, state.x, centers(state.x, geometry), model, wind,
-                              L, cooling if model.entrainment else None, geometry=geometry)
-            snapshot.update(jax.device_get(mixing))
-            snapshot["turbulent_outward"] = state.out[4]
-            if model.length_growth:
-                snapshot["turbulent_length_outward"] = state.out[5]
+            snapshot.update(turbulent_snapshot(state, q, model, cooling, geometry))
         if clouds is not None:
             snapshot.update(multiphase.snapshot(state, q, clouds))
         snapshots.append(snapshot)
@@ -371,6 +346,22 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes, *, pa
             if checkpoint is not None:
                 save(checkpoint, i, stop, host, seconds, crossings[drained:])
             yield host, seconds
+
+
+def gas_snapshot(state, gravity, geometry, seconds):
+    """Diffuse gas fields and cumulative fluxes on the current mesh."""
+    q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
+    gas = dict(edges=state.x, q=q, U=state.U[:, :4], shell_radiated=state.rad,
+               outward=state.out[:4], force=state.force, steps=state.steps,
+               substeps=state.substeps, retries=state.retries, advance_seconds=seconds,
+               contact=tracer_contact(state.x, q[:, 3], geometry=geometry))
+    if state.budgets is not None:
+        gas["inner_flux"] = state.budgets[0]
+        if len(state.budgets) == 2:  # A control has only the inner boundary.
+            gas["launch_flux"] = state.budgets[1]
+    if state.moving is not None:
+        gas.update(budgets.snapshot(state.moving, state.x, gas["U"], *gravity, geometry=geometry))
+    return gas
 
 
 def snapshot_data(times, rows, src, cfl, seconds, peaks):
