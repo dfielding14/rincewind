@@ -51,7 +51,7 @@ For prescribed fractions this mapping is exact for the mean transmission of the 
 
 ## A limit from covering and recombinations
 
-How faint can the direct beam get, even if the sizes of the neutral cores are unknown? The function `hydrogen_floor` gives a **lower bound** on mean photon transmission integrated over the supplied bands. It assumes that hydrogen is the only absorber and is in stationary balance. It does not apply to arbitrary fixed ion fractions, an ionization front sweeping up neutral gas, or additional opacity from dust, helium or metals.
+How faint can the direct beam get, even if the sizes of the neutral cores are unknown? The function `hydrogen_floor` gives a **lower bound** on mean photon transmission integrated over the supplied bands. It assumes that hydrogen is the only absorber and source of free electrons and is in local stationary balance. It does not apply to arbitrary fixed ion fractions, an ionization front sweeping up neutral gas, or additional opacity from dust, helium or metals.
 
 Consider one cell. Measure all photon rates per steradian as fractions of the initial stellar rate per steradian. Each absorbed photon ionizes one atom. Neither phase can absorb more photons than it would recombine if fully ionized. The maximum rates $R_h$ and $R_c$ follow by integrating $\alpha n_{\rm H}^2 r^2\,dr$ through the cell, with a factor of cloud volume fraction for $R_c$. Here $\alpha$ is the recombination coefficient and $n_{\rm H}$ is the hydrogen density **inside** the phase. Divide both integrals by the stellar rate per steradian.
 

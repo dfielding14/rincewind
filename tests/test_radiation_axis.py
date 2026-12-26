@@ -99,3 +99,10 @@ class AxisTransmission(unittest.TestCase):
         broad = hydrogen_floor(data, UNITS, [13.6, 1000.], [1.e50])
         edge = hydrogen_floor(data, UNITS, [13.6, 13.61], [1.e50])
         self.assertEqual(broad, edge)
+
+    def test_correlated_screens_can_leave_no_clear_rays(self):
+        data = wind()
+        data["cold_classes"] *= 2.  # Twice as many clouds of the same size.
+        args = (data, UNITS, BINS, .01*STARS)
+        self.assertEqual(hydrogen_floor(*args, poisson=False), 0.)
+        self.assertGreater(hydrogen_floor(*args), .17)
