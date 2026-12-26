@@ -44,9 +44,38 @@ class AtomicData(unittest.TestCase):
                                    rtol=1.e-15, atol=1.e-300)
         np.testing.assert_array_equal(f[0], [1., 0., 1., 0., 0.])
         self.assertTrue(np.all(f[-1, [1, 4]] > .99))
+        np.testing.assert_array_equal(equilibrium(T, nH=.02, photo=0.), f)
+
+    def test_hydrogen_photoionization_balance(self):
+        # At 100 K impact ionization is negligible. Solve
+        # photo*(1-x) = alpha*nH*x² for the ionized fraction x.
+        nH = .03
+        T = np.full(4, 100.)
+        photo = np.zeros((4, 3))
+        photo[:, 0] = [1.e-100, 1.e-16, 1.e-12, 1.e-6]
+        a = rates(T)[1][:, 0]*nH/photo[:, 0]
+        x = 2/(1+np.sqrt(1+4*a))
+        f = equilibrium(T, nH=nH, photo=photo, helium=0.)
+        np.testing.assert_allclose(f[:, 1], x, rtol=1.e-13)
+        np.testing.assert_allclose(f[:, 0], a*x*x, rtol=1.e-13)
+
+    def test_helium_supplies_electrons(self):
+        T = [100., 1.e4, 2.e4, 1.e6]
+        nH = np.array([2., .7, .001, .05])
+        photo = np.array([1.e-12, 2.e-12, 3.e-13])
+        f = equilibrium(T, nH=nH, photo=photo, helium=.08)
+        ne = (nH*(f[:, 1] + .08*(f[:, 3]+2*f[:, 4])))[:, None]
+        ci, rec = rates(T)
+        np.testing.assert_allclose(f[:, [0, 2, 3]]*(ne*ci+photo),
+                                   f[:, [1, 3, 4]]*ne*rec, rtol=1.e-14)
+        np.testing.assert_allclose(f[:, :2].sum(axis=1), 1., rtol=1.e-15)
+        np.testing.assert_allclose(f[:, 2:].sum(axis=1), 1., rtol=1.e-15)
 
     def test_invalid_inputs(self):
         for x in ([], [0., 1.], -1., np.nan, np.inf, [[1.]]):
             for fn in (rates, cross_sections):
                 with self.assertRaises(ValueError):
                     fn(x)
+        for nH, photo in [(None, 1.), (0., 0.), (1., -1.), (1., np.nan)]:
+            with self.assertRaises(ValueError):
+                equilibrium(1.e4, nH=nH, photo=photo)

@@ -80,14 +80,48 @@ def rates(temperature):
     return impact, recombination
 
 
-def equilibrium(temperature):
-    """Collisional ionization equilibrium fractions, shape (cells, 5).
-
-    At balance the ratio of adjacent populations is impact/recombination.
-    The electron density cancels. Normalize H and He independently.
-    """
-    impact, recombination = rates(temperature)
-    h, he, he_plus = (impact/recombination).T
+def _populations(ratios):
+    """Normalize the adjacent-stage ratios separately for H and He."""
+    h, he, he_plus = ratios.T
     h0 = 1/(1+h)
     he0 = 1/(1+he+he*he_plus)
     return np.column_stack((h0, h0*h, he0, he0*he, he0*he*he_plus))
+
+
+def equilibrium(temperature, *, nH=None, photo=None, helium=.1):
+    """Ionization equilibrium fractions (cells, 5) at fixed temperature (K).
+
+    With no radiation, electron density cancels and the ratio of adjacent
+    populations is impact/recombination. For a prescribed field, provide
+    nH in nuclei/cm³, photo in s⁻¹ per ion (cells, 3) and helium = nHe/nH.
+    Solve for the electron density from charge neutrality. The radiation
+    field stays fixed even if these fractions would change the opacity.
+    """
+    impact, recombination = rates(temperature)
+    if photo is None:
+        return _populations(impact/recombination)
+    nH = np.broadcast_to(_positive(nH, "hydrogen densities"), (len(impact),))
+    photo = np.broadcast_to(np.asarray(photo, float), impact.shape)
+    if (np.ndim(helium) or not 0 <= helium < np.inf
+            or not np.all(np.isfinite(photo) & (photo >= 0))):
+        raise ValueError("Need nonnegative finite helium abundance and photoionization rates")
+    photo_per_h = photo/nH[:, None]
+
+    def infer(charge):
+        # charge = ne/nH. The extra coefficient is the photo rate / ne.
+        f = _populations((impact + photo_per_h/charge[:, None])/recombination)
+        return f, f[:, 1] + helium*(f[:, 3] + 2*f[:, 4])
+
+    # As ne rises, each adjacent-stage ratio and the inferred charge can
+    # only fall. The charge inferred at full ionization thus bounds the
+    # solution from below. Cells with zero inferred charge stay neutral.
+    hi = np.full(len(impact), 1.+2*helium)
+    _, lo = infer(hi)
+    lo = np.where(lo > 0., lo, hi)
+    for _ in range(52):
+        # Bisect in log space to resolve even very weakly ionized gas.
+        mid = np.sqrt(lo)*np.sqrt(hi)
+        f, charge = infer(mid)
+        lo = np.where(charge > mid, mid, lo)
+        hi = np.where(charge <= mid, mid, hi)
+    return f
