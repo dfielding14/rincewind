@@ -6,7 +6,11 @@ A galactic wind sweeps up gas as it expands. Does that gas cool into a thin shel
 
 Rincewind solves the equations of hydrodynamics along a radial flow tube. By default the tube is a full sphere. The wind can expand into uniform gas or into a cooling inflow under gravity. In the first example we enable heat conduction and concentrate cells at both edges of the cold shell. The JAX solver uses double precision.
 
-Start with the example below. To vary the wind's opening angle, drive turbulent heat transport, inject cold clouds or calculate spectra from saved winds, see [Choose a model for a wind](docs/models.md). Two short investigations use [Chandra measurements of M82](docs/m82.md) and [absorption by clouds of different sizes](docs/cloud-scale.md).
+Start with the example below. To vary the wind's opening angle, drive turbulent heat transport, inject cold clouds or calculate spectra from saved winds, see [Choose a model for a wind](docs/models.md). Try one of three short investigations.
+
+- [Can a spherical wind explain the temperature profile of M82?](docs/m82.md)
+- [Can clouds of different sizes give identical dynamics but different spectra?](docs/cloud-scale.md)
+- [How much of a wind can we see in Hβ?](docs/balmer.md)
 
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
