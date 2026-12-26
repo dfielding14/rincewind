@@ -62,6 +62,8 @@ The [original arrays](turbulence.md#numerics-and-diagnostics) retain their names
 
 Use the moving contact **heat integral** to compare transport. It includes any physical conduction. Inspect the instantaneous face powers and count open faces to distinguish changes in the flux law from changes in shock separation. A large diffusivity or a large bound can coexist with negligible heat exchange. Vary cell count, shell target and timestep before drawing conclusions about a radiative shell. A closed energy budget alone gives no evidence of convergence.
 
+When hot shocked gas borders a cold shell, compare the original mesh with the experimental [outer contact fit](outer-contact.md). Run the [entropy audit](entropy.md) on a companion wind without heat transport to check for numerical cooling at this interface.
+
 ## Restart and refine
 
 Use a separate checkpoint folder for each configuration. The default model keeps the original six parameter names and five checkpoint columns. Experimental models record all coefficients in `turbulence_names` and `turbulence_parameters`. Only evolving the length adds a sixth column, $ML$. The four gas columns in snapshot `U` and the gas budgets have the same meaning in every run.

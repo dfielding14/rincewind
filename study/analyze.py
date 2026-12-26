@@ -219,12 +219,13 @@ def read_case(path):
     base = (inputs, m0, run["parcel_edges"].astype(np.float64, copy=False).tobytes() if parcels else None)
     stats["precursor_cells"] = int(run.get("precursor_cells", 0))
     stats["shell_cells"] = float(run.get("shell_cells", 0.))
+    stats["outer_contact"] = bool(run.get("outer_contact", False))
     # Compare active mesh targets per cell across resolutions. The cooling
     # length target affects the grid only with Field-length refinement.
     cooling_cells = float(run["cooling_cells"]) if run["field_cells"] else 0.
     model = (energy, stats["speed"], stats["fp"], bool(run["fixed"]),
              float(run["field_cells"])/n, cooling_cells/n,
-             stats["precursor_cells"]/n, stats["shell_cells"]/n) if energy else ()
+             stats["precursor_cells"]/n, stats["shell_cells"]/n, stats["outer_contact"]) if energy else ()
     return dict(stats=stats, base=base, model=model, parcels=parcels, contact=contact,
                 shock=shock, injected=run["injection"][2]*end, dp=(momentum[-1]-momentum[0])/m0)
 

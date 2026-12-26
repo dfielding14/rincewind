@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import brentq
 
+from .outer_contact import propose as fit_contact
 from .physics import COLD, GAMMA
 from .radial import centers, volumes
 
@@ -308,7 +309,8 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
 
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
-                 *, precursor_cells=0, launch_radius=None, shell_target=0., geometry=None):
+                 *, precursor_cells=0, launch_radius=None, shell_target=0., outer_contact=False,
+                 gravity=None, geometry=None):
     """Follow the wind tracer until a radiative shell exposes its inner edge."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
@@ -316,7 +318,13 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     start = x0[k] if launch_radius is None else launch_radius
     rout = x0[-1]
 
-    def motion(t, x, q):
+    if outer_contact and geometry is not None:
+        raise ValueError('outer_contact requires a spherical mesh')
+    if outer_contact and (shell_target < 4 or field_cells or gravity is None or cooling is None
+                          or transport is not None or focus is not None):
+        raise ValueError("outer_contact needs the cooling shell mesh and the hydro gravity parameters")
+
+    def motion(t, x, q, *, fitted_face=False):
         c = x[k]
         bulk, speed, tau = follow_contact(x, q, start, geometry=geometry)
         if field_cells or shell_target:
@@ -326,6 +334,13 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             second, formed, focus_start = 0., False, k
         if focus is not None:
             desired = focus(desired, focus_start)
+        if outer_contact:
+            ref = ambient(centers(x)) if callable(ambient) else ambient
+            _, a, b, shock = shell_bounds(q, ref, cooling.cutoff, ns)
+            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity)
+            if fitted_face:
+                return jnp.where(fit.weight[fit.face] > 0., fit.face, -1)
+            desired = fit.target
 
         # Stretch each side with the contact. Relax the spacing independently.
         # A timestep <= tau prevents the central face crossing either buffer.
@@ -345,6 +360,8 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             fast = jnp.clip((desired-x)/shock_tau, -limit, limit)
             adjust = jnp.where((x > x[k+gap]) & use, fast, adjust)
         w = jnp.where((x > rsrc) & (x < rout), w + adjust, 0.)
+        if outer_contact:
+            w = fit.velocity(w)
         horizon = jnp.where(formed, tau/32, tau/4) if field_cells else tau
         if precursor_cells:
             horizon = jnp.minimum(horizon, .5*shock_tau)

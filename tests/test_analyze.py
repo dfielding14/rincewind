@@ -182,8 +182,8 @@ class Analysis(unittest.TestCase):
             self.assertFalse(same_case(reference, read_case(path)), key)
 
     def test_match_turbulence_and_scale_only_active_mesh_targets(self):
-        def save(name, n, shell, model, *, wind=True):
-            run = dict(archive(n, wind), field_cells=0., cooling_cells=16., shell_cells=shell,
+        def save(name, n, shell, model, *, wind=True, fit=False):
+            run = dict(archive(n, wind), field_cells=0., cooling_cells=16., shell_cells=shell, outer_contact=fit,
                        diffusivity=0., subcycle_enabled=False)
             if model is not None:
                 values = model.parameters()
@@ -198,6 +198,7 @@ class Analysis(unittest.TestCase):
         save("other_control", 256, 0, filtered, wind=False)
         save("fine", 512, 24, local)
         save("other_mesh", 512, 12, local)
+        save("other_contact", 512, 24, local, fit=True)
         save("other_model", 512, 24, filtered)
         report = clean(analyze(self.root))
         json.dumps(report, allow_nan=False)
