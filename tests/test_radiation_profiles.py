@@ -33,7 +33,8 @@ class WindRadiation(unittest.TestCase):
     def test_moving_volumes_mixture_and_time_varying_stars(self):
         a = profiles()
         Q = np.stack((self.stars, self.stars*0))
-        b = evolve(a, self.units, self.bins, Q, substeps=3, distributed=True, save_flux=True)
+        b = evolve(a, self.units, self.bins, Q, substeps=3, remap_order=2,
+                   distributed=True, save_flux=True)
         self.assertEqual(b["fractions"].shape, (3, 3, 5))
         assert_allclose(b["fractions"][..., :2].sum(-1), 1., rtol=1.e-13)
         assert_allclose(b["fractions"][..., 2:].sum(-1), 1., rtol=1.e-13)

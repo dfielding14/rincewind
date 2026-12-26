@@ -62,7 +62,8 @@ def shell_source(bins, temperature, luminosity, cooling):
 
 
 def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, rays=2,
-           substeps=1, initial=None, wind=None, reservoir=None, save_flux=False, rtol=1.e-8):
+           substeps=1, remap_order=1, initial=None, wind=None, reservoir=None,
+           save_flux=False, rtol=1.e-8):
     """Postprocess an open wind NPZ or simulate() result without modifying the hydro.
 
     bins are group edges in eV. stars holds photon rates [G] or [Nt-1,G].
@@ -73,10 +74,10 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
     composition. Override each with a five-stage vector, or initial with
     [N,5]. Require inner_flux for a cooling flow with an accreting sink.
 
-    Use substeps to refine the first-order advection and reactions. The
-    cooling spectrum is held fixed over each interval. Positive rays sets
-    the angular order for isotropic shell emission. See docs/radiation.md
-    for inputs, array shapes, budgets and the limitations of snapshots.
+    Use remap_order=2 for limited linear profiles in mass. Use substeps
+    to refine the time integration, which remains first order. The cooling
+    spectrum stays fixed throughout each interval. Positive rays sets the
+    angular order for isotropic shell emission. See docs/radiation.md.
     """
     if not isinstance(substeps, (int, np.integer)) or substeps < 1:
         raise ValueError("substeps must be a positive integer")
@@ -138,7 +139,7 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
             m = (1-f)*mass[i] + f*mass[i+1]
             temp = (1-f)*T[i] + f*T[i+1]
             moved = remap(np.column_stack((x, tracer)), m_old, m, injection*(dt_code/substeps),
-                          sinks[i]/substeps, wind, reservoir)
+                          sinks[i]/substeps, wind, reservoir, order=remap_order)
             moved, tracer = moved[:, :5], moved[:, 5]
             total["advected"] += nuclei*(m[:, None]*moved - m_old[:, None]*x)
             m_old = m
@@ -159,9 +160,9 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
         intervals.append(total)
 
     fractions = np.stack(states)
-    result = dict(t=t*units.time, edges=edges*units.length, energy=energy, nH=nH,
-                  temperature=T, fractions=fractions, helium=units.helium, wind_fraction=np.stack(tracers),
-                  ne=electron_density(fractions, nH, units.helium))
+    result = dict(t=t*units.time, edges=edges*units.length, energy=energy, temperature=T,
+                  nH=nH, fractions=fractions, helium=y, ne=electron_density(fractions, nH, y),
+                  wind_fraction=np.stack(tracers), remap_order=remap_order)
     result.update({key: np.stack([row[key] for row in intervals]) for key in intervals[0]})
     return result
 
@@ -169,6 +170,7 @@ def evolve(data, units, bins, stars, *, cooling=free_free, distributed=False, ra
 def check_budgets(result):
     """Maximum dimensionless photon, energy and ion discrepancies in evolve()."""
     r = result
+
     def error(difference, scale):
         return np.max(np.abs(difference) / np.where(scale > 0, scale, 1.))
 
