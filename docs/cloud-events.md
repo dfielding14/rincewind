@@ -22,8 +22,19 @@ $$
 
 The clouds receive $h_c\,\Delta M$ and the excess is radiated. Momentum and wind tracer follow the usual donor rules. At nonzero slip, the mixing radiation also includes the kinetic energy lost as the incoming gas joins the clouds. These relations fix the temperature and energy for a given transfer. The time to reach $T_c$ still depends on the growth law and the timestep.
 
-## When does the limit apply?
+## What if clouds also experience stripping and drag?
 
 The solver compares stripping and drag heating with the energy scale of condensation, using the initial and midpoint rates summed over all classes. Heating at or below a relative tolerance of $10^{-10}$ counts as negligible. This allows for roundoff in comoving velocities even with slow condensation. The solver still applies the stripping and drag. The limit works with any pure growth prescription, including a cloud moving through gas if stripping and drag are disabled. The mass and energy formulas use $\gamma=5/3$. The [one-shell tests](../tests/test_cloud_events.py) check the stopping mass, temperature, tracer and energy for a single step and eight smaller steps.
 
-The default FB22 calculation and shells with appreciable stripping or drag retain the usual midpoint update. The solver also skips this limit if the cooling cutoff exceeds $T_c$ beyond the temperature tolerance. In that case the mixed layer can stop cooling before the two temperatures coincide. Near these switches or an abrupt change in a custom rate, reduce `step_fraction` and compare integrated transfers. The limit applies only during local exchange. Diffuse cooling and gas expansion can change the temperature separately.
+When several processes compete, estimate how soon the thermal energy above the cloud temperature, $A=M_h(T_h-T_c)/(\gamma-1)$, will run out. Predict the state halfway to that time if it is shorter than the substep. This keeps the midpoint on the active side of the temperature switch.
+
+For the final update, let $G_i,L_i,D_i$ be the trial condensation, stripping and drag impulse of class $i$. Denote the [difference of donor velocities](cloud-sizes.md#how-the-shared-gas-responds) by $w_{i*}$. Subtract the change in hot kinetic and potential energy from the change in total hot energy. The decrease in $A$ is
+
+$$
+A-A'=\sum_i \left[G_i\left(h_h-\frac{T_c}{\gamma-1}\right)
+    -L_i\left(T_c+\frac{w_{i*}^2}{2}\right)-D_iw_{i*}\right].
+$$
+
+If this would exhaust $A$, the solver shortens all three transfers by a common factor in that shell. It recomputes the donor velocities during bisection until $A'$ is zero to the temperature tolerance. This preserves the independent budgets of both phases. The [test with two opposing streams](../tests/test_cloud_events.py) reaches $T_c$ in one step and matches both gross transfers and the radiation in 32 shorter steps to within $0.005\%$.
+
+Both temperature limits apply only to local exchange. The solver skips them if the cooling cutoff exceeds $T_c$ beyond the temperature tolerance. In that case the mixed layer can stop cooling before the two temperatures coincide. Cloud count sources still use the entire substep. Dissolution, diffuse cooling and gas expansion can change the temperature separately. Near a switch or an abrupt change in a custom rate, reduce `step_fraction` and compare integrated transfers.
