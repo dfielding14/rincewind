@@ -4,6 +4,8 @@
 
 Use `--turbulence` to evolve the local strength of turbulent fluctuations and use it to conduct heat in the shocked gas. This is an **experimental one-equation closure**. It replaces the constant `--diffusivity` in that run. Both options default to off.
 
+This page describes the default turbulent closure. See [alternative turbulence models](turbulence-models.md) to vary the instability driver, evolve the eddy length or change the heat flux.
+
 The [model](../rincewind/turbulence.py) combines the instability and eddy scale in [Duffell (2016), equations 7 and 20–37](https://arxiv.org/pdf/1504.02200#page=4) with the mixing conductivity in [El-Badry et al. (2019), equation 21](https://arxiv.org/pdf/1902.09547#page=6). Duffell diffused all conserved densities in a supernova remnant. Here turbulence transports heat and its own intensity. It leaves the gas mass, momentum and wind mass to the Euler solver. This preserves the ambient mass coordinates used for parcel tracking.
 
 ## Try it
@@ -89,6 +91,8 @@ Prescribed conductivity and flux-limited Spitzer conduction use their original s
 
 The [integrator](../rincewind/advance.py) uses the ALE mass flux and donor-cell $X$ in both hydro stages. At fixed shell mass it splits local growth and decay about the exchange step. The backward Euler solve with frozen links returns **integrated face transfers**. The code reapplies the speed bounds, limits each face to half the available donor inventory and limits incoming intensity to half the receiver's remaining capacity. A transfer is subtracted from one neighbor and added to the other. Both ends are insulated. Donor-cell advection and backward Euler exchange are first order. Thermal step rejection, parcel entropy increments and moving-face heat budgets include the turbulent channel.
 
+Clipping the transfer through one face can leave too much outgoing heat through the next. When any transfer is clipped, the solver checks for new extrema within each connected interval of active links. If a bound is violated beyond roundoff, the transfer through each face in that interval is restricted to conservative pairwise averaging for this step. Each neighbor can contribute at most half the cell weight. This prevents new extrema across the interval and suppresses exchange through initially flat faces in that interval for one step. It also protects the variance and evolved length. See the [four-cell counterexample and tests](../tests/test_heat_extrema.py).
+
 This mode disables subcycling because a merged predictor cell could span a shock. The usual moving mesh follows the tracer. `field_cells` requires an independent prescribed or Spitzer conductivity and uses only that physical Field length. The separate [`shell_cells` option](#refine-the-shell-without-adding-conductivity) estimates a cold shell thickness without adding physical conductivity. Neither option directly targets a turbulent Field length.
 
 The extra column in a checkpoint contains $M X$. Restart and conservative cell splitting preserve it. Snapshot `q`, `U`, `source`, `outward` and `residual` retain their original four components. In addition to the coefficient names and values in `turbulence_names` and `turbulence_parameters`, enabled runs include these arrays.
@@ -124,6 +128,7 @@ with np.load("output/turbulent-flow.npz") as a:
     print("Outputs with a shock", np.isfinite(front).sum())
     print("Largest upstream turbulent power", abs(a["turbulent_power"][upstream]).max())
     print("Net contact heat", a["moving_ale"][-1, -1, 7])
+    print("Net heat at the inner shell edge", a["moving_ale"][-1, 2, 7])
     print("Eligible faces by output", (~a["turbulent_blocked"]).sum(axis=1))
     print("Largest moving budget error", max(check_budgets(a).values()))
 ```

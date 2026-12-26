@@ -6,6 +6,15 @@ from pathlib import Path
 import numpy as np
 
 from .checkpoint import atomic
+from .turbulence import Turbulence, model_for
+
+TURBULENT_OPTIONS = {
+    "rt_scale": "RT filter width in ln(radius), zero for local gradients",
+    "length_growth": "Eddy length growth per unit turbulent speed, zero for the inferred length",
+    "length_min": "Minimum evolved eddy length / radius (default 0.003, requires --length-growth)",
+    "length_max": "Maximum evolved eddy length / radius (default 0.3, requires --length-growth)",
+    "entrainment": "Radiative entrainment coefficient, zero for the original heat link",
+}
 
 
 def common_options(parser):
@@ -18,6 +27,9 @@ def common_options(parser):
     parser.add_argument("--diffusivity", type=float, help="El-Badry D in kappa_mix = rho D")
     parser.add_argument("--turbulence", action="store_true",
                         help="Evolve turbulent mixing inside the wind shocks (replaces --diffusivity)")
+    group = parser.add_argument_group("experimental closures with --turbulence")
+    for key, description in TURBULENT_OPTIONS.items():
+        group.add_argument("--"+key.replace("_", "-"), type=float, help=description)
     parser.add_argument("--shell-cells", type=float,
                         help="Target cells per cold shell width with --turbulence, without --field-cells")
     parser.add_argument("--spitzer", type=float, help="Coefficient of T^(5/2) in code units")
@@ -39,6 +51,16 @@ def common_options(parser):
 
 def run_and_save(parser, solve, args, *, table=None):
     """Check both paths before starting an expensive solve or opening a history."""
+    options = {key: args.pop(key) for key in TURBULENT_OPTIONS if key in args}
+    if options:
+        if not args.get("turbulence"):
+            parser.error("Turbulent closure coefficients require --turbulence")
+        if {"length_min", "length_max"} & options.keys() and not options.get("length_growth"):
+            parser.error("Eddy length bounds require positive --length-growth")
+        try:
+            args["turbulence"] = model_for(Turbulence(**options))
+        except ValueError as error:
+            parser.error(str(error))
     path = args.pop("out")
     if path.suffix != ".npz":
         path = Path(str(path)+".npz")

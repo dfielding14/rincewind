@@ -159,12 +159,15 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     gravity = (vc, rout)
     state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
     if model is not None:
-        # The extra checkpoint column stores the mass-weighted Mach variance.
-        # New wind and the outer inflow reservoir supply zero variance.
-        state = state._replace(U=jnp.column_stack((state.U, state.U[:, 0]*model.initial_mach**2)),
-                               out=jnp.zeros(5))
-        src = jnp.pad(src, ((0, 0), (0, 1)))
-        diagnose = jax.jit(turbulent_diagnostics, static_argnums=6)
+        # New wind and the inflow reservoir supply zero variance and length.
+        mass = state.U[:, 0]
+        scalars = [mass*model.initial_mach**2]
+        if model.length_growth:
+            initial = np.clip(model.initial_mach, model.length_min, model.length_max) if model.initial_mach else 0.
+            scalars.append(mass*r*initial)
+        state = state._replace(U=jnp.column_stack((state.U, *scalars)), out=jnp.zeros(4+len(scalars)))
+        src = jnp.pad(src, ((0, 0), (0, len(scalars))))
+        diagnose = jax.jit(turbulent_diagnostics, static_argnames=("model", "cooling"))
     if moving_budgets:
         start = int(jnp.count_nonzero(src[:, 0]))
         state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference))
@@ -207,8 +210,12 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         if model is not None:
             rho, v, p, wind = q.T
             X = state.U[:, 4]/state.U[:, 0]
-            snapshot.update(jax.device_get(diagnose(p/rho, rho, v, X, state.x, centers(state.x), model, wind)))
+            L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
+            snapshot.update(jax.device_get(diagnose(p/rho, rho, v, X, state.x, centers(state.x), model, wind,
+                                                   L, cooling if model.entrainment else None)))
             snapshot["turbulent_outward"] = state.out[4]
+            if model.length_growth:
+                snapshot["turbulent_length_outward"] = state.out[5]
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
@@ -216,7 +223,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if model is not None:
-        result.update(turbulence_parameters=np.asarray(model), turbulence_names=np.asarray(model._fields),
+        params = model.parameters()
+        result.update(turbulence_parameters=np.asarray(params), turbulence_names=np.asarray(model._fields[:len(params)]),
                       shell_cells=shell_cells)
     if _refinement is not None:
         result.update(parent_n=_refinement.origin["n"], parent_sha256=_refinement.origin["sha256"])

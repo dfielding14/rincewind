@@ -84,11 +84,11 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, turbulence
         du, flux, force, *parts = rate(q, edges, area, speed, gravity, reservoir, probes=probes)
         ok = valid(q)
         if turbulence is not None:
-            X = state[:, 4]/state[:, 0]
-            F = advected(flux[:, 0], X, reservoir)
+            scalars = state[:, 4:]/state[:, :1]
+            F = advected(flux[:, :1], scalars, reservoir)
             flux = jnp.column_stack((flux, F))
-            du = jnp.column_stack((du, -jnp.diff(F)))
-            ok &= jnp.all((X >= 0.) & (X <= turbulence.max_mach**2+1.e-12))
+            du = jnp.column_stack((du, -jnp.diff(F, axis=0)))
+            ok &= jnp.all(scalars >= 0.) & jnp.all(scalars[:, 0] <= turbulence.max_mach**2+1.e-12)
         if reservoir is not None and reservoir.thermal is not None:
             du = du.at[:, 2].add(-reservoir.thermal[0])
         return dt*(du+src), dt*flux, dt*force, ok, parts[0] if parts else None
@@ -104,11 +104,14 @@ def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, *, tur
     return _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, None, turbulence)[:-1]
 
 
-def turbulent_step(U, x, dt, gravity, model):
-    """A separate heat channel before/after hydro. The scalar carries no energy."""
+def turbulent_step(U, x, dt, gravity, model, cooling=None):
+    """A separate heat channel before/after hydro. The scalars carry no energy."""
     rho, v, p, wind = primitives(U, x, gravity).T
     T, mass = p/rho, U[:, 0]
-    final, X, H = mix(T, rho, v, U[:, 4]/mass, mass, x, centers(x), dt, model, wind)
+    L = U[:, 5]/mass if model.length_growth else None
+    final, X, H, *length = mix(T, rho, v, U[:, 4]/mass, mass, x, centers(x), dt, model, wind, L, cooling)
+    if length:
+        U = U.at[:, 5].set(mass*length[0])
     return U.at[:, 2].add(-jnp.diff(H)).at[:, 4].set(mass*X), (final-T)/T, H
 
 
@@ -118,14 +121,15 @@ def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probe
     first, loss1, change1, sources1, q1 = thermal_step(
         U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal, probes=probes)
     if turbulence is not None:
-        first, mix1, h1 = turbulent_step(first, x, .5*dt, gravity, turbulence)
+        first, mix1, h1 = turbulent_step(first, x, .5*dt, gravity, turbulence, cooling)
     gas, flux, impulse, ok, parts = hydro_step(first, x, xn, dt, gravity, reservoir, src, probes,
                                                turbulence=turbulence)
     second = gas
     if turbulence is not None:
-        second, mix2, h2 = turbulent_step(gas, xn, .5*dt, gravity, turbulence)
-        ok &= jnp.all((gas[:, 4] >= 0.) & (gas[:, 4] <= gas[:, 0]*(turbulence.max_mach**2+1.e-12)))
-        ok &= jnp.all(jnp.isfinite(second[:, 4]) & (second[:, 4] >= 0.))
+        second, mix2, h2 = turbulent_step(gas, xn, .5*dt, gravity, turbulence, cooling)
+        for cells in (gas, second):
+            ok &= jnp.all(jnp.isfinite(cells[:, 4:]) & (cells[:, 4:] >= 0.))
+            ok &= jnp.all(cells[:, 4] <= cells[:, 0]*(turbulence.max_mach**2+1.e-12))
     final, loss2, change2, sources2, q2 = thermal_step(
         second, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal, probes=probes)
     if turbulence is not None:
