@@ -104,6 +104,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             raise ValueError("Cannot serialize cold_profile for a checkpoint")
         if clouds.mdot and not rin <= clouds.launch_inner*rsrc < clouds.launch_outer*rsrc <= rout:
             raise ValueError("Cloud launch annulus must be inside the domain")
+        if clouds.mdot and any(c.launch_inner*rsrc >= c.launch_outer*rsrc for c in clouds.classes()):
+            raise ValueError("A cloud launch annulus has zero width at this source radius")
         subcycle_enabled = False
     elif cold_profile is not None:
         raise ValueError("cold_profile requires a clouds model")
