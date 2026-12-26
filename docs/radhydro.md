@@ -103,6 +103,20 @@ A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]
 
 The [spherical transport](../rincewind/radhydro/rays.py) sweeps parallel rays in both directions. Each ray stands for an annulus on the sky. Pass `annuli` as a set of impact parameter edges from zero to the last radius. The default places one boundary at each gas edge. An integer such as `annuli=24` selects a smaller grid with extra rays near tangency to the source. For a large wind use fewer annuli, concentrate them near the source, include the source edge and vary the number independently of the gas resolution. Shell volumes are preserved exactly. Averaging a path length *before* taking its exponential introduces angular error where the optical depth varies rapidly.
 
+### When a shell becomes opaque
+
+Neutral gas absorbs light that would otherwise ionize it. The resulting feedback can make iteration slow. For NEI with instantaneous transport, the solver estimates the response of neutral H and the next neutral species, usually He, to predict the next flux. The estimate uses the mean transmission $(1-e^{-\tau})/\tau$ of a radial beam. The full reaction network and angular transfer still have to meet `field_tol`. After an accepted step, the time increment adjusts by the square root of the ratio of the target to the measured change. This reduces repeated rejections near thermal balance.
+
+**A converged radiation field can still give the wrong spectrum.** Check the optical depth of each cell where the lines form. With the input objects and state from a run, the following gives the radial optical depth of the gas in every group.
+
+```python
+p = wind.inputs
+number = gas.ions * p.plasma.weight / p.grid.volume[:, None]
+tau = (number @ p.plasma.sigma) * np.diff(p.grid.edge)[:, None]
+```
+
+In a cold shell, compare the thickness of the emitting ionized layer with the cell width. If most recombinations occur in one cell, refine the gas across that layer and check the line luminosities, even if the shock radius and the absorbed photon count are stable.
+
 ### Light travel time
 
 By default the light adjusts within each gas step. Check that the light-crossing time is short compared with the variability of the sources. `light_travel=True` in NEI evolves an inward and an outward photon count on each segment and follows photons across an empty central cavity. The initial field is the unattenuated background. This option costs storage proportional to shells × annuli × groups.

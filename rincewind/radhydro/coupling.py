@@ -56,14 +56,48 @@ def dark(grid, net, rho, pressure, x, curve):
     return y, field, error, 0
 
 
+def predict_flux(net, column, opacity, y, rates, incident, actual):
+    """Estimate how self-shielding will change the next radiation iterate.
+
+    For an incident beam crossing a uniform layer the mean flux scales
+    as (1-exp(-tau))/tau. Its negative logarithmic slope is eta. Approximate
+    the response of each abundant neutral by a two-state atom. Only the
+    next guess changes. The full network and rays still set the residual.
+    """
+    tau = column[:, None]*opacity
+    eta = jnp.where(tau < 1.e-4, tau*(.5-tau/12.),
+                    1.-tau/jnp.expm1(jnp.clip(tau, 1.e-4, 700.)))
+    flux = actual
+    # Neutral H and the next neutral, usually He. H I and H II come first.
+    for i in range(min(2, len(net.nuclei))):
+        neutral = 2*i
+        sigma = net.sigma[neutral]
+        share = (y[:, neutral]*net.weight[neutral])[:, None]*sigma
+        response = eta*incident*share/jnp.where(opacity > 0., opacity, 1.)
+        # Solve the rank-one feedback across photon groups for this atom.
+        # Bound the inverse near complete absorption, where the neutral
+        # column can be almost exhausted in one chemistry step.
+        denom = jnp.maximum(rates[:, i]-response @ sigma, .005*rates[:, i])
+        gain = ((actual-incident) @ sigma)/denom
+        flux = flux + gain[:, None]*response
+    return jnp.clip(flux, .1*actual, 10.*actual)
+
+
 def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
                 background, stored=None, screen=None):
     """Iterate opacity, emissivity and photo rates to a consistent photon field."""
     ne0, T0 = charge.thermal(net, rho, pressure, x)
     at0 = charge.interval(net.logT, T0)
     transient = options.mode == "nei"
+    predict = transient and stored is None
     frequency = 1/dt if transient else 1.e-40
     up = ne0[:, None] * charge.linear(net.impact, at0)
+    if predict:
+        column = rho*jnp.diff(grid.edge)
+        neutral = slice(0, 3, 2)
+        once = slice(1, 4, 2)
+        alpha = charge.linear(net.alpha[:, once], at0)
+        dark_rate = frequency+up[:, neutral]+ne0[:, None]*alpha
 
     def other(population, at):
         if net.exchange is None:
@@ -114,14 +148,32 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
                         lambda: pair)
                     updated = (*mixed, updated[2])
                 memory = pair, residual
+        if predict:
+            # Distributed sources can respond differently from a beam.
+            # Back off if the measured field residual starts to grow.
+            trust = jnp.ones_like(error)
+            if memory is not None:
+                _, previous, trust = memory
+                trust = jnp.where((count >= 6) & (error > previous), .5*trust, trust)
+
+            def guess():
+                rate = dark_rate + rates[0][:, neutral] + rates[1][:, neutral]
+                if extra is not None:
+                    rate += extra[0][:, neutral]+extra[1][:, once]
+                total = opacity if screen is None else opacity + screen/rho[:, None]
+                trial = predict_flux(net, column, total, y, rate, incident, field.flux)
+                return (1.-trust)*field.flux + trust*trial
+
+            slow = (count >= 2) & (error > options.field_tol)
+            memory = jax.lax.cond(slow, guess, lambda: field.flux), error, trust
         return y, field, error, updated, memory, count
 
     def repeat(previous):
         _, light, _, extra, memory, count = previous
-        return iterate(light.flux, extra, count+1, memory)
+        return iterate(memory[0] if predict else light.flux, extra, count+1, memory)
 
     first = iterate(flux, other(x, at0), 1)
-    limit = 20 if transient else 1200
+    limit = 60 if transient else 1200
 
     def again(y):
         return (y[2] > options.field_tol) & (y[-1] < limit)

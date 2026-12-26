@@ -8,16 +8,18 @@ import jax
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from rincewind.radhydro import AdvanceError, Wind, columns, gas, hydrogen, intensity, plasma
+from rincewind.radhydro import AdvanceError, Wind, columns, coupling, gas, hydrogen, intensity, plasma
 from rincewind.radiation.atoms import EV, K_B
 
 
-def absorber(energy=13.6):
-    """Pure hydrogen with photoionization alone, to isolate the energy cost."""
+def absorber(energy=13.6, alpha=0.):
+    """Pure hydrogen. Optional recombinations emit below the modeled band."""
     rates = dict(Z=[1], abundance=[1.], atomic_weight=[1.], logT=[2., 8.],
                  energy=[energy], threshold=[13.6, 0.], sigma=[[1.e-18], [0.]],
-                 impact=np.zeros((2, 2)), recombination=np.zeros((2, 2)))
-    return plasma(rates, np.zeros((2, 2, 2)))
+                 impact=np.zeros((2, 2)), recombination=[[0., alpha], [0., alpha]])
+    emission = np.zeros((2, 2, 2))
+    emission[:, 1, -1] = alpha*13.6*EV
+    return plasma(rates, emission)
 
 
 RADII = np.linspace(0., 3.e18, 7)
@@ -56,6 +58,51 @@ class RadiationHydrodynamics(unittest.TestCase):
         self.assertGreater(q["temperature"][0], 5.e4)
         self.assertGreater(q["velocity"].max(), 0.)
         self.check_budget(wind, s)
+
+    def test_opaque_shell_loses_one_atom_per_absorbed_photon(self):
+        # Fully ionized source, one partially neutral shell. All stars
+        # illuminate the same annulus. Check the nonlinear chemistry
+        # step before the shell can move or change its column density.
+        edges = [0., 1.e17, 1.e18]
+        w = Wind(edges, edges[1], absorber(), annuli=edges, field_tol=1.e-8)
+        p = w.inputs
+        tau = 1.e4
+        neutral = tau / (p.chords.length[1, 0]*p.plasma.sigma[0, 0])
+        s = w.initial([1., neutral/.01], 1.e4, ions=[[0., 1.], [.01, .99]])
+        rho, _, pressure, _ = gas.primitive_gas(p.grid, s.U).T
+        x = s.ions / s.U[:, :1]
+        dt = 1.e8
+        solve = jax.jit(coupling.illuminated, static_argnames=("options",))
+        for photons_per_atom in (.8, 1., 1.5):
+            stars = np.array([photons_per_atom*neutral*p.grid.volume[1]/dt])
+            y, _, error, _ = solve(p.grid, p.plasma, p.chords, w.options,
+                                    rho, pressure, x, s.flux, dt, stars, p.background)
+            remaining = float(y[1, 0]/x[1, 0])
+            absorbed = photons_per_atom * -np.expm1(-tau*remaining)
+            self.assertLessEqual(error, w.options.field_tol)
+            assert_allclose(1.-remaining, absorbed, rtol=1.e-8)
+
+    def test_opaque_distributed_source_stays_in_balance(self):
+        # Light originating *inside* a thick source responds differently
+        # to opacity than incident light. Perturb a known equilibrium.
+        n, neutral, alpha = 100., .005, 2.6e-13
+        radius = 4./(n*neutral*1.e-18)
+        edges = [0., radius, 2.*radius]
+        w = Wind(edges, radius, absorber(alpha=alpha), annuli=edges)
+        p = w.inputs
+        s = w.initial([n, 1.e-13], 1.e4, ions=[[neutral, 1.-neutral], [0., 1.]])
+        rho, _, pressure, _ = gas.primitive_gas(p.grid, s.U).T
+        x = s.ions/s.U[:, :1]
+        k = (x*p.plasma.weight*rho[:, None]) @ p.plasma.sigma
+        unit = coupling.rays.transport(p.chords, k, p.grid.source[:, None], p.background)
+        flux = unit.path/p.grid.volume[:, None]
+        rec = n*(1.-neutral)*alpha
+        stars = rec*(1.-neutral)/(neutral*1.e-18*flux[0])
+        solve = jax.jit(coupling.illuminated, static_argnames=("options",))
+        y, _, error, _ = solve(p.grid, p.plasma, p.chords, w.options, rho, pressure,
+                                x, flux*stars*1.00001, .1/rec, stars, p.background)
+        self.assertLessEqual(error, w.options.field_tol)
+        assert_allclose(y[0, 0], neutral, rtol=1.e-6)
 
     def test_short_pulse_is_resolved_and_restartable(self):
         # The gas crossing time exceeds the entire pulse.

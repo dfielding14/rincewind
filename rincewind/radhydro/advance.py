@@ -85,7 +85,10 @@ def trial(p, opt, s, dt):
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
     good &= jnp.all(gas.primitive_gas(g, U)[:, 2] > 0.)
-    cap = dt*jnp.minimum(2., .85*opt.change/jnp.maximum(change, 1.e-30))
+    # Near thermal balance, taking the full ratio can alternate between
+    # doubling the step and rejecting it. Dampen the response in log dt.
+    ratio = .85*opt.change/jnp.maximum(change, 1.e-30)
+    cap = dt*jnp.minimum(2., jnp.sqrt(ratio))
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
