@@ -29,7 +29,19 @@ def drag(drift, sigma):
     return speed, np.copysign(axial, drift)
 
 
-def release(coords=EXAMPLE, *, area=1 / 3, heat=True, packed=0.64, rtol=1e-8, samples=0):
+def release(
+    coords=EXAMPLE,
+    *,
+    area=1 / 3,
+    heat=True,
+    packed=0.64,
+    rtol=1e-8,
+    samples=0,
+    log_temp=5.5,
+    abundance=None,
+    cold_rate=6.0,
+    nfrag=10000,
+):
     """Evolve the same launch with freely drifting cloudlets until failure.
 
     area multiplies mass transfer at the warm–cold surface. Setting heat=False
@@ -39,12 +51,15 @@ def release(coords=EXAMPLE, *, area=1 / 3, heat=True, packed=0.64, rtol=1e-8, sa
     """
     host = load_hosts()[HOST]
     gravity, sfr = host["vcirc"] ** 2, host["sfr"] * MSYR
-    r0, tw = 1000 * host["r50_kpc"], TC * 10**1.5
+    z = host["Zcool"] if abundance is None else abundance
+    if not (log_temp > 4 and z > 0 and cold_rate >= 0 and nfrag >= 1):
+        raise ValueError("Invalid temperatures, abundance, heat loss or cloudlet count")
+    r0, tw = 1000 * host["r50_kpc"], TC * 10 ** (log_temp - 4)
     h, c, u, dispersion, radius, exposure, _ = coords
     h, c, exposure = 10**h, 10**c, 10**exposure
     w = 9 * c * TC / tw
     rg0 = 10**radius * exposure
-    rc0 = rg0 * (0.1 / 10000) ** (1 / 3)
+    rc0 = rg0 * (0.1 / nfrag) ** (1 / 3)
     variance = (dispersion * u) ** 2
     power_group = (w + c) * (0.5 * u * u + 2.5 * variance) + 2.5 * (w * tw + c * TC)
     th = (POWER - power_group) / (h * (2.5 + 5 / 6 * 1.5**2))
@@ -59,7 +74,6 @@ def release(coords=EXAMPLE, *, area=1 / 3, heat=True, packed=0.64, rtol=1e-8, sa
     ):
         raise ValueError("Invalid three-stream launch")
     v = 1.5 * sqrt(5 * th / 3)
-    z = host["Zcool"]
     start = np.zeros(19)
     start[:12] = [h, w, c, v, u, u, th, variance, variance, 2.0, z, z]
     p0 = h * th / v + (w * tw + c * TC) / u
@@ -95,7 +109,7 @@ def release(coords=EXAMPLE, *, area=1 / 3, heat=True, packed=0.64, rtol=1e-8, sa
         loss = np.maximum(0.0, hhe + pair(metal) * heavy)
         factor = mass * r * PC * nh / (MH * 1e15 * speed)
         Ha = 3.56e-25 / 0.93
-        rad = factor * np.array([loss[0], loss[1], 6 * Ha])
+        rad = factor * np.array([loss[0], loss[1], cold_rate * Ha])
 
         # Neighboring parcels have correlated velocity fluctuations.
         d = speed[:2] - speed[1:]
@@ -253,6 +267,7 @@ def release(coords=EXAMPLE, *, area=1 / 3, heat=True, packed=0.64, rtol=1e-8, sa
             mass=y[:3],
             speed=y[3:6],
             theta_hot=y[6],
+            temp_w=10.0**log_temp,
             variance=y[7:9],
             metal=y[9:12],
             upper_41=y[18],

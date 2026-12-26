@@ -96,6 +96,19 @@ for seed in (15831, 34439):
 print(diagnostics(np.concatenate(chains)))
 ~~~
 
+For the default model the largest split $\widehat R$ was 1.0008, including log likelihood. The smallest bulk and tail effective sample sizes were 5,977 and 2,498. To predict the 1193 Å flux, continue with
+
+~~~python
+states = np.concatenate(chains).reshape(-1, len(model.names))
+idx = np.random.default_rng(61729).choice(len(states), 2048, replace=False)
+samples = states[idx]
+window = model.uv.line == 1193
+flux = [model.predict(x)[1][window].mean() for x in samples]
+print(np.quantile(flux, [.05, .5, .95]))
+~~~
+
+We find **0.408, 0.523 and 0.671** for the model flux at these percentiles. The posterior median exposure is 0.0051. Weight each sample by its exposure to give a prior uniform in exposure and the median moves to 0.062. The inferred group size also shifts. The 1193 Å line helps select these winds. When we refit the fully exposed model excluding that line, the predicted mean relative flux is **0.935 ± 0.128** including measurement uncertainty, far above the measured 0.432. This comparison depends on the assumed velocities, line profiles and continuum.
+
 Repeat with `JointFit(full=True)` to expose the entire envelope and refit the wind. Set `area=1/3` for stronger mass exchange. Set `cold_rate=0` for exact radiative balance in the cold gas. The fit defaults are $\psi=0.10$, $T_w=10^{5.5}$ K, mixing coefficient $a=0.03$, drag coefficient 0.5, and net cold losses six times the intrinsic cold Hα luminosity. That last choice approximates fixed-temperature gas at the higher nebular abundance illuminated by young stars. It assumes photoionization supplies all H ionizations and part of the thermal power. Independently calculated net losses can be passed to `Envelope.solve(net_cooling=...)`.
 
 The prior is uniform in each listed coordinate, subject to the physical and numerical cuts below.

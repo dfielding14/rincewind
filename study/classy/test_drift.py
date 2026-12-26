@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 
 from .drift import drag, release
+from .drift_check import silicon_limit
 from .steady import HERE
 
 
@@ -46,6 +47,31 @@ class Release(unittest.TestCase):
             self.assertLess(state["upper_41"], 0.21)
             np.testing.assert_allclose(state["upper_41"], fine["upper_41"], rtol=1e-5)
             np.testing.assert_allclose(state["error"], 0.0, atol=1e-7)
+
+    def test_uv_lower_limit(self):
+        wind = release(area=0.0, heat=False, samples=81)
+        observed, floor = silicon_limit(wind)
+        self.assertAlmostEqual(observed, 0.43164, places=4)
+        self.assertAlmostEqual(floor, 0.98974, places=4)
+        self.assertGreater(silicon_limit(wind, damping=False)[1], floor)
+        self.assertAlmostEqual(silicon_limit(wind, alt=True)[1], floor)
+
+    def test_changing_temperature(self):
+        wind = release(
+            area=0.03,
+            heat=False,
+            packed=0.8,
+            samples=41,
+            log_temp=5.25,
+            abundance=0.288,
+            cold_rate=0.83,
+            nfrag=1000,
+        )
+        p = wind["profile"]
+        self.assertAlmostEqual(p["temp_w"], 10**5.25)
+        self.assertAlmostEqual(p["mass"][1, 0] / p["mass"][2, 0], 9 / 10**1.25)
+        self.assertAlmostEqual(p["metal"][1, 0], 0.288)
+        np.testing.assert_allclose(wind["error"], 0.0, atol=1.0e-7)
 
 
 if __name__ == "__main__":

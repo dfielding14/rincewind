@@ -19,6 +19,7 @@ With the [cooling table](README.md) in place, run the Python calculation and tes
 
 ~~~sh
 python -m study.classy.drift
+python -m study.classy.drift_check
 python -m unittest study.classy.test_drift
 ~~~
 
@@ -35,11 +36,35 @@ for area in (1/3, 0.03, 0.0):
 
 Try replacing `EXAMPLE` with draws from the default joint fit. Keep repeat states in the sample. The release diagnostic uses the default host, launch Mach number, temperature, cloud count and outer exchange coefficient. It accepts the seven parameters in the same order as `JointFit()`. The last parameter controls Si II absorption and has no effect on these dynamics. Evolving those launches with new forces **tests an assumption of the fit**. Their weights come from the original constrained problem.
 
+For a wind at the lower nebular abundance try `log_temp=5.25, abundance=0.288, cold_rate=0.83` in `release`. Use `nfrag` to change the number of fragments. The first argument should come from a wind fit with the same assumptions. Supply `samples=481` to save a radial profile in the returned dictionary.
+
 ## Follow two gas parcels
 
 Both start at 270 pc. Compute each flight time $t_i(r)=\int dr/u_i$. At the earlier of the two arrival times at a given radius, find where the slower parcel has reached. Divide the separation by the group radius at the warm parcel. Stop when the separation reaches one radius. Individual clouds near the boundary can leave much sooner. This calculation tracks mean velocities and does not follow a distribution of individual orbits.
 
 For the luminosity ceiling integrate up to the larger of the two radii. Grant both slow phases the $10^4$ K recombination coefficient and the maximum $n_e n_p=[p/(2 k_B T)]^2$ allowed by thermal pressure. The result `upper_41` is an intrinsic luminosity in $10^{41}$ erg/s. Compare with 2.29, the lower limit for a spherical wind after relaxing the assumptions on calibration, distance and seeing. The diagnostic makes no extrapolation through the region where the envelope no longer surrounds the absorbers.
+
+## Can those same groups make the Si II wing?
+
+In the last three rows of the table, even a maximally favorable allocation of silicon gives a minimum transmitted flux of **0.998, 0.992 and 0.990**. COS measures **0.432** relative to a red reference. The group breaks up long before much of the absorbing material can reach the observed blueshifts.
+
+~~~python
+from study.classy.drift import release
+from study.classy.drift_check import silicon_limit
+
+wind = release(area=0.03, heat=False, samples=481)
+print(silicon_limit(wind))   # observed flux and lower bound on wind flux
+~~~
+
+[The calculation](drift_check.py) gives every elemental silicon atom, in both warm and cold phases, to **each** transition in the [1193 Å blend](NESTED.md). Thus the same atom can count toward absorption from both levels. For each shell, transition and COS wavelength separately, choose the most favorable projected speed between zero and the radial speed. Include the thermal and random velocities, natural line widths and COS resolution. Average the silicon column over the near-UV image.
+
+For any optical depth $\tau$, Jensen's inequality gives
+
+$$
+\langle \exp(-\tau)\rangle\ge \exp(-\langle \tau\rangle).
+$$
+
+The average includes the stars, the Gaussian velocity distribution and the instrumental response. Summing the maximum contributions to the mean optical depth and exponentiating gives a lower bound on the flux. Resolving saturated clouds along individual sightlines would raise the flux. Dividing by a reference transmission of at most one can only raise it too. Extra absorption from other gas, emission in the reference window, different velocity statistics or an atypical sightline can change the comparison. Check numerical accuracy by doubling the number of shells.
 
 ## Three streams and two surfaces
 
