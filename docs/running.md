@@ -176,3 +176,26 @@ The `bubble` command offers `--checkpoint DIR`. Give each run its own directory 
 At 65,536 cells and 1,600 parcels each checkpoint takes about 4 MB. With 240 output intervals, allow about 1 GB for checkpoints plus the final archive. The solver also holds snapshots in host memory. Fewer frames save memory while parcel events are still checked at each mesh synchronization.
 
 > **Keep the output interval fixed when you restart.** If a single interval takes too long to repeat, set `--checkpoint-minutes` to save the work between outputs.
+
+## Refining a checkpoint
+
+Start a separate run from any completed, numbered `bubble` checkpoint. For example, split each of the 96 cells at $t=0.28$ in the run above into two cells and advance to $t=0.35$.
+
+```sh
+.venv/bin/python -m rincewind.refine output/restart/00020.npz \
+    --n 192 --end .35 --frames 5 --checkpoint output/fine-restart \
+    --checkpoint-minutes 15 --out output/fine.npz
+```
+
+```python
+from rincewind.refine import refine
+
+fine = refine("output/restart/00020.npz", n=192, end=.35, frames=5,
+              checkpoint="output/fine-restart", checkpoint_minutes=15)
+```
+
+* Use a larger integer multiple of the original cell count. The new run inherits the wind, cooling, transport, parcel labels and budget settings. The four mesh targets `--field-cells`, `--cooling-cells`, `--inflow-cells` and `--precursor-cells` scale by that multiple. Disabled targets stay off. Override individual targets to vary mesh size and local resolution separately.
+* Keep the parent checkpoint and its `setup.txt`. For a run with parcels, also keep all earlier numbered files to recover the crossing history. A timer save partway to an output and the final analysis archive cannot seed refinement. If the package or JAX version changed, check that the physics and state layout are compatible before passing `--allow-code-change` (`allow_code_change=True` in Python). The new directory records both versions and hashes of the parent setup and checkpoint.
+* `--end` is absolute. `--frames` counts intervals **after** the split. To resume, repeat the refinement command with the same parent. To extend, keep $(t_{\rm end}-t_{\rm split})/N_{\rm frames}$ fixed and choose a fresh archive name.
+
+Each original face stays in place at the split. The [remap](../rincewind/refine.py) divides each cell into equal radial widths and partitions mass, radial momentum, wind mass and accumulated radiation by spherical volume. It conserves total energy including gravity and gives all children of each cell the same specific internal energy. The change in the sampling of the potential can shift temperature slightly. Allow the flow and shock finder to adjust before measuring a signal. **To test the origin of an oscillation, branch before its onset.** Refinement cannot recover structure already lost on the coarse grid.

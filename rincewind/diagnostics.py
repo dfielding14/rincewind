@@ -11,8 +11,9 @@ def source_balance(run):
     stored = run["U"][:, :n].sum(axis=1)
     losses = run["shell_radiated"][:, :n].sum(axis=1)
     # Both fluxes point to larger radii. The source includes gravitational potential energy.
-    residual = stored-stored[0]-run["t"][:, None]*run["source"]+run["launch_flux"]-run["inner_flux"]
-    residual[:, 2] += losses
+    t, launch, inner = run["t"], run["launch_flux"], run["inner_flux"]
+    residual = stored-stored[0]-(t-t[0])[:, None]*run["source"]+(launch-launch[0])-(inner-inner[0])
+    residual[:, 2] += losses-losses[0]
     # Radial momentum also has geometric and gravitational sources.
     return residual[:, [0, 2, 3]], losses
 

@@ -36,14 +36,16 @@ with np.load("output/fast.npz") as a:
 
 At the cutoff a shell can have zero instantaneous emissivity after radiating most of its heat. The difference between outputs retains that energy. Locate shell $i$ between faces $i$ and $i+1$ at **both** ends of the interval. Gas can cross moving faces, so a shell index follows a region of the mesh. A [parcel label](#follow-the-same-ambient-gas) follows ambient mass.
 
+An archive from [checkpoint refinement](running.md#refining-a-checkpoint) contains only the finer profiles, beginning at the absolute time `t[0]` of the split. `parent_n` and `parent_sha256` identify the original resolution and checkpoint. Steps, radiative losses, boundary integrals and parcel events include the coarse history. Wall time and conservation residuals start at the split. The first shock sample is masked until the finder confirms a shock on the new grid. If a shell is already present at the first snapshot, use the parent run to date its formation.
+
 ## Close the budgets
 
-Each component of `outward` is the time integral of the outer flux minus the inner flux. Accretion removes mass from the domain and contributes **positively** to `outward[:, 0]`. Write $E$ and $p_r$ for the sums of columns 2 and 1 of `U` over the grid. The [discrete balances](../rincewind/wind.py) give
+Each component of `outward` is the time integral of the outer flux minus the inner flux. Accretion removes mass from the domain and contributes **positively** to `outward[:, 0]`. Write $E$ and $p_r$ for the sums of columns 2 and 1 of `U` over the grid and $\Delta$ for changes since the first snapshot. The [discrete balances](../rincewind/wind.py) give
 
 $$
 \begin{aligned}
-E(t)-E(0) &= t S_E - E_{\mathrm{outward}} - E_{\mathrm{rad}}, \\
-p_r(t)-p_r(0) &= t S_p - p_{\mathrm{outward}} + I_{\mathrm{geom+grav}}.
+\Delta E &= \Delta t\, S_E - \Delta E_{\mathrm{outward}} - \Delta E_{\mathrm{rad}}, \\
+\Delta p_r &= \Delta t\, S_p - \Delta p_{\mathrm{outward}} + \Delta I_{\mathrm{geom+grav}}.
 \end{aligned}
 $$
 
@@ -52,12 +54,12 @@ $$
 ```python
 with np.load("output/fast.npz") as a:
     total = U.sum(axis=1)
-    error = total - total[0] - t[:, None] * a["source"] + a["outward"]
-    error[:, 1] -= a["force"]
-    error[:, 2] += radiated
+    error = total - total[0] - (t-t[0])[:, None] * a["source"] + (a["outward"]-a["outward"][0])
+    error[:, 1] -= a["force"]-a["force"][0]
+    error[:, 2] += radiated-radiated[0]
     np.testing.assert_allclose(error, a["residual"], atol=1e-12)
     print("Maximum absolute errors", np.abs(error).max(axis=0))
-    print("Radiated / injected", radiated[-1] / (t[-1] * a["injection"][2]))
+    print("Radiated / injected", (radiated[-1]-radiated[0]) / ((t[-1]-t[0]) * a["injection"][2]))
 ```
 
 By $t=0.7$ the wind has supplied $0.700$ energy units and the gas has radiated $0.291$, or about 42%. Compare each error with the terms in its balance. A small error relative to the energy of the halo can still be large compared with the energy supplied by a weak wind.
@@ -249,7 +251,7 @@ with np.load("output/parcels/flat-wind.npz") as w, np.load("output/parcels/flat-
     print("Delayed mass in M0", dm[delayed].sum())
 ```
 
-The ambient momentum on the grid is $p_{\mathrm{amb}}=\sum_i(m_i-m_{{\mathrm{w}},i})v_i$. Subtracting each run's initial value removes small differences between the two starting meshes. Pressure, gravity and boundary fluxes all change this momentum.
+The ambient momentum on the grid is $p_{\mathrm{amb}}=\sum_i(m_i-m_{{\mathrm{w}},i})v_i$. Subtracting each run's initial value removes small differences between the two starting meshes. Pressure, gravity and boundary fluxes all change this momentum. For matched refined runs, `dp` measures the change since the split. Use `excess - excess[0]` to measure radiation over the same interval.
 
 The wind can change how much gravitational energy the inflow releases. The excess radiation can then exceed the injected mechanical energy. Measuring the power retained by the bubble requires the energy fluxes and pressure work at its moving boundaries.
 

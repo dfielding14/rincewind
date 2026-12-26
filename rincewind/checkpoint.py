@@ -27,13 +27,16 @@ def atomic(path, overwrite=True):
     partial.replace(path)
 
 
+def code_digest():
+    return sha256(b"".join(path.read_bytes() for path in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()
+
+
 def claim(folder, *, end=None, frames=None, checkpoint_minutes=None, progress=None, history=None, **setup):
     """Keep one run per folder. It may get longer, but its other options and its code may not change."""
     if history is not None:
         raise ValueError("A checkpointed run cannot write a step history")
     folder = Path(folder)
-    code = b"".join(path.read_bytes() for path in sorted(Path(__file__).parent.glob("*.py")))
-    setup.update(code=sha256(code).hexdigest(), jax=jax.__version__)
+    setup.update(code=code_digest(), jax=jax.__version__)
     lines = {f"{key} = {json.dumps(value, default=lambda array: array.tolist())}" for key, value in setup.items()}
     record = folder/"setup.txt"
     if not record.exists():
