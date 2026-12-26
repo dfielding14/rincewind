@@ -13,6 +13,7 @@ import numpy as np
 from . import checkpoint as files
 from .bubble import R_in, R_star, R_t, bubble
 from .cli import run_and_save
+from .geometry import from_run
 from .physics import potential
 from .radial import centers, primitives, volumes
 
@@ -30,21 +31,21 @@ def subdivide(x, factor):
     return edges
 
 
-def split_cells(edges, U, rad, gravity):
-    """Piecewise constant gas in spherical shells with conservative total energy."""
+def split_cells(edges, U, rad, gravity, geometry=None):
+    """Piecewise constant gas in tube cells with conservative total energy."""
     shape = (len(U), -1)
-    volume = np.asarray(volumes(edges)).reshape(shape)
+    volume = np.asarray(volumes(edges, geometry)).reshape(shape)
     weights = volume/volume.sum(axis=1, keepdims=True)
     child = U[:, None, :]*weights[..., None]
     # Splitting E by volume alone converts changes in M Phi into a spurious
     # temperature gradient. Use a common specific gas energy in each family.
-    phi = np.asarray(potential(jnp.asarray(centers(edges)), *gravity)).reshape(shape)
+    phi = np.asarray(potential(jnp.asarray(centers(edges, geometry)), *gravity)).reshape(shape)
     child[..., 2] += child[..., 0]*(phi-(weights*phi).sum(axis=1, keepdims=True))
     return child.reshape(-1, 4), (weights*rad[:, None]).ravel()
 
 
-def check_gas(state, gravity):
-    q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
+def check_gas(state, gravity, geometry=None):
+    q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
     if (not np.isfinite(q).all() or not np.all(q[:, ::2] > 0)
             or q[:, 3].min() < -1.e-10 or q[:, 3].max() > 1+1.e-10
             or not np.isfinite(state.rad).all() or not np.all(state.caps > 0)
@@ -65,6 +66,10 @@ def read_setup(folder):
         setup = dict(branch["parent_setup"], parcel_edges=None, face_budgets=False,
                      moving_budgets=False, code=setup["code"], jax=setup["jax"])
     setup.pop("refined_from", None)
+    geometry = from_run(setup)
+    if geometry is not None:
+        setup = {k: v for k, v in setup.items() if not k.startswith("geometry_")}
+        setup["geometry"] = geometry
     return setup, sha256(text).hexdigest()
 
 
@@ -108,7 +113,7 @@ class Refinement:
                 yield z["events"]
         yield self.events
 
-    def restore(self, like, gravity, observe):
+    def restore(self, like, gravity, observe, *, geometry=None):
         # The checkpoint is a flattened JAX tree. Check its layout against
         # the expected parent sizes before interpreting optional fields.
         old = self.origin["n"]
@@ -120,11 +125,11 @@ class Refinement:
                 for a, b in zip(leaves, self.leaves)):
             raise ValueError("Checkpoint state layout does not match the recorded options")
         state = jax.tree.unflatten(tree, self.leaves)
-        check_gas(state, gravity)
-        U, rad = split_cells(self.edges, state.U, state.rad, gravity)
+        check_gas(state, gravity, geometry)
+        U, rad = split_cells(self.edges, state.U, state.rad, gravity, geometry)
         caps = np.repeat(state.caps, self.factor)/self.factor**2
         state = jax.device_put(state._replace(x=self.edges, U=U, rad=rad, caps=caps))
-        check_gas(state, gravity)
+        check_gas(state, gravity, geometry)
         if state.moving is not None:
             # The old cuts are still exact faces, including the launch cut.
             state = state._replace(moving=state.moving._replace(faces=state.moving.faces*self.factor))
