@@ -1,4 +1,4 @@
-"""Blue-wing column measurements and cold outflow rates for a spherical wind."""
+"""Blue-wing column measurements and cold outflow rates."""
 
 import numpy as np
 from scipy.constants import Julian_year, m_p
@@ -88,23 +88,30 @@ def thin_shell_rates(velocity_edges, dnh_dv, *, radius_kpc, omega=4*np.pi, X=.75
                   mass_per_length @ (u*(u**2 + h2)))
 
 
-def snapshot_rates(run, *, units, radius_kpc, frame=-1, omega=4*np.pi):
+def snapshot_rates(run, *, units, radius_kpc, frame=-1, omega=None, view="spherical"):
     """Compare local cold outward rates with the ideal central-ray estimate.
 
     local gives instantaneous advective rates at shell centers (radius_kpc
-    in the result). projected integrates each rate against R₀ dr/r² over
-    the entire mesh, where R₀ is the supplied radius_kpc. The integral is
-    exact for constant cold density and bulk velocity in each shell. Both
-    use the same keys and units as thin_shell_rates. See docs/inference.md.
+    in the result). projected applies thin_shell_rates to the ideal unbroadened
+    column from the whole mesh, using radius_kpc and omega. In a sphere
+    omega defaults to 4π and selects a sector for both outputs. In a tube
+    specify view='axis' and an assumed omega for projected. local always
+    covers the full tube. See docs/inference.md and docs/projections.md.
     """
+    s = snapshot(run, frame, cloud_class="all")
+    s.check_view(view)
+    if omega is None:
+        if s.geometry is not None:
+            raise ValueError("Supply an assumed omega for the thin-shell estimate in a tube")
+        omega = 4*np.pi
     _geometry(radius_kpc, omega)
-    s = snapshot(run, frame)
+    area = omega*s.position**2 if s.geometry is None else s.geometry.area(s.position)
     u = np.maximum(0., s.vc)*units.velocity_cms
-    # The mesh stores mass integrated over 4π, even when selecting a sector.
-    density = s.cold_U[:, 0]/s.volume
-    mdot = omega*s.position**2*density*(units.mass_g/units.length_cm)*u
-    local = _rates(mdot, mdot*u, mdot*u**2)
-    # The area factor r² cancels inside the integral, even at the origin.
-    weight = (radius_kpc/units.length_kpc)*np.diff(s.x)/s.position**2
+    density = s.cold_U[..., 0]/s.volume
+    mdot = area*density*(units.mass_g/units.length_cm)*u
+    # Sum outward moments before merging streams with different speeds.
+    local = _rates(mdot.sum(axis=0), (mdot*u).sum(axis=0), (mdot*u**2).sum(axis=0))
+    # The estimator weights density by path length. Remove the local area.
+    weight = omega*(radius_kpc/units.length_kpc)*np.diff(s.x)/area
     projected = {k: weight @ v for k, v in local.items()}
     return dict(radius_kpc=s.position*units.length_kpc, local=local, projected=projected)

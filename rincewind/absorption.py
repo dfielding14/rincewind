@@ -54,9 +54,10 @@ def _rays(s, impact, source, order, speed, width):
     if not source:
         yield impact, 1.
         return
-    populated = s.radius > 0
+    populated = np.any(s.radius > 0, axis=0)
     faces = s.x[np.r_[populated, False] | np.r_[False, populated]]
-    at_face = np.maximum(np.r_[abs(speed), 0.], np.r_[0., abs(speed)])
+    fastest = np.max(abs(speed), axis=0)
+    at_face = np.maximum(np.r_[fastest, 0.], np.r_[0., fastest])
     knots = np.unique(np.r_[0., np.minimum(source, faces)])
     x, weight = np.polynomial.legendre.leggauss(order)
     for a, b in zip(knots[:-1], knots[1:]):
@@ -83,7 +84,7 @@ def _rays(s, impact, source, order, speed, width):
 
 
 def _sightline(s, impact, speed, width, background):
-    """Shell index, path length, radius and Doppler shift at quadrature nodes."""
+    """Class and cell indices, path length, radius and Doppler shift."""
     z = np.sqrt(np.maximum(0., (s.x-impact)*(s.x+impact)))
     faces = z
     if impact and z[-1] > 0:
@@ -98,17 +99,20 @@ def _sightline(s, impact, speed, width, background):
         faces = np.union1d(z, more[(more > z[0]) & (more < z[-1])])
     mid, dz = .5*(faces[1:]+faces[:-1]), np.diff(faces)
     shell = np.searchsorted(z[1:], mid)
-    use = (dz > 0) & (s.radius[shell] > 0)
+    # Each class on the ray sees the same geometry but has its own speed.
+    cloud, use = np.nonzero((dz > 0) & (s.radius[:, shell] > 0))
     # Three-point Gauss-Legendre rule along each segment.
+    cloud = np.repeat(cloud, 3)
     shell = np.repeat(shell[use], 3)
     half = .5*dz[use, None]
     pos = (mid[use, None] + half*np.array([-np.sqrt(.6), 0., np.sqrt(.6)])).ravel()
     length = (half*np.array([5/9, 8/9, 5/9])).ravel()
     radius = np.hypot(impact, pos)
-    v = -speed[shell]*pos/radius
+    v = -speed[cloud, shell]*pos/radius
     if background:
-        return np.tile(shell, 2), np.tile(length, 2), np.tile(radius, 2), np.r_[v, -v]
-    return shell, length, radius, v
+        cloud, shell = np.tile(cloud, 2), np.tile(shell, 2)
+        length, radius, v = np.tile(length, 2), np.tile(radius, 2), np.r_[v, -v]
+    return (cloud, shell), length, radius, v
 
 
 def _smooth(values, sigma):
@@ -130,20 +134,26 @@ def _bin_average(edges, grid, values):
 
 def absorption(run, velocity_edges, *, units, line, ion_per_h, frame=-1, impact_kpc=0.,
                source_radius_kpc=0., background=False, b_turb_kms=0., sigma_cl_kms=0.,
-               sigma_inst_kms=0., X=.75, mu=.62, ray_order=8, samples_per_b=16):
+               sigma_inst_kms=0., X=.75, mu=.62, ray_order=8, samples_per_b=16,
+               view="spherical"):
     """Model one isolated line in the cold phase of a coupled wind snapshot.
 
     Supply a Transition, observables.Units, km/s bin edges and the number of
-    absorbers per H nucleus (scalar or per shell). Outflows on the near side
-    are blueshifted. Average over a centered uniform disk or use one impact
-    parameter. Set background=True to include the far side as well.
+    absorbers per H nucleus (scalar, per cell or per class and cell).
+    Outflows on the near side are blueshifted. In a sphere, average over a
+    centered uniform disk or use one impact parameter. Set background=True
+    to include the far side. For tubes, view='axis' assumes a single near-
+    side central ray aligned with the flow. See docs/projections.md.
 
     Return bin-averaged normalized flux, true column profiles before instrument
     smoothing, H-column-weighted radial moments, geometric covering and EW.
     See docs/absorption.md for conventions and approximations.
     """
     edges = bin_edges(velocity_edges, "velocity_edges")
-    s = snapshot(run, frame)
+    s = snapshot(run, frame, cloud_class="all")
+    s.check_view(view)
+    if view == "axis" and (impact_kpc or source_radius_kpc or background):
+        raise ValueError("view='axis' requires a central near-side pencil ray")
     abundance = np.broadcast_to(np.asarray(ion_per_h, float), s.vc.shape)
     if np.any(abundance < 0.) or not np.isfinite(abundance).all():
         raise ValueError("ion_per_h must be nonnegative and finite")
@@ -161,7 +171,7 @@ def absorption(run, velocity_edges, *, units, line, ion_per_h, frame=-1, impact_
     b = np.sqrt(2*mass_ratio*s.cloud_temperature*units.velocity_kms**2 + b_turb_kms**2)
     column_width = np.hypot(b, np.sqrt(2.)*sigma_cl_kms)
     h_unit = X*units.mass_g/(MP_G*units.length_cm**2)
-    mass, count = s.cold_U[:, 0], s.cold_U[:, 4]
+    mass, count = s.cold_U[..., 0], s.cold_U[..., 4]
     hits_per_length = np.pi*s.radius**2*count/s.volume
     h_per_length = h_unit*mass/s.volume
     diameter_ion = 2*s.radius*(s.q[:, 2]/s.cloud_temperature)*h_unit*abundance
@@ -181,10 +191,11 @@ def absorption(run, velocity_edges, *, units, line, ion_per_h, frame=-1, impact_
     nh = nion = mean_hits = covering = 0.
     for p, w in _rays(s, impact_kpc/units.length_kpc, source_radius_kpc/units.length_kpc,
                       ray_order, speed, column_width):
-        shell, dz, r, v = _sightline(s, p, speed, column_width, background)
-        hits = dz*hits_per_length[shell]
-        h = dz*h_per_length[shell]
-        ion = h*abundance[shell]
+        ix, dz, r, v = _sightline(s, p, speed, column_width, background)
+        hits = dz*hits_per_length[ix]
+        h = dz*h_per_length[ix]
+        ion = h*abundance[ix]
+        tau = tau0[ix]
         nh += w*h.sum()
         nion += w*ion.sum()
         mean_hits += w*hits.sum()
@@ -197,12 +208,12 @@ def absorption(run, velocity_edges, *, units, line, ion_per_h, frame=-1, impact_
             moments += w*np.array([h[j], ion[j], h[j]*r[j], h[j]*r[j]**2]) @ prob
             center = (v[j, None]-grid[0])/dv
             index = np.rint(center).astype(int) + offsets
-            local = tau0[shell[j], None]*np.exp(-((index-center)/samples_per_b)**2)
+            local = tau[j, None]*np.exp(-((index-center)/samples_per_b)**2)
             depth = hits[j, None]*_decrement(local)
             valid = (index >= 0) & (index < size)
             effective += np.bincount(index[valid], weights=depth[valid], minlength=size)
         # Gaussian random cloud velocities average the single-cloud decrement.
-        # The Poisson generating function then gives the mean ray transmission.
+        # All classes contribute to the Poisson exponent on this ray.
         loss += w*(-np.expm1(-_smooth(effective, sigma_cl_kms/dv)))
     depth = np.clip(_bin_average(edges, grid, _smooth(loss, sigma_inst_kms/dv)), 0., 1.)
     h, ion, r1, r2 = moments

@@ -2,7 +2,9 @@
 
 # What rate does a blue absorption wing measure?
 
-A cloud pulse can leave the launch region and still produce a blue wing. Even with a perfect column measurement, the inferred rate then stays positive while the current launch rate can be zero. In an ideal central sightline the measurement combines the instantaneous outflow at **all** radii, with weight $R_0\,dr/r^2$.
+A cloud pulse can leave the launch region and still produce a blue wing. Even with a perfect column measurement, the inferred rate then stays positive while the current launch rate can be zero. In a spherical wind the ideal central sightline combines the instantaneous outflow at **all** radii, with weight $R_0\,dr/r^2$.
+
+This page derives the spherical estimate for one cloud population. For a changing area or multiple cloud speeds, see [projection assumptions and examples](projections.md).
 
 [Xu, Fielding et al. (2026), §II.3](https://arxiv.org/html/2605.01105v1#S2.SS3) fit three summaries of the cool hydrogen column profile in a steady wind model. Their Eq. 1 estimates outflow rates from the full profile. Use [inference.py](../rincewind/inference.py) to make both measurements in a time-dependent [cloud run](multiphase.md) and compare with its actual radial flow.
 

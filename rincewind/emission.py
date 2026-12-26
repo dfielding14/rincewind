@@ -1,4 +1,4 @@
-"""Optically thin emission from one spherical wind snapshot. See docs/emission.md."""
+"""Intrinsic powers and spherical projections of optically thin emission."""
 
 import jax.numpy as jnp
 import numpy as np
@@ -19,10 +19,16 @@ def _parameter(value, shape, name, upper=np.inf):
     return a
 
 
-def _shell_luminosity(run, s, units, model, mix, hot, cold):
+def _class_powers(run, s, units, model, mix_fraction, hot_fraction, cold_emissivity):
+    """Powers per (class, component, cell). Store the hot power just once."""
+    if not isinstance(units, Units):
+        raise TypeError("units must be a rincewind.observables.Units instance")
+    mix = _parameter(mix_fraction, s.vc.shape, "mix_fraction", 1.)
+    hot = _parameter(hot_fraction, (len(s.q),), "hot_fraction", 1.)
+    cold = _parameter(cold_emissivity, s.vc.shape, "cold_emissivity")
     rho, vh, p, _ = s.q.T
     Th, Tc = p/rho, s.cloud_temperature
-    L = np.zeros((3, len(rho)))
+    L = np.zeros((len(s.vc), 3, len(rho)))
     if np.any(mix) or np.any(hot):
         table = np.asarray(run["cooling"])
         cooling = Cooling(*table.T) if len(table) else None
@@ -31,21 +37,34 @@ def _shell_luminosity(run, s, units, model, mix, hot, cold):
                 model = Clouds.from_run(run)
             if model.temperature != Tc:
                 raise ValueError("model.temperature must match cloud_temperature")
-            r = rates(jnp.asarray(s.q), jnp.asarray(s.cold_U), model, cooling,
+            C = s.cold_U if "cold_classes" in run else s.cold_U[0]
+            r = rates(jnp.asarray(s.q), jnp.asarray(C), model, cooling,
                       volume=jnp.asarray(s.volume), position=jnp.asarray(s.position),
                       time=jnp.asarray(s.time))
             # Instantaneous limit of the energy loss in multiphase.exchange.
             specific = GAMMA/(GAMMA-1)*(Th-Tc) + .5*(vh-s.vc)**2
-            L[0] = mix*np.asarray(r.grow)*specific*units.luminosity_erg_s
+            L[:, 0] = mix*np.asarray(r.grow)*specific*units.luminosity_erg_s
         if np.any(hot) and cooling is not None:
             active = Th > cooling.cutoff*(1+TEMPERATURE_RTOL)
-            L[1] = hot*s.volume*rho**2*np.where(active, cooling(Th), 0.)*units.luminosity_erg_s
+            L[0, 1] = hot*s.volume*rho**2*np.where(active, cooling(Th), 0.)*units.luminosity_erg_s
     # The shell-averaged density is diluted. Use the occupied volume M/rho_cl.
-    cloud_volume = np.where(s.radius > 0., s.cold_U[:, 0]*Tc/p, 0.)
-    L[2] = cold*cloud_volume*units.length_cm**3
+    cloud_volume = s.cold_U[..., 0]*Tc/p
+    L[:, 2] = cold*cloud_volume*units.length_cm**3
     if not np.isfinite(L).all() or np.any(L < 0.):
         raise ValueError("Nonfinite or negative shell luminosity")
     return L
+
+
+def shell_luminosity(run, *, units, frame=-1, mix_fraction=1., hot_fraction=0.,
+                     cold_emissivity=0., model=None):
+    """Intrinsic erg/s per (component, cell) for a sphere or tube.
+
+    Rows give mixing, diffuse hot and cold power, with all cloud classes
+    included. See emission for parameter definitions. No projection is made.
+    """
+    s = snapshot(run, frame, cloud_class="all")
+    return _class_powers(run, s, units, model, mix_fraction, hot_fraction,
+                         cold_emissivity).sum(axis=0)
 
 
 def _cube_difference(a, b):
@@ -113,19 +132,20 @@ def _project(edges, impact, velocity, power, speed, sigma):
     aperture = np.zeros((3, len(impact)-1))
     outside_aperture, outside_velocity = np.zeros((2, 3))
     v, index = np.unique(abs(velocity), return_inverse=True)
-    for k in np.flatnonzero(np.any(power > 0., axis=0)):
+    total = power.sum(axis=0)
+    for k in np.flatnonzero(np.any(total > 0., axis=0)):
         a, b = edges[k:k+2]
         n = min(len(impact)-1, np.searchsorted(impact, b))
         if not n:
-            outside_aperture += power[:, k]
+            outside_aperture += total[:, k]
             continue
         p = np.minimum(impact[:n+1, None], b)
         fraction = _angular_cdf(a, b, p, 1.)
         ring = np.maximum(-np.diff(fraction, axis=0), 0.)
-        aperture[:, :n] += power[:, k, None]*ring.T
-        outside_aperture += power[:, k]*max(0., 1.-fraction[0, 0]+fraction[-1, 0])
-        for h in np.flatnonzero(power[:, k]):
-            u, width = abs(speed[h, k]), sigma[h, k]
+        aperture[:, :n] += total[:, k, None]*ring.T
+        outside_aperture += total[:, k]*max(0., 1.-fraction[0, 0]+fraction[-1, 0])
+        for c, h in zip(*np.nonzero(power[:, :, k])):
+            u, width = abs(speed[c, h, k]), sigma[h, k]
             if width:
                 f = _blurred_cdf(a, b, p, fraction, v, u, width)
             elif u:
@@ -136,23 +156,24 @@ def _project(edges, impact, velocity, power, speed, sigma):
             cdf = np.clip(-np.diff(f, axis=0), 0., ring)
             cdf = np.maximum.accumulate(cdf, axis=1)
             signed = .5*cdf[:, index]*np.sign(velocity)
-            image[h, :n] += power[h, k]*np.diff(signed, axis=1)
+            image[h, :n] += power[c, h, k]*np.diff(signed, axis=1)
             missed = ring[:, 0]-(signed[:, -1]-signed[:, 0])
-            outside_velocity[h] += power[h, k]*np.maximum(missed, 0.).sum()
+            outside_velocity[h] += power[c, h, k]*np.maximum(missed, 0.).sum()
     return image, aperture, outside_aperture, outside_velocity
 
 
 def emission(run, impact_edges, velocity_edges, *, units, frame=-1, mix_fraction=1.,
              hot_fraction=0., cold_emissivity=0., mix_velocity=0., sigma_kms=0.,
              redshift=0., model=None):
-    """Synthesize an optically thin position–velocity diagram of a coupled run.
+    """Synthesize an optically thin position–velocity diagram of a spherical run.
 
     Specify physical bin edges in kpc and km/s and the simulation scales with
     Units. Fractions select a share of the instantaneous mixing and diffuse
     cooling luminosities. The default maps the entire mixing power. Cold
     emissivity is an extra power per occupied cloud volume in erg/s/cm³.
     mix_velocity weights the hot speed in the mixing layer (0 for cold).
-    Each accepts one value or one per shell. sigma_kms is a Gaussian standard
+    Each accepts one value or one per shell. The mixing and cold parameters
+    can also vary by (class, shell). sigma_kms is a Gaussian standard
     deviation, broadcastable to (3, n) in component order (mix, hot, cold).
     For user callbacks pass the original Clouds object as model.
 
@@ -162,23 +183,21 @@ def emission(run, impact_edges, velocity_edges, *, units, frame=-1, mix_fraction
     [erg/s/cm²/arcsec²] includes all velocities. Redshift dims both brightness
     outputs. See docs/emission.md for component powers and aperture losses.
     """
-    if not isinstance(units, Units):
-        raise TypeError("units must be a rincewind.observables.Units instance")
     impact = bin_edges(impact_edges, "impact_edges")
     v = bin_edges(velocity_edges, "velocity_edges")
     if impact[0] < 0:
         raise ValueError("impact_edges must be nonnegative")
     if np.ndim(redshift) or not 0 <= redshift < np.inf:
         raise ValueError("redshift must be a finite, nonnegative scalar")
-    s = snapshot(run, frame)
+    s = snapshot(run, frame, cloud_class="all")
+    if s.geometry is not None:
+        raise ValueError("A tube area does not define a sky projection. Use shell_luminosity for intrinsic power")
     n = len(s.q)
-    mix = _parameter(mix_fraction, (n,), "mix_fraction", 1.)
-    hot = _parameter(hot_fraction, (n,), "hot_fraction", 1.)
-    cold = _parameter(cold_emissivity, (n,), "cold_emissivity")
-    w = _parameter(mix_velocity, (n,), "mix_velocity", 1.)
+    w = _parameter(mix_velocity, s.vc.shape, "mix_velocity", 1.)
     sigma = _parameter(sigma_kms, (3, n), "sigma_kms")
-    L = _shell_luminosity(run, s, units, model, mix, hot, cold)
-    speed = units.velocity_kms*np.array([(1.-w)*s.vc+w*s.q[:, 1], s.q[:, 1], s.vc])
+    L = _class_powers(run, s, units, model, mix_fraction, hot_fraction, cold_emissivity)
+    vh = np.broadcast_to(s.q[:, 1], s.vc.shape)
+    speed = units.velocity_kms*np.stack([(1.-w)*s.vc+w*vh, vh, s.vc], axis=1)
     components, aperture, outside_aperture, outside_velocity = _project(
         s.x, impact/units.length_kpc, v, L, speed, sigma)
     image = components.sum(axis=0)
@@ -186,7 +205,7 @@ def emission(run, impact_edges, velocity_edges, *, units, frame=-1, mix_fraction
     factor = 4*np.pi*area*ARCSEC_PER_RADIAN**2*(1.+redshift)**4
     dv = np.diff(v)
     return dict(impact_edges=impact, velocity_edges=v, components=np.array(COMPONENTS),
-                luminosity=image, component_luminosity=components, shell_luminosity=L,
+                luminosity=image, component_luminosity=components, shell_luminosity=L.sum(axis=0),
                 surface_brightness=image/factor[:, None]/dv,
                 spectrum=image.sum(axis=0)/dv, profile=aperture.sum(axis=0)/factor,
                 outside_aperture=outside_aperture, outside_velocity=outside_velocity)

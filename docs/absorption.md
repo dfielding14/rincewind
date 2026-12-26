@@ -33,7 +33,9 @@ In this short run, $N_{\rm H}\simeq 2.7\times10^{17}$ cm$^{-2}$ and only $0.74\%
 
 ## Sightlines and outputs
 
-The default is a pencil ray from the center toward the observer. `impact_kpc` offsets it in the sky plane. Alternatively, `source_radius_kpc` averages parallel rays over a centered, uniformly bright disk in that plane. `background=True` places the source behind the wind so rays cross both hemispheres. Outgoing gas on the near side has **negative** observed velocity. Only the simulated shells contribute. An open `np.load(...)` archive works in place of `run`.
+In a sphere the default is a pencil ray from the center toward the observer. `impact_kpc` offsets it in the sky plane. Alternatively, `source_radius_kpc` averages parallel rays over a centered, uniformly bright disk in that plane. `background=True` places the source behind the wind so rays cross both hemispheres. Outgoing gas on the near side has **negative** observed velocity. Only the simulated shells contribute. An open `np.load(...)` archive works in place of `run`.
+
+For a flow tube, specify `view="axis"` for a central near-side ray. Multiple cloud classes contribute at their own speeds. You can also specify `ion_per_h` per class and cell. See [projection assumptions and examples](projections.md).
 
 | Key | Meaning |
 | --- | --- |

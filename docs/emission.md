@@ -4,6 +4,8 @@
 
 What part of a line comes from gas condensing onto clouds, and where would that light fall on the sky? [`emission`](../rincewind/emission.py) maps one saved frame to annuli and line-of-sight velocity bins. It assumes optically thin, isotropic emission. By default it projects the full cooling power of the mixing layers at the cloud speed. To predict a particular line, supply its share of the cooling power.
 
+For intrinsic power per component and cell, call `shell_luminosity(run, units=units)` from the same module. This works for both spherical winds and flow tubes. Both functions account for multiple cloud classes. See [projection assumptions and examples](projections.md).
+
 ```python
 import numpy as np
 from rincewind.clouds import Clouds

@@ -1,10 +1,11 @@
-"""Physical scales and spherical cloud geometry shared by the spectral models."""
+"""Physical scales and cloud geometry shared by the spectral models."""
 
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
 
+from .geometry import Fluted, SPHERE, from_run
 from .radial import centers, volumes
 
 KPC = 3.0856775814913673e21  # cm
@@ -62,27 +63,58 @@ class Snapshot(NamedTuple):
     volume: np.ndarray
     position: np.ndarray
     time: float
+    geometry: object = None
+
+    def check_view(self, view):
+        """A tube area alone gives no off-axis path lengths or velocities."""
+        if view not in ("spherical", "axis"):
+            raise ValueError("Choose view='spherical' or view='axis'")
+        if self.geometry is not None and view != "axis":
+            raise ValueError("For a flow tube specify view='axis' for a central near-side ray")
 
 
-def snapshot(run, frame=-1):
-    """Read one coupled frame. Empty shells have zero cloud speed and radius."""
+def snapshot(run, frame=-1, *, cloud_class=None):
+    """Read one coupled frame, with zero cloud speed and radius in empty cells.
+
+    For multiple classes supply a zero-based index or cloud_class='all'.
+    'all' keeps a leading class axis on cold_U, radius and vc, even for a
+    single population. Gas and mesh arrays are shared by all classes.
+    """
     if "cold_U" not in run:
         raise ValueError("A coupled run with cold_U is required")
     x = bin_edges(run["edges"][frame], "edges")
     q = np.asarray(run["q"][frame], float)
-    C = np.asarray(run["cold_U"][frame], float)
+    if "cold_classes" in run:
+        C = np.asarray(run["cold_classes"][frame], float)
+    else:
+        C = np.asarray(run["cold_U"][frame], float)[None]
     T = float(run["cloud_temperature"])
     n = len(x)-1
-    if (x[0] < 0 or q.shape != (n, 4) or C.shape != (n, 5) or not 0 < T < np.inf
+    if C.ndim != 3 or not len(C) or C.shape[1:] != (n, 5):
+        raise ValueError("Expected five cold integrals per class and cell")
+    if "cloud_masses" in run and np.size(run["cloud_masses"]) != len(C):
+        raise ValueError("cold_classes must resolve each launch mass")
+    if cloud_class is None:
+        if len(C) != 1:
+            raise ValueError("Choose a cloud_class index or cloud_class='all' for multiple classes")
+        C = C[0]
+    elif isinstance(cloud_class, (int, np.integer)) and 0 <= cloud_class < len(C):
+        C = C[int(cloud_class)]
+    elif cloud_class != "all":
+        raise ValueError("Invalid cloud_class index")
+    if (x[0] < 0 or q.shape != (n, 4) or not 0 < T < np.inf
             or not np.isfinite(q).all() or not np.isfinite(C).all()
-            or np.any(q[:, [0, 2]] <= 0) or np.any(C[:, [0, 4]] < 0)):
+            or np.any(q[:, [0, 2]] <= 0) or np.any(C[..., [0, 4]] < 0)):
         raise ValueError("Invalid shell geometry, gas state or cloud population")
-    M, N = C[:, 0], C[:, 4]
+    M, N = C[..., 0], C[..., 4]
     present = M > 0
     if np.any(present != (N > 0)):
         raise ValueError("Cloud mass and count must both be positive or both be zero")
-    m = np.divide(M, N, out=np.zeros(n), where=present)
-    vc = np.divide(C[:, 1], M, out=np.zeros(n), where=present)
+    m = np.divide(M, N, out=np.zeros_like(M), where=present)
+    vc = np.divide(C[..., 1], M, out=np.zeros_like(M), where=present)
     radius = np.cbrt(3/(4*np.pi)*m*T/q[:, 2])
     t = float(run["t"][frame]) if "t" in run else 0.
-    return Snapshot(x, q, C, T, radius, vc, volumes(x), centers(x), t)
+    tube = from_run(run)
+    if isinstance(tube, Fluted) and tube.factor == 1. and tube.omega == SPHERE:
+        tube = None
+    return Snapshot(x, q, C, T, radius, vc, volumes(x, tube), centers(x, tube), t, tube)
