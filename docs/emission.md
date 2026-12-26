@@ -43,7 +43,7 @@ $$
 - `hot_fraction` ($f_h$, default 0) selects a share of the diffuse cooling loss. It vanishes without cooling or at and below the table cutoff, with a relative tolerance of $10^{-10}$.
 - `cold_emissivity` ($j_c$, default 0) is power per **occupied cloud volume** in erg/s/cm³, integrated over all directions. For an emissivity proportional to density squared, evaluate it at internal cloud density $(P/T_c) M_0/\ell_0^3$. This is an additional source, such as photoionization. Fixed-temperature clouds have no separate radiative loss in the solver. Avoid counting mixing power again here.
 
-Both fractions are in $[0,1]$ and refer to independent reservoirs. For several lines, keep their summed fractions within each reservoir below or equal to one. [Chen et al., §2 and Appendix A](https://arxiv.org/abs/2510.02443) illustrate how line fractions can depend on gas properties. Rincewind supplies no ionization or atomic emissivity tables.
+Both fractions are in $[0,1]$ and refer to independent reservoirs. For several lines, keep their summed fractions within each reservoir below or equal to one. [Chen et al., §2 and Appendix A](https://arxiv.org/abs/2510.02443) illustrate how line fractions can depend on gas properties. For a worked example, use [ionized cloud surfaces](radiation-clouds.md) to [predict Hβ](balmer.md).
 
 The diffuse and cold components move with their respective phases. The mixing speed is $(1-w)v_c+w v_h$ with `mix_velocity` $w\in[0,1]$ (default 0). These power and speed parameters accept a scalar or one value per shell.
 

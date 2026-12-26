@@ -17,6 +17,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
 | What happens when clouds break up or merge? | [Population dynamics](population.md) |
 | Can two winds with identical dynamics have different spectra? | [Launch classes](cloud-sizes.md) and [cloud size](cloud-scale.md) |
+| How much light falls inside an aperture? | [Hβ from ionized clouds](balmer.md) |
 | How do I predict spectra and infer outflow rates? | [Absorption](absorption.md), [emission](emission.md) and [rate estimates](inference.md) |
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |

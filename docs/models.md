@@ -50,7 +50,8 @@ The photons change the predicted ionization and spectra. They do not change the 
 4. [Check conservation](outputs.md#close-the-budgets), then compare resolutions. If a cold layer barely spans a few cells, do not interpret its mass or temperature as a resolved measurement. For a single-fluid wind with heat exchange disabled, the [entropy test](entropy.md) can constrain numerical mixing.
 5. Give the wind physical units and construct an observable. [`Units`](../rincewind/observables.py) takes length in kpc, velocity in km/s and mass in solar masses. `units.to_radiation(X=.75, mu=.62)` passes the same scales to the radiation code. Compare with a measurement through the same aperture and in the same velocity bins.
 
-## Two short investigations
+## Three short investigations
 
 - [Can a narrow outflow explain the Chandra temperature profile of M82?](m82.md) Change the area profile or the viewing angle in [the example](../examples/m82.py).
 - [Can different clouds produce the same wind?](cloud-scale.md) Change the cloud size and two exchange coefficients together in [the example](../examples/cloud_scale.py). Predict the mass, column and line depth before running it.
+- [How much cloud light falls inside an aperture?](balmer.md) Predict the Hβ spectrum while varying the supply of ionizing photons in [the example](../examples/balmer.py).
