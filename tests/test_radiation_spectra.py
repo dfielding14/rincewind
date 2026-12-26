@@ -1,4 +1,4 @@
-"""Independent integrals for the two example photon sources."""
+"""Independent integrals and power budgets for the photon sources."""
 import unittest
 
 import numpy as np
@@ -6,7 +6,7 @@ from scipy.integrate import quad
 from scipy.special import exp1
 
 from rincewind.radiation.atoms import EV, K_B, THRESHOLD
-from rincewind.radiation.spectra import blackbody, centers, free_free, groups
+from rincewind.radiation.spectra import Tabulated, blackbody, centers, free_free, groups
 
 
 class Spectra(unittest.TestCase):
@@ -61,6 +61,29 @@ class Spectra(unittest.TestCase):
         self.assertLess(error[-1], 1.e-4)
         self.assertTrue(np.all(np.array(error[1:]) < .3*np.array(error[:-1])))
 
+    def test_tabulated_power(self):
+        bins = THRESHOLD
+        table = Tabulated(bins, [1.e4, 1.e6], [[.2, 0.], [.4, .6]])
+        L = np.array([10., 50., 20.])
+        power = table(bins, [1.e4, 1.e5, 1.e6], L) * (EV*centers(bins))
+        # At 1.e5 K each group carries 30% of the power and 40% is unmodeled.
+        np.testing.assert_allclose(power, [[2., 0.], [15., 15.], [8., 12.]])
+        np.testing.assert_allclose(L-power.sum(axis=1), [8., 20., 0.], atol=1.e-14)
+
+    def test_table_range(self):
+        bins = THRESHOLD
+        f = [[.2, 0.], [.4, .6]]
+        table = Tabulated(bins, [1.e4, 1.e6], f)
+        with self.assertRaisesRegex(ValueError, "match"):
+            table(bins*2., 1.e5, 1.)
+        for T in (1.e3, 1.e8):
+            with self.assertRaisesRegex(ValueError, "outside"):
+                table(bins, T, 1.)
+            np.testing.assert_array_equal(table(bins, T, 0.), 0.)
+        table = Tabulated(bins, [1.e4, 1.e6], f, extend=True)
+        power = table(bins, [1.e3, 1.e8], [1., 1.]) * (EV*centers(bins))
+        np.testing.assert_allclose(power, f)
+
     def test_invalid_input(self):
         with self.assertRaises(ValueError):
             groups(0)
@@ -70,3 +93,8 @@ class Spectra(unittest.TestCase):
             blackbody(groups(), 0., 1.)
         with self.assertRaises(ValueError):
             free_free(groups(), [1.e6, 1.e5], [1., -1.])
+        with self.assertRaises(ValueError):
+            Tabulated(THRESHOLD, [1.e5, 1.e4], [[.2, .3], [.2, .3]])
+        for row in ([.2], [.5, -.01], [.5, .51], [.2, np.nan]):
+            with self.assertRaises(ValueError):
+                Tabulated(THRESHOLD, [1.e5], [row])
