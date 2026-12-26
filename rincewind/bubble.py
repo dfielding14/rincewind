@@ -53,7 +53,8 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
 def compare(wind, control):
     """Excess losses and radial momentum of ambient gas remaining on the grid."""
     keys = ("sonic", "cooling", "conductivity", "diffusivity", "spitzer", "saturation", "t")
-    if np.any(control["injection"]) or any(not np.array_equal(wind[k], control[k]) for k in keys):
+    if (np.any(control["injection"]) or any(not np.array_equal(wind[k], control[k]) for k in keys)
+            or not np.array_equal(wind.get("turbulence_parameters"), control.get("turbulence_parameters"))):
         raise ValueError("Use a wind-off run with matching inflow, transport and output times")
 
     def ambient_momentum(run):

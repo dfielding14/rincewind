@@ -40,7 +40,7 @@ def split_cells(edges, U, rad, gravity):
     # temperature gradient. Use a common specific gas energy in each family.
     phi = np.asarray(potential(jnp.asarray(centers(edges)), *gravity)).reshape(shape)
     child[..., 2] += child[..., 0]*(phi-(weights*phi).sum(axis=1, keepdims=True))
-    return child.reshape(-1, 4), (weights*rad[:, None]).ravel()
+    return child.reshape(-1, U.shape[1]), (weights*rad[:, None]).ravel()
 
 
 def check_gas(state, gravity):
@@ -112,7 +112,7 @@ class Refinement:
         # The checkpoint is a flattened JAX tree. Check its layout against
         # the expected parent sizes before interpreting optional fields.
         old = self.origin["n"]
-        shapes = dict(x=(old+1,), U=(old, 4), rad=(old,), caps=(old,))
+        shapes = dict(x=(old+1,), U=(old, like.U.shape[1]), rad=(old,), caps=(old,))
         template = like._replace(**{k: np.empty(s) for k, s in shapes.items()})
         leaves, tree = jax.tree.flatten(template)
         if len(leaves) != len(self.leaves) or any(

@@ -130,6 +130,16 @@ class TurbulentFlux(unittest.TestCase):
         self.assertGreater(change[40:].sum(), 0.)
         np.testing.assert_allclose([change[40:].sum(), -change[:40].sum()], heat[40], rtol=1.e-10)
 
+        # Cooling can produce a narrow density spike and pressure deficit
+        # beside the contact. The weakly converging hot gas is far below
+        # sonic relative to the shell. It should still mix into the shell.
+        dense, cool, slow = rho.copy(), T.copy(), v.copy()
+        dense[41], cool[41], slow[41] = 300., .003, .95
+        power, heat, change, _ = solve(cool, dense, slow, wind)
+        self.assertGreater(power[41], 0.)
+        self.assertGreater(heat[40], 0.)
+        np.testing.assert_array_equal(change[upstream], 0.)
+
         # The contact alone must not allow exchange with unshocked gas.
         for field in ("contact", "reverse shock", "forward shock"):
             with self.subTest(missing=field):

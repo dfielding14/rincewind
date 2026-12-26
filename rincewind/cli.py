@@ -16,6 +16,8 @@ def common_options(parser):
     for key in ("end", "cfl", "conductivity"):
         parser.add_argument("--"+key, type=float)
     parser.add_argument("--diffusivity", type=float, help="El-Badry D in kappa_mix = rho D")
+    parser.add_argument("--turbulence", action="store_true",
+                        help="Evolve turbulent mixing inside the wind shocks (replaces --diffusivity)")
     parser.add_argument("--spitzer", type=float, help="Coefficient of T^(5/2) in code units")
     parser.add_argument("--saturation", type=float, nargs="?", const=.3,
                         help="Limit only Spitzer heat flux to 5 phi rho T^(3/2), optional phi (default 0.3)")

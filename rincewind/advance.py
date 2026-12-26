@@ -10,6 +10,7 @@ from .history import record
 from .mesh import shell_bounds
 from .physics import GAMMA, conduct, potential
 from .radial import centers, primitives, rate
+from .turbulence import advected, mix
 
 
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction track budgets moving",
@@ -73,7 +74,7 @@ def valid(q):
             & jnp.all((wind >= -1.e-10) & (wind <= 1.+1.e-10)))
 
 
-def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None):
+def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, turbulence=None):
     """RK2 with mean face area chosen so area * (xn - x) is the swept volume."""
     area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
     speed = (xn-x)/dt
@@ -81,9 +82,16 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None):
     def rhs(state, edges):
         q = primitives(state, edges, gravity)
         du, flux, force, *parts = rate(q, edges, area, speed, gravity, reservoir, probes=probes)
+        ok = valid(q)
+        if turbulence is not None:
+            X = state[:, 4]/state[:, 0]
+            F = advected(flux[:, 0], X, reservoir)
+            flux = jnp.column_stack((flux, F))
+            du = jnp.column_stack((du, -jnp.diff(F)))
+            ok &= jnp.all((X >= 0.) & (X <= turbulence.max_mach**2+1.e-12))
         if reservoir is not None and reservoir.thermal is not None:
             du = du.at[:, 2].add(-reservoir.thermal[0])
-        return dt*(du+src), dt*flux, dt*force, valid(q), parts[0] if parts else None
+        return dt*(du+src), dt*flux, dt*force, ok, parts[0] if parts else None
 
     k1, flux1, impulse1, ok1, p1 = rhs(U, x)
     k2, flux2, impulse2, ok2, p2 = rhs(U+k1, xn)
@@ -91,19 +99,42 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None):
     return .5*(U+(U+k1+k2)), .5*(flux1+flux2), .5*(impulse1+impulse2), ok1 & ok2, parts
 
 
-def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir):
+def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, *, turbulence=None):
     """Uninstrumented one-level update."""
-    return _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, None)[:-1]
+    return _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, None, turbulence)[:-1]
 
 
-def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes):
+def turbulent_step(U, x, dt, gravity, model):
+    """A separate heat channel before/after hydro. The scalar carries no energy."""
+    rho, v, p, wind = primitives(U, x, gravity).T
+    T, mass = p/rho, U[:, 0]
+    final, X, H = mix(T, rho, v, U[:, 4]/mass, mass, x, centers(x), dt, model, wind)
+    return U.at[:, 2].add(-jnp.diff(H)).at[:, 4].set(mass*X), (final-T)/T, H
+
+
+def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes, turbulence=None):
     """Strang splitting on both levels. Cool, conduct, advance hydro, conduct, cool."""
     thermal = None if reservoir is None else reservoir.thermal
     first, loss1, change1, sources1, q1 = thermal_step(
         U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal, probes=probes)
-    gas, flux, impulse, ok, parts = hydro_step(first, x, xn, dt, gravity, reservoir, src, probes)
+    if turbulence is not None:
+        first, mix1, h1 = turbulent_step(first, x, .5*dt, gravity, turbulence)
+    gas, flux, impulse, ok, parts = hydro_step(first, x, xn, dt, gravity, reservoir, src, probes,
+                                               turbulence=turbulence)
+    second = gas
+    if turbulence is not None:
+        second, mix2, h2 = turbulent_step(gas, xn, .5*dt, gravity, turbulence)
+        ok &= jnp.all((gas[:, 4] >= 0.) & (gas[:, 4] <= gas[:, 0]*(turbulence.max_mach**2+1.e-12)))
+        ok &= jnp.all(jnp.isfinite(second[:, 4]) & (second[:, 4] >= 0.))
     final, loss2, change2, sources2, q2 = thermal_step(
-        gas, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal, probes=probes)
+        second, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal, probes=probes)
+    if turbulence is not None:
+        # Bound the combined change even if the two heat fluxes oppose.
+        change1 = change1.at[1].add((1.+change1[1])*abs(mix1))
+        change2 = change2.at[1].add((1.+change2[1])*abs(mix2))
+        sources1 = sources1.at[:, 2].add(jnp.log1p(mix1)+jnp.log1p(mix2))
+        if probes is not None:
+            q1 = q1+(h1+h2)[probes]
     ok &= valid(primitives(gas, xn, gravity)) & valid(primitives(final, xn, gravity)) & jnp.all(jnp.diff(xn) > 0.)
     loss = loss1+loss2
     # In subcycled runs, adding back radiation isolates the conducted heat.
@@ -136,13 +167,14 @@ def cuts(flux, heat, lo, hi):
 
 
 def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, reference, width, observe=None,
-                *, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT):
+                *, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, turbulence=None):
     """Advance to a common time, subcycling the fastest shells when they fit."""
     n = len(src)
     g = 5  # Two RK2 reconstruction stencils and one conduction guard.
     size = width+2*g  # Fine cells including the overlap, excluding the guards.
     source_end = int(jnp.count_nonzero(src[:, 0]))
-    fits = subcycle_enabled and source_end > 0 and n >= source_end+4*g+width
+    # Never form a proxy cell spanning a turbulent contact and its shock guard.
+    fits = turbulence is None and subcycle_enabled and source_end > 0 and n >= source_end+4*g+width
     target = THERMAL_TARGET * (thermal_limit/THERMAL_LIMIT)
     index = jnp.arange(n)
 
@@ -189,12 +221,12 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
 
         def single():
             final, flux, impulse, loss, heat, change, ok, sources, measured = _split_step(
-                U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes)
+                U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes, turbulence)
             cap = target*dt/change.max(0)
             return StepResult(U=final, loss=loss, outward=flux[-1]-flux[0], impulse=impulse.sum(),
                               peaks=change.max(1), caps=cap, substeps=0, retries=0, ok=ok, rows=rows,
                               inner_flux=flux[0], sources=sources if observe else None,
-                              budgets=face_budgets(flux, heat), probes=measured)
+                              budgets=face_budgets(flux[:, :4], heat), probes=measured)
 
         def subcycle():
             # The predictor merges [a, b) into one shell. The fine solve
@@ -293,7 +325,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             track = observe(state.track, t+dt, dt, xn, result.U, inner[3]-inner[0], result.sources)
         moving = None
         if probes is not None:
-            moving = budgets.advance(state.moving, xn, result.U, result.loss, result.probes,
+            moving = budgets.advance(state.moving, xn, result.U[:, :4], result.loss, result.probes,
                                      source_end, gravity, cooling, reference)
         take = State(t=t+dt, x=xn, U=result.U, rad=state.rad+result.loss, out=state.out+result.outward,
                      force=state.force+result.impulse, steps=state.steps+1, substeps=state.substeps+result.substeps,
