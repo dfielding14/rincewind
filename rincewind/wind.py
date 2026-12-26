@@ -74,7 +74,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              diffusivity=0., spitzer=0., saturation=0., turbulence=None,
              rin=.01, rsrc=.04, rout=3., geometry=None, n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, shell_cells=0.,
-             outer_contact=False,
+             outer_contact=False, inner_contact=False,
              perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf, _refinement=None,
@@ -92,6 +92,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     moving tracer without requiring an independent conductivity.
     outer_contact=True additionally follows a detached material interface
     at the outer cold edge using a fitted mesh velocity.
+    Add inner_contact=True to test both contacts and update each selected
+    face velocity at both hydro stages.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
     face_budgets records cumulative fluxes toward increasing radius at the sink
     and (when powered) the source edge. moving_budgets adds the hot wind, cold
@@ -145,6 +147,12 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("shell_cells needs a powered moving wind with cooling, turbulence and field_cells=0")
     if not isinstance(outer_contact, (bool, np.bool_)):
         raise ValueError("outer_contact must be a boolean")
+    if not isinstance(inner_contact, (bool, np.bool_)):
+        raise ValueError("inner_contact must be a boolean")
+    if inner_contact and (geometry is not None or clouds is not None):
+        raise ValueError("inner_contact requires a spherical single-phase wind")
+    if inner_contact and not outer_contact:
+        raise ValueError("inner_contact requires outer_contact")
     if outer_contact and (shell_cells < 4 or inflow_cells or transport is not None):
         raise ValueError("outer_contact needs shell_cells >= 4, no inflow refinement and no separate conduction")
     if model is not None:
@@ -202,7 +210,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     motion = stationary if off or fixed else redistribute(
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus,
         precursor_cells=precursor_cells, launch_radius=launch_radius, shell_target=shell_cells,
-        outer_contact=outer_contact, gravity=gravity, geometry=geometry)
+        outer_contact=outer_contact, inner_contact=inner_contact, gravity=gravity, geometry=geometry)
     if outer_contact:
         fitted_face = jax.jit(lambda t, x, q: motion(t, x, q, fitted_face=True))
     width = n//2 if field_cells else n//3
@@ -236,7 +244,11 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         snapshot = gas_snapshot(state, gravity, geometry, seconds)
         q = snapshot["q"]
         if outer_contact:
-            snapshot["outer_contact_face"] = int(fitted_face(state.t, state.x, q))
+            face = fitted_face(state.t, state.x, q)
+            if inner_contact:
+                inner_face, face = face
+                snapshot["inner_contact_face"] = int(inner_face)
+            snapshot["outer_contact_face"] = int(face)
         if model is not None:
             snapshot.update(turbulent_snapshot(state, q, model, cooling, geometry))
         if clouds is not None:
@@ -252,6 +264,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if outer_contact:
         result["outer_contact"] = True
+    if inner_contact:
+        result["inner_contact"] = True
     if model is not None:
         params = model.parameters()
         result.update(turbulence_parameters=np.asarray(params), turbulence_names=np.asarray(model._fields[:len(params)]),
