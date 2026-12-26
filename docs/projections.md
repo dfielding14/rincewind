@@ -64,11 +64,13 @@ The second sum follows by integrating the mass density along the ray. It is exac
 
 ## Multiple cloud classes
 
-Two equal masses moving in opposite directions have zero total momentum. They still produce two absorption components and a positive outward mass flux. The spectral and rate functions read `cold_classes` when present. They use each class's current mass, count and speed, with no additional weighting by its launch fraction.
+Two equal masses moving at equal speeds in opposite directions have zero total momentum. They still contribute at different Doppler shifts and give a positive outward mass flux. The spectral and rate functions read `cold_classes` when present. They use the current mass, count and speed of each [launch class](cloud-sizes.md) with no additional weighting by its launch fraction.
 
 - Absorption adds column and expected encounters from all classes. It sums their effective optical depths **on each ray**, computes the transmitted fraction, then averages over the source.
 - Emission computes mixing power and cloud speed separately for each class. It counts the diffuse hot power only once.
 - The rate calculation selects outward velocities before summing their moments.
+
+At a common cloud density, cross section per cloud scales as $m^{2/3}$. This function is concave. Replacing all individual masses $m$ by their number-weighted mean therefore overestimates the encounter count when sizes differ, even though it preserves the total hydrogen column.
 
 To inspect one frame, use `s = snapshot(run, cloud_class="all")` from `rincewind.observables`. Then `s.radius` and `s.vc` have shape `(class, cell)` in code units. For one class use a zero-based index, e.g. `snapshot(run, cloud_class=0)`. You can supply `ion_per_h`, `mix_fraction`, `mix_velocity` and `cold_emissivity` as scalars, cell arrays or arrays of shape `(class, cell)`.
 

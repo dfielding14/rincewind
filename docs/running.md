@@ -212,6 +212,6 @@ To refine the [32-cell cloud example](multiphase.md#command-line-and-checkpoints
     --out output/cloud-fine.npz
 ```
 
-Use built-in exchange and population laws and omit `cold_profile` when checkpointing. The first child snapshot retains the accumulated injection, exchange, radiation and boundary losses. Subtract that row to measure transfers since the split. The residuals already do this.
+Use built-in exchange and population laws and omit `cold_profile` when checkpointing. Cold injection (`cold_injected`), exchange, radiation and boundary losses remain cumulative. Subtract the first child snapshot to measure transfers since the split. The residuals already do this. To track diffuse wind injection across the split, multiply each grid's `source` by the time spent on that grid. Its energy rate includes the gravitational potential sampled in the source cells.
 
 Clouds have fixed temperature. To preserve both their velocity and total energy, the children must have the same mass-weighted gravitational potential as the parent. In the logarithmic halo their cold masses are proportional to $V_j(y_j-1)/\ln y_j$, where $V_j$ is the child volume and $y_j=r_j/r_{\rm parent}$ is the ratio of volume centroids. These weights are positive and the factor tends to one at $y_j=1$. Since $\sum_j V_j(y_j-1)=0$, the change in potential energy sums to zero. The split preserves momentum, wind tracer and count for each cloud population. It can change the local mean cold density and hence the [volume fraction](multiphase.md).

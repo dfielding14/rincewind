@@ -6,6 +6,7 @@ import numpy as np
 from scipy.constants import m_p
 
 from rincewind.absorption import SI_II_1260, absorption
+from rincewind.clouds import Clouds, Sizes
 from rincewind.emission import emission, shell_luminosity
 from rincewind.geometry import Flared, Fluted, describe
 from rincewind.inference import snapshot_rates
@@ -84,6 +85,23 @@ class Projections(unittest.TestCase):
                                    [.125, .375, .375, .125])
         np.testing.assert_allclose(L[1, 0], 4*np.pi/3*7*.01**2*.2*UNITS.luminosity_erg_s)
         np.testing.assert_allclose(out["outside_velocity"], [0., .5*L[1, 0], 0.])
+
+    def test_mixing_uses_each_class_rate_and_slip(self):
+        run = frame(speed=(.5, -1.))
+        model = Clouds(1., .5, Sizes(run["cloud_masses"], [.4, .6]), .01)
+        run.update({"cloud_"+k: v for k, v in model.metadata().items()})
+        # At chi=100 both sizes have xi<1. FB22 gives growth proportional
+        # to M / sqrt(t_cool*t_mix) on this branch.
+        slip = np.array([1.5, 3.])
+        inv_mix = .1*slip/RADII
+        inv_cool = (2./3.)*.2
+        growth = 6*.01/10.*np.sqrt(inv_mix*inv_cool)
+        power = growth*(2.5*.99 + .5*slip**2)*UNITS.luminosity_erg_s
+        # Map the entire mixing power at cloud speeds of 50 and -100 km/s.
+        out = emission(run, [0., 4.], [-100., -50., 50., 100.], units=UNITS)
+        np.testing.assert_allclose(out["shell_luminosity"][0, 0], power.sum())
+        np.testing.assert_allclose(out["luminosity"][0],
+                                   [.25*power[1], power[0]+.5*power[1], .25*power[1]])
 
     def test_explicit_sphere_and_class_selection(self):
         run = frame(Fluted(1., 1., 2., .1))
