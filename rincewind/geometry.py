@@ -329,14 +329,15 @@ def from_run(run):
 
 
 def add_options(parser):
-    models = parser.add_mutually_exclusive_group()
+    tube = parser.add_argument_group("flow tube area (spherical by default)")
+    models = tube.add_mutually_exclusive_group()
     models.add_argument("--flared", type=float, metavar="SCALE",
                         help="Flared cylinder with break radius SCALE")
     models.add_argument("--fluted", type=float, nargs=3, metavar=("FACTOR", "CENTER", "WIDTH"),
                         help="Sigmoid change in solid angle by FACTOR, centered at CENTER with scale WIDTH")
     models.add_argument("--area-table", type=Path, metavar="FILE",
                         help="Two whitespace-separated columns of radius and area in code units")
-    parser.add_argument("--omega", type=float, help="Solid angle at the wind source in steradians (default 4 pi)")
+    tube.add_argument("--omega", type=float, help="Solid angle at the wind source in steradians (default 4 pi)")
 
 
 def parse_options(args, rsrc):
