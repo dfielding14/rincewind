@@ -66,6 +66,8 @@ class Snapshot(NamedTuple):
 
 def snapshot(run, frame=-1):
     """Read one coupled frame. Empty shells have zero cloud speed and radius."""
+    if "cold_classes" in run or "cloud_masses" in run:
+        raise ValueError("This single-size observable requires one class. See docs/cloud-sizes.md")
     if "cold_U" not in run:
         raise ValueError("A coupled run with cold_U is required")
     x = bin_edges(run["edges"][frame], "edges")

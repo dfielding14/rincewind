@@ -4,13 +4,14 @@ The default is Fielding & Bryan (2022), section 3.
 https://doi.org/10.3847/1538-4357/ac2f41
 """
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 import json
 from math import isfinite
 from typing import Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from .physics import GAMMA
 
@@ -50,8 +51,50 @@ def builtin(kind, name, parameters=None):
 
 
 @dataclass(frozen=True)
+class Sizes:
+    """Individual launch masses and the fraction of injected *mass* in each class."""
+
+    masses: tuple
+    weights: tuple
+
+    def __post_init__(self):
+        for name in ("masses", "weights"):
+            values = np.asarray(getattr(self, name), float)
+            if values.ndim != 1 or not values.size or not np.all((values > 0) & np.isfinite(values)):
+                raise ValueError(f"Cloud {name} must be a vector of finite positive numbers")
+            object.__setattr__(self, name, tuple(values.tolist()))
+        if len(self.masses) != len(self.weights) or abs(sum(self.weights)-1.) > 1.e-12:
+            raise ValueError("Supply one mass fraction per class, summing to one")
+
+    @property
+    def mean(self):
+        """Number-weighted individual launch mass."""
+        return 1. / sum(w/m for m, w in zip(self.masses, self.weights))
+
+    @classmethod
+    def power_law(cls, lower, upper, bins, slope=-2.):
+        """Bin dN/dm proportional to m**slope, preserving mass and count per log bin."""
+        if not (0 < lower < upper < np.inf and isfinite(slope)
+                and isinstance(bins, (int, np.integer)) and bins >= 1):
+            raise ValueError("Require 0 < lower < upper, a positive bin count and finite slope")
+        x = np.linspace(0., np.log(upper/lower), bins+1)  # ln(m / lower)
+
+        def integral(p):
+            if p == 0:
+                return np.diff(x)
+            return np.exp(p*x[:-1])*np.expm1(p*np.diff(x))/p
+
+        count = integral(slope+1)
+        mass = integral(slope+2)
+        return cls(lower*(mass/count), mass/mass.sum())
+
+
+@dataclass(frozen=True)
 class Clouds:
     """Cold injection rate, launch speed, individual launch mass and fixed P/rho.
+
+    Set mass to Sizes for independent streams sharing the same hot gas.
+    Each stream has its own velocity, count and destruction threshold.
 
     f_turb sets the turbulent speed relative to the slip speed. f_mix and
     f_cool set the areas for shredding and condensation. c_drag sets the
@@ -67,7 +110,7 @@ class Clouds:
 
     mdot: float
     velocity: float
-    mass: float
+    mass: float | Sizes
     temperature: float
     f_turb: float = .1
     f_mix: float = 2.
@@ -89,6 +132,8 @@ class Clouds:
                 raise ValueError(f"{name} must be nonnegative and finite")
         for name in ("mass", "temperature"):
             value = getattr(self, name)
+            if name == "mass" and isinstance(value, Sizes):
+                continue
             if not isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be positive and finite")
         for name in ("destroy_fraction", "step_fraction"):
@@ -102,12 +147,23 @@ class Clouds:
                 raise ValueError(f"Cloud {kind} must be a built-in name or a callable")
         if self.law is fb22:
             object.__setattr__(self, "law", "fb22")
+        if isinstance(self.mass, Sizes) and self.population != "fixed":
+            raise ValueError("Launch size classes require population='fixed'")
+
+    def classes(self):
+        """Scalar-mass models for individual launch classes, in output order."""
+        if not isinstance(self.mass, Sizes):
+            return (self,)
+        return tuple(replace(self, mass=m, mdot=self.mdot*w)
+                     for m, w in zip(self.mass.masses, self.mass.weights))
 
     def metadata(self, *, checkpoint=False):
         """Flat, pickle-free metadata. Checkpoints require known code and parameters."""
         if checkpoint and type(self) is not Clouds:
             raise ValueError("Cannot serialize custom Clouds subclass for a checkpoint")
         data = {f.name: getattr(self, f.name) for f in fields(self)}
+        if isinstance(self.mass, Sizes):
+            data.update(mass=self.mass.mean, masses=list(self.mass.masses), weights=list(self.mass.weights))
         for kind in _DEFAULTS:
             choice = data[kind]
             params = {}
@@ -130,6 +186,10 @@ class Clouds:
     def from_run(cls, run, *, law=None, population=None):
         """Restore a model from an archive. Supply any original user callbacks."""
         options = {f.name: float(run["cloud_"+f.name]) for f in fields(cls) if f.name not in _DEFAULTS}
+        if "cloud_masses" in run or "cloud_weights" in run or "cold_classes" in run:
+            if "cloud_masses" not in run or "cloud_weights" not in run:
+                raise ValueError("Archive has incomplete cloud size metadata")
+            options["mass"] = Sizes(run["cloud_masses"], run["cloud_weights"])
         legacy = not any(key in run for key in ("cloud_law", "cloud_law_params",
                                                 "cloud_population", "cloud_population_params"))
         for kind, choice in (("law", law), ("population", population)):
@@ -209,6 +269,10 @@ class Local(NamedTuple):
 
 def local(q, C, model, cooling, *, volume=None, position=None, time=None):
     """Pressure-equilibrium geometry. Empty shells have finite placeholder radii."""
+    if isinstance(model.mass, Sizes):
+        raise ValueError("Use model.classes() and the corresponding cold_classes entry for local geometry")
+    if C.shape != (len(q), 5):
+        raise ValueError("Supply one (shell, 5) state per scalar cloud mass")
     rho, v, pressure = q[:, :3].T
     M, momentum, _, wind, N = C.T
     present = (M > 0) & (N > 0) & (pressure > 0) & (rho > 0)
@@ -281,14 +345,27 @@ def rates(q, C, model, cooling, **geometry):
     """Evaluate exchange and diagnostics, retaining the original eight-field result.
 
     q contains density, velocity, pressure and wind fraction. C contains mass,
-    momentum, energy, wind mass and effective count. Optional volume, position
-    and time supply the mesh and clock to a custom law.
+    momentum, energy, wind mass and effective count. With Sizes, C and all
+    outputs have a leading class axis. Optional volume, position and time
+    supply the mesh and clock to a custom law.
     """
+    if isinstance(model.mass, Sizes):
+        classes = model.classes()
+        if C.shape != (len(classes), len(q), 5):
+            raise ValueError("Supply cold_classes with shape (class, shell, 5) for a size spectrum")
+        # FB22 depends on current M/N. User laws may also read the launch mass or rate.
+        if model.law == "fb22":
+            return jax.vmap(lambda c: rates(q, c, classes[0], cooling, **geometry))(C)
+        rows = [rates(q, c, m, cooling, **geometry) for c, m in zip(C, classes)]
+        return jax.tree.map(lambda *x: jnp.stack(x), *rows)
     return _rates(local(q, C, model, cooling, **geometry), model, cooling)
 
 
 def coupled_rates(q, C, model, cooling, **geometry):
     """Evaluate both mass exchange and count changes with the same geometry."""
+    if isinstance(model.mass, Sizes):
+        zero = jnp.zeros_like(C[..., 0])
+        return rates(q, C, model, cooling, **geometry), Counts(zero, zero, zero)
     s = local(q, C, model, cooling, **geometry)
     if isinstance(model.population, str):
         zero = jnp.zeros_like(s.M)

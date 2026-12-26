@@ -9,6 +9,7 @@ Pass `clouds` to [`simulate`](../rincewind/wind.py) to evolve both phases on the
 ## Choose a model and an observation
 
 - Keep the default rates below, try a [different exchange law](cloud-laws.md) or [supply a Python function](cloud-api.md). All use the same transfer of momentum, energy and tracer mass.
+- [Launch several cloud sizes](cloud-sizes.md) and let each class accelerate separately.
 - Allow [fragmentation and coagulation](population.md) to change the cloud number at fixed mass. Each cell still has a single mean cloud size.
 - Predict [absorption profiles](absorption.md) or [emission as a function of radius and velocity](emission.md) from a saved frame. Compare [rates inferred from the blue wing](inference.md) with the actual cold mass flux through the grid.
 
@@ -55,7 +56,7 @@ T_h=P/\rho,\qquad \rho_c=P/T_c,\qquad \chi=\rho_c/\rho,\qquad
 R_c=\left(\frac{3m}{4\pi\rho_c}\right)^{1/3}.
 $$
 
-The internal density $\rho_c$ sets the cloud radius. The ratio of the shell-averaged density $M/V$ to $\rho_c$ gives `cloud_filling`. **Check that this fraction stays much smaller than one.** The solver warns if a saved frame reaches 0.1 and reports the time and cell of the largest sampled fraction. This is an early warning chosen to help diagnose a breakdown of the approximation. A value above one is unphysical. The check does not change the evolution and can miss peaks between outputs. The gas solver assigns the full volume to the hot phase. The model assumes pressure balance is instantaneous and cannot describe a distribution of cloud sizes or velocities in one shell.
+The internal density $\rho_c$ sets the cloud radius. The ratio of the shell-averaged density $M/V$ to $\rho_c$ gives `cloud_filling`. **Check that this fraction stays much smaller than one.** The solver warns if a saved frame reaches 0.1 and reports the time and cell of the largest sampled fraction. This is an early warning chosen to help diagnose a breakdown of the approximation. A value above one is unphysical. The check does not change the evolution and can miss peaks between outputs. The gas solver assigns the full volume to the hot phase. Pressure balance is instantaneous. With [several launch masses](cloud-sizes.md), each class has its own mean size and velocity in the shell.
 
 Let $w=v-u$ and $v_{\rm turb}=f_{\rm turb}|w|$. Evaluate the [cooling law](physics.md) at $T_m=\sqrt{T_hT_c}$ and $\rho_m=P/T_m$. Compare the mixing time to the cooling time in that layer (equation 29),
 
