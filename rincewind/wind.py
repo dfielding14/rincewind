@@ -98,8 +98,10 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         if not isinstance(clouds, multiphase.Clouds):
             raise TypeError("clouds must be a rincewind.clouds.Clouds model")
         if (parcel_edges is not None or face_budgets or moving_budgets or history is not None
-                or _refinement is not None or checkpoint is not None):
-            raise ValueError("clouds cannot use parcel, face or moving budgets, history or restarts")
+                or _refinement is not None):
+            raise ValueError("clouds cannot use parcel, face or moving budgets, history or checkpoint refinement")
+        if checkpoint is not None and cold_profile is not None:
+            raise ValueError("Cannot serialize cold_profile for a checkpoint")
         if clouds.mdot and not rin <= clouds.launch_inner*rsrc < clouds.launch_outer*rsrc <= rout:
             raise ValueError("Cloud launch annulus must be inside the domain")
         subcycle_enabled = False

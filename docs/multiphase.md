@@ -23,6 +23,23 @@ print("Final combined budget errors", run["residual"][-1])
 
 The grid starts without clouds. To seed it, pass `cold_profile=profile` to `simulate`. The function `profile(r)` receives shell centers and returns an array of shape `(n, 2)` with **shell-averaged** cold mass density and signed radial velocity. Initial clouds also have mass $m_0$. Set `mdot=0` in `Clouds` to evolve just this population. Initial and injected clouds have zero stellar wind mass fraction. Mass transferred later carries the donor's wind fraction.
 
+## Command line and checkpoints
+
+Both `python -m rincewind.wind` and `python -m rincewind.bubble` accept `--clouds MDOT VELOCITY MASS TEMPERATURE` in the same units as the Python interface. To change the condensation and shredding coefficients, add `--cloud-areas F_COOL F_MIX`. For example, `--cloud-areas 0 2` keeps shredding and drag while disabling condensation.
+
+The `bubble` driver can [save and resume](running.md) the coupled state, including the cloud population, timestep limits and cumulative budgets.
+
+```sh
+python -m rincewind.bubble .1 50 5 --n 32 --clouds .001 .3 1e-5 .01 \
+    --end .03 --frames 3 --checkpoint output/cloud-restart --out output/cloud-short.npz
+python -m rincewind.bubble .1 50 5 --n 32 --clouds .001 .3 1e-5 .01 \
+    --end .05 --frames 5 --checkpoint output/cloud-restart --out output/cloud-long.npz
+```
+
+Repeat an interrupted command to resume it. To extend a run, keep the output interval and all model parameters fixed and choose a new archive name, as in the second command. In Python, pass `checkpoint="output/cloud-restart"` to `bubble`. The optional `checkpoint_minutes` timer also saves between outputs. Use the original grid resolution and omit `cold_profile` because callback functions cannot be recorded in the setup. Refinement of a cloud checkpoint is unsupported.
+
+These short runs end before the wind tracer defines a contact, so the command prints `nan` for its radius. The printed `radiated` is the diffuse gas loss. The archive also records `mix_radiated`.
+
 ## When do clouds grow?
 
 A shell of volume $V$ holds cold mass $M$ and effective cloud count $N$, which may be fractional. It represents identical spheres of mass $m=M/N$ moving at one velocity $u$. Pressure balance with hot gas of density $\rho$, velocity $v$ and pressure $P$ gives
@@ -89,7 +106,7 @@ $$
 
 The gas loses the cloud energy gain plus the mixing radiation computed with the difference of the two averaged velocities.
 
-Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. A failed check rolls back both phases and halves the step. Parcel tracking, history files, checkpoints, checkpoint refinement, face budgets and moving budgets are unavailable with clouds.
+Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. A failed check rolls back both phases and halves the step. Parcel tracking, history files, face budgets and moving budgets are unavailable with clouds.
 
 [Cloud transport](../rincewind/cold_flow.py) is pressureless. First-order upwind fluxes use each donor's velocity relative to the moving face. Streams on both sides can cross a face in one step. Gravity kicks bracket two-stage Runge–Kutta transport (SSPRK2). Open boundaries supply no clouds. A closed inner wall reflects them.
 

@@ -27,6 +27,12 @@ def common_options(parser):
                         help="Cells per thermal precursor length around a detached shock with --field-cells "
                              "and pure --diffusivity (default 0, maximum n//32)")
     parser.add_argument("--n", type=int, help="Number of spherical shells")
+    parser.add_argument("--clouds", nargs=4, type=float, metavar=("MDOT", "VELOCITY", "MASS", "TEMPERATURE"),
+                        help="Inject FB22 clouds in code units (absolute mass rate, launch speed, "
+                             "individual mass, fixed P/rho)")
+    parser.add_argument("--cloud-areas", nargs=2, type=float, metavar=("F_COOL", "F_MIX"),
+                        help="Condensation and shredding area factors for --clouds "
+                             "(default 2 2, use 0 2 for shredding and drag only)")
     parser.add_argument("--frames", type=int, help="Number of output intervals")
     parser.add_argument("--out", required=True, type=Path, help="Output archive (.npz)")
     parser.add_argument("--history", action="store_true", help="Save accepted steps alongside the archive (.hst)")
@@ -40,6 +46,18 @@ def run_and_save(parser, solve, args, *, table=None):
         path = Path(str(path)+".npz")
     history = path.with_suffix(".hst") if args.pop("history", False) else None
     overwrite = args.pop("overwrite", False)
+    areas = args.pop("cloud_areas", None)
+    if args.get("clouds") is not None:
+        from .clouds import Clouds
+        if history or args.get("moving_budgets") or args.get("parcel_edges") is not None:
+            parser.error("--clouds cannot be combined with --history, --moving-budgets or --parcels")
+        factors = {} if areas is None else dict(f_cool=areas[0], f_mix=areas[1])
+        try:
+            args["clouds"] = Clouds(*args["clouds"], **factors)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif areas is not None:
+        parser.error("--cloud-areas requires --clouds")
     for target in (path, history):
         if target is None:
             continue

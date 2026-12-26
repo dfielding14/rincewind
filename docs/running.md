@@ -179,7 +179,7 @@ At 65,536 cells and 1,600 parcels each checkpoint takes about 4 MB. With 240 out
 
 ## Refining a checkpoint
 
-Start a separate run from any completed, numbered `bubble` checkpoint. For example, split each of the 96 cells at $t=0.28$ in the run above into two cells and advance to $t=0.35$.
+Start a separate run from a completed, numbered single-fluid `bubble` checkpoint. [Cloud runs](multiphase.md#command-line-and-checkpoints) can resume at the original resolution only. For example, split each of the 96 cells at $t=0.28$ in the single-fluid run above into two cells and advance to $t=0.35$.
 
 ```sh
 .venv/bin/python -m rincewind.refine output/restart/00020.npz \

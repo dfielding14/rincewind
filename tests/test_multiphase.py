@@ -1,9 +1,11 @@
 """Cloud feedback, exchange accuracy, and global budgets on real wind grids."""
 
+import argparse
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
@@ -123,8 +125,11 @@ class MultiphaseWind(unittest.TestCase):
             simulate(clouds=self.model, rout=.045)
         with self.assertRaisesRegex(ValueError, "parcel"):
             simulate(clouds=self.model, parcel_edges=[0., 1.])
-        with self.assertRaisesRegex(ValueError, "checkpoint"):
-            bubble(.1, 1., 5., clouds=self.model, checkpoint="unused")
+        with TemporaryDirectory() as name:
+            folder = Path(name)/"invalid"
+            with self.assertRaisesRegex(ValueError, "cold_profile"):
+                bubble(.1, 1., 5., clouds=self.model, checkpoint=folder, cold_profile=lambda r: r)
+            self.assertFalse(folder.exists())
 
     def test_single_fluid_diagnostics_reject_clouds(self):
         from study.analyze import analyze
@@ -138,3 +143,48 @@ class MultiphaseWind(unittest.TestCase):
             result = analyze(Path(folder))
             self.assertFalse(result["runs"])
             self.assertIn("multiphase", result["skipped"]["coupled.npz"])
+
+    def test_cloud_command_options(self):
+        from rincewind.cli import common_options, run_and_save
+
+        parser = argparse.ArgumentParser(argument_default=argparse.SUPPRESS)
+        common_options(parser)
+        with TemporaryDirectory() as folder:
+            args = ["--out", str(Path(folder)/"result"), "--cloud-areas", "0", "2"]
+            with patch.object(parser, "error", side_effect=ValueError), self.assertRaises(ValueError):
+                run_and_save(parser, None, vars(parser.parse_args(args)))
+            args += ["--clouds", ".002", ".3", "1e-7", ".0025"]
+
+            def solve(clouds, history):
+                self.assertEqual(clouds, replace(self.model, f_cool=0.))
+                return dict(mdot=clouds.mdot)
+
+            path, _ = run_and_save(parser, solve, vars(parser.parse_args(args)))
+            self.assertTrue(path.is_file())
+
+    def test_resume_partial_and_extend_on_same_grid(self):
+        from rincewind.checkpoint import save
+        from rincewind.refine import refine
+
+        def interrupt(folder, i, stop, state, seconds, crossings):
+            save(folder, i, stop, state, seconds, crossings)
+            if i == 2 and .01 < state.t < stop:
+                raise KeyboardInterrupt
+
+        model = Clouds(.001, .3, 1.e-5, .01)
+        options = dict(sonic=.1, energy=50., speed=5., n=16, clouds=model)
+        whole = bubble(**options, end=.03, frames=3)
+        self.assertGreater(whole["mix_radiated"][-1], 0.)
+        with TemporaryDirectory() as name:
+            folder, child = Path(name)/"parent", Path(name)/"child"
+            with patch.multiple("rincewind.wind", BATCH=1, save=interrupt), self.assertRaises(KeyboardInterrupt):
+                bubble(**options, end=.02, frames=2, checkpoint=folder, checkpoint_minutes=0.)
+            run = bubble(**options, end=.03, frames=3, checkpoint=folder)
+            for key in whole.keys() - {"seconds", "advance_seconds"}:
+                np.testing.assert_array_equal(run[key], whole[key], err_msg=key)
+            with self.assertRaisesRegex(ValueError, "different clouds"):
+                bubble(**dict(options, clouds=replace(model, c_drag=0.)),
+                       end=.03, frames=3, checkpoint=folder)
+            with self.assertRaisesRegex(ValueError, "original grid"):
+                refine(folder/"00002.npz", n=32, checkpoint=child, end=.04, frames=2)
+            self.assertFalse(child.exists())
