@@ -10,6 +10,7 @@ from rincewind.bubble import bubble
 from rincewind.clouds import Clouds
 from rincewind.geometry import Flared
 from rincewind.observables import Units
+from rincewind.radiation.axis import axis_transmission, hydrogen_floor
 
 
 def wind(a, n, tube):
@@ -33,13 +34,18 @@ def observe(run, spherical):
     print(f'  Central covering {line["covering"]:.1%}')
     print(f'  Si II 1260 equivalent width {1000*line["ew_angstrom"]:.1f} mÅ')
 
+    bins = rad.groups(4)
+    stars = rad.blackbody(bins, 4.e4, 1.e53)
+    gas = units.to_radiation(X=X, mu=.61)
+    beam = axis_transmission(run, gas, bins, stars, ionization="hydrogen")
+    through = beam["transmitted_per_sr"].sum()/beam["emitted_per_sr"].sum()
+    floor = hydrogen_floor(run, gas, bins, stars)
+    print(f"  Axial transmission from a central source {through:.1%} (at least {floor:.1%})")
+
     if spherical:
-        bins = rad.groups(4)
-        stars = rad.blackbody(bins, 4.e4, 1.e53)
-        light = rad.hydrogen_transport(run, units.to_radiation(X=X, mu=.61), bins, stars,
-                                       mixing=rad.free_free, distributed=True)
+        light = rad.hydrogen_transport(run, gas, bins, stars, mixing=rad.free_free, distributed=True)
         escape = light["escaped"][0].sum()/light["emitted"][0].sum()
-        print(f"  Ionizing stellar photons escaping the grid {escape:.1%}")
+        print(f"  Ionizing photons escaping from distributed stars {escape:.1%}")
 
 
 def main():

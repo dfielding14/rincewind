@@ -13,7 +13,7 @@ python examples/cloud_scale.py
 python examples/cloud_scale.py --tube
 ```
 
-The first command evolves two spherical winds on 64 cells, then sends light through each final profile. The second uses a flared tube and measures a central absorption ray. There is no need to download data. Increase `--n` to check resolution. The angular radiation calculation costs more as the grid grows.
+The first command evolves two spherical winds on 64 cells, then sends light through each final profile. The second uses a flared tube. Both measure a central ray and bound the fraction of ionizing photons it transmits. There is no need to download data. Increase `--n` to check resolution. The angular radiation calculation costs more as the grid grows.
 
 Here are the spherical results at $t=1$. Each column represents **one wind** with a single cloud launch mass. The launch masses are 100 and 0.195 solar masses per cloud.
 
@@ -23,9 +23,12 @@ Here are the spherical results at $t=1$. Each column represents **one wind** wit
 | Central cold H column in cm$^{-2}$ | $3.26\times10^{19}$ | $3.26\times10^{19}$ |
 | Central geometric covering | 5.6% | 36.9% |
 | Si II 1260 equivalent width | 12.4 mÅ | 76.2 mÅ |
-| Escaping fraction of ionizing starlight | 93.8% | 69.8% |
+| Axial transmission from a central source | 94.3% | 70.9% |
+| Escaping fraction from distributed stars | 93.8% | 69.8% |
 
 At 512 cells, the stellar escape fractions are about 94% and 69%. Turn up the ionizing source by a factor of ten and the difference falls to about two percentage points. Once both populations are highly ionized, recombinations throughout their volume limit the absorbed luminosity. In this example the winds stay dilute to $t=1$. Check the volume fraction again if you run longer.
+
+The flared wind transmits 90.6% and 47.8% along the axis. The [lower limits](radiation-axis.md) from cloud covering and recombination are 90.1% and 47.1%. These fractions describe a point source viewed down the tube. The distributed source uses a different calculation and requires spherical symmetry. Compare cloud sizes *within* each shape. Changing the shape at fixed `sonic` and `energy` also changes the inflow and the absolute injected power.
 
 ## Hold the dynamics fixed
 
