@@ -11,6 +11,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How does the sonic radius set the inflow? When does a shock shorten the cooling time? | [Physical model](physics.md) |
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
+| Can light from stars and cooling gas change the ionization of the wind? | [Radiation and ionization](radiation.md) |
 | What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |
 | How do I know which measurements to trust? | [Validation and resolution](validation.md) |
 
