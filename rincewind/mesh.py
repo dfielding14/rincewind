@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import brentq
 
-from .material_shell import motion as material_motion
+from .material_shell import motion as material_motion, recover_spacing
 from .outer_contact import propose as fit_contact
 from .outer_contact import propose_inner as fit_inner
 from .physics import COLD, GAMMA
@@ -375,7 +375,9 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         if material_shell:
             ref = ambient(centers(x)) if callable(ambient) else ambient
             _, _, _, shock = shell_bounds(q, ref, cooling.cutoff, ns)
+            tracer = w[k]
             w, contacts = material_motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, start=start, tau=tau)
+            w, contacts = recover_spacing(x, q, tracer, w, contacts, ns, cooling.cutoff)
             if fitted_face:
                 return contacts >= 0
         horizon = jnp.where(formed, tau/32, tau/4) if field_cells else tau

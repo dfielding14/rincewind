@@ -215,7 +215,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("Need increasing output times after the restart")
     snapshots, samples, crossings = [], [], []
     for state, seconds in integrate(times, state, step, history, crossings, checkpoint, checkpoint_minutes,
-                                    parent=_refinement):
+                                    parent=_refinement, material_shell=material_shell):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
         q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
@@ -276,7 +276,22 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def integrate(times, state, step, history, crossings, checkpoint, minutes, *, parent=None):
+def _check_mesh_precision(state):
+    """A CFL step can round both face displacements to the same value."""
+    x = np.asarray(state.x)
+    width = np.diff(x)
+    spacing = np.spacing(x[1:])
+    # At 1,024 spacings, rounding two radii can change the width by 0.1%.
+    narrow = width <= 1024*spacing
+    if np.any(narrow):
+        i = int(np.argmax(narrow))
+        raise FloatingPointError(
+            f"The material shell mesh lost radial precision at t={float(state.t):.17g}. "
+            f"Cell {i} at r={x[i]:.17g} is only {width[i]/spacing[i]:g} "
+            "floating-point spacings wide. Use an earlier state or change the mesh.")
+
+
+def integrate(times, state, step, history, crossings, checkpoint, minutes, *, parent=None, material_shell=False):
     """Run compiled batches between snapshots. Only the accepted prefix is durable."""
     @jax.jit
     def advance(state, stop, rows):
@@ -300,6 +315,8 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes, *, pa
                 saved = load(checkpoint, i, stop, state)
                 if saved is not None:
                     state, seconds, events, finished = saved
+                    if material_shell:
+                        _check_mesh_precision(state)
                     crossings.append(events)
                     if finished:
                         yield state, seconds
@@ -326,6 +343,8 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes, *, pa
                     stream.write(np.asarray(rows, dtype="<f8")[:used].tobytes())
                     stream.flush()
                 state = updated
+                if material_shell:
+                    _check_mesh_precision(state)
                 if state.track is not None:
                     # Drain sparse parcel events without changing the target
                     # time or shortening the next hydrodynamic step.

@@ -1,5 +1,6 @@
 """Let swept cells compress with the gas when a shell starts to cool."""
 
+import jax
 import jax.numpy as jnp
 
 from . import radial
@@ -76,3 +77,29 @@ def stage_motion(x, q, w, faces, gravity):
     use = (faces >= 0) & valid & (abs(velocity-w) < .25*signal)
     speed = jnp.where(use, velocity, w)
     return speed, speed-w
+
+
+def recover_spacing(x, q, bulk, w, faces, source, cutoff):
+    """Open a compressed group even if the local width estimate collapses."""
+    n, k = len(q), len(q)//2
+    i = jnp.arange(n+1)
+    # Rounding the two radii can leave only half the digits in the width.
+    width = jnp.finfo(x.dtype).eps**.5 * x[source+1:]
+    # Hot gas can impose the same short sound-crossing time in wider cells.
+    width *= jnp.sqrt(jnp.maximum(1., q[source:, 2]/(q[source:, 0]*cutoff)))
+    ratio = (jnp.diff(x[source:])/width).min()
+    weight = jnp.clip(2.-ratio, 0., 1.)
+
+    def release():
+        # Stretch with the tracer and relax toward equal spacing on each
+        # side. The second term separates nearby faces even in a retreat.
+        length = jnp.where(i <= k, x[k]-x[source], x[-1]-x[k])
+        place = (x-x[k])/length
+        uniform = (i-k)/jnp.where(i <= k, k-source, n-k)
+        fastest = jnp.sqrt(GAMMA*q[:, 2]/q[:, 0]).max()
+        opening = bulk*(1.-abs(place))+(abs(bulk)+fastest)*(uniform-place)
+        change = (i > source) & (i < n)
+        speed = jnp.where(change, (1.-weight)*w+weight*opening, w)
+        return speed, jnp.where(change, -1, faces)
+
+    return jax.lax.cond(weight > 0., release, lambda: (w, faces))

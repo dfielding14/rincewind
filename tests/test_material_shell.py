@@ -48,6 +48,57 @@ class MaterialShell(unittest.TestCase):
             np.testing.assert_array_equal(faces, -1)
             np.testing.assert_array_equal(w, 0.)
 
+    def test_reject_unresolved_cell_after_batch(self):
+        state, _ = wind.initial_state(self.x, self.q[:, :3], self.gravity, 1.25, 0., 0., 0.)
+        r = float(self.x[32])
+        narrow = r + 9*np.spacing(r)
+
+        def step(s, stop, rows, used):
+            x = s.x.at[33].set(narrow)
+            return s._replace(t=jnp.minimum(s.t + .125, stop), x=x), rows, used + wind.BATCH
+
+        def run(material):
+            return list(wind.integrate([0., 1.], state, step, None, [], None, np.inf, material_shell=material))
+
+        with self.assertRaisesRegex(FloatingPointError, r"t=0\.125.*Cell 32 "):
+            run(True)
+        self.assertEqual(run(False)[-1][0].t, 1.)
+
+    def test_open_compressed_groups_together(self):
+        x, q = self.x, self.q
+        w, faces = self.motion(x, q)
+        source = 8
+        speed, tags = material_shell.recover_spacing(x, q, .4, w, faces, source, self.cooling.cutoff)
+        np.testing.assert_array_equal(speed, w)
+        np.testing.assert_array_equal(tags, faces)
+        for i in (8, 24, 31, 32, 45, 61):
+            narrow = x.at[i+1:i+3].set(x[i] + jnp.array([1.e-8, 2.e-8]))
+            for bulk in (-2., 0., 2.):
+                speed, tags = material_shell.recover_spacing(narrow, q, bulk, w, faces, source, self.cooling.cutoff)
+                np.testing.assert_array_equal(tags, -1)
+                np.testing.assert_array_equal(speed[:source+1], 0.)
+                self.assertEqual(speed[-1], 0.)
+                self.assertEqual(speed[32], bulk)
+                self.assertTrue(np.all(np.diff(speed[i:i+3]) > 0.))
+
+    def test_gradual_release_only_outside_source(self):
+        x, q = self.x, self.q
+        w, faces = self.motion(x, q)
+        source = 8
+        root_eps = np.sqrt(np.finfo(float).eps)
+        for i, temperature in ((3, 1.), (39, .001), (39, 1.)):
+            # The hot cell reaches the same short crossing time at a larger width.
+            gas = q.at[i, 2].set(temperature*q[i, 0])
+            scale = max(1., np.sqrt(temperature/self.cooling.cutoff))
+            narrow = x.at[i].set(x[i+1]*(1. - 1.5*root_eps*scale))
+            speed, tags = material_shell.recover_spacing(narrow, gas, -.4, w, faces, source, self.cooling.cutoff)
+            if i < source:
+                np.testing.assert_array_equal(speed, w)
+                np.testing.assert_array_equal(tags, faces)
+            else:
+                np.testing.assert_array_equal(tags, -1)
+                self.assertAlmostEqual(float(speed[32]), .5*(float(w[32])-.4))
+
     def test_release_local_compressions_and_reopen_a_narrow_cell(self):
         for q in (self.q.at[38:, 1].set(-1.), self.q.at[38:, 2].set(3.)):
             _, faces = self.motion(self.x, q)
