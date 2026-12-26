@@ -2,6 +2,7 @@
 
 from collections import namedtuple
 
+import jax
 import jax.numpy as jnp
 
 from .physics import potential
@@ -24,6 +25,8 @@ def _acceleration(r, gravity):
 
 def wave_limit(C, x, w, gravity, cfl, vsrc, *, geometry=None):
     """Limit travel relative to both faces, including a half-step gravity kick."""
+    if C.ndim == 3:
+        return jax.vmap(lambda c: wave_limit(c, x, w, gravity, cfl, vsrc, geometry=geometry))(C).min()
     v = velocity(C)
     speed = jnp.maximum(abs(v-w[:-1]), abs(v-w[1:]))
     injected = jnp.maximum(abs(vsrc-w[0]), abs(vsrc-w[1]))
@@ -49,6 +52,11 @@ def transport_step(C, x, xn, dt, src, gravity, hc, sink, *, geometry=None):
     energy lost to averaging, and gravity_error is the excess of available
     gravitational work over the kinetic energy imparted by the kicks.
     """
+    if C.ndim == 3:
+        # Classes can pass through each other. Average streams only within each class.
+        r = jax.vmap(lambda c, s: transport_step(c, x, xn, dt, s, gravity, hc, sink, geometry=geometry))(C, src)
+        return TransportResult(r.C, r.outward.sum(0), r.force.sum(), r.merged.sum(0),
+                               r.gravity_error.sum(0), r.ok.all())
     r, rn = centers(x, geometry), centers(xn, geometry)
     phi, phin = potential(r, *gravity), potential(rn, *gravity)
     phis = potential(centers(.5*(x+xn), geometry), *gravity)
