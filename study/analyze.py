@@ -12,6 +12,7 @@ from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow, sour
 from rincewind.geometry import describe, from_run
 from rincewind.physics import COLD, GAMMA
 from rincewind.radial import centers
+from rincewind.turbulence import model_for
 
 FRACTION_KEY = f"fraction_{POSTSHOCK_AGE:g}".replace(".", "")
 
@@ -103,17 +104,35 @@ def events(run, summary):
                 outside=run["parcel_r"][-1] >= run["rsrc"])
 
 
+def _turbulence_settings(archive):
+    """Read the mixing model without loading its per-cell diagnostics."""
+    if not any(k.startswith(("turbulence_", "turbulent_")) for k in archive.files):
+        return {}
+    if "turbulence_names" not in archive.files or "turbulence_parameters" not in archive.files:
+        raise ValueError("Missing turbulence coefficient names or values")
+    values = np.asarray(archive["turbulence_parameters"], dtype=float)
+    if values.ndim != 1:
+        raise ValueError("Expected a vector of turbulence coefficients")
+    # The original six-coefficient model uses defaults for all later options.
+    model = model_for(values.tolist())
+    if not np.array_equal(archive["turbulence_names"], model._fields[:len(values)]):
+        raise ValueError("Unrecognized turbulence coefficient names or order")
+    return {"turbulence_"+k: v for k, v in model._asdict().items()}
+
+
 def read_case(path):
     """Reduce one archive to small diagnostics and label masks before opening the next."""
     from .resolution import measure
 
     with np.load(path, allow_pickle=False) as archive:
-        if "cold_U" in archive.files:
+        if "cold_U" in archive.files or "cold_classes" in archive.files:
             raise ValueError("Cloud archives require multiphase budget and control diagnostics")
         if "energy" not in archive:
             raise ValueError("no bubble metadata")
+        turbulence = _turbulence_settings(archive)
         skip = {"parcel_T", "parcel_rho", "parcel_e_rad", "parcel_dlnK_rad", "parcel_dlnK_cond"}
-        run = {k: archive[k] for k in archive.files if k not in skip}
+        run = {k: archive[k] for k in archive.files
+               if k not in skip and not k.startswith(("turbulence_", "turbulent_"))}
 
     t, q, u, edges = (run[k] for k in ("t", "q", "U", "edges"))
     if q.dtype != np.float64 or u.dtype != np.float64:
@@ -151,6 +170,7 @@ def read_case(path):
              "inflow", "cfl", "vc", "rsrc")
     physics = {k: run[k].item() for k in names}
     physics.update(describe(from_run(run)))
+    physics.update(turbulence)
     physics.update(thermal_limit=thermal_limit, subcycle_enabled=bool(run.get("subcycle_enabled", True)))
     stats = dict(file=path.name, n=n, **physics, energy=energy, speed=run["speed"].item(),
                  fp=run["fp"].item(), end=end, seconds=run["seconds"].item(),
@@ -198,9 +218,13 @@ def read_case(path):
               t.tobytes(), run["cooling"].tobytes(), float(run["inflow_cells"])/n)
     base = (inputs, m0, run["parcel_edges"].astype(np.float64, copy=False).tobytes() if parcels else None)
     stats["precursor_cells"] = int(run.get("precursor_cells", 0))
+    stats["shell_cells"] = float(run.get("shell_cells", 0.))
+    # Compare active mesh targets per cell across resolutions. The cooling
+    # length target affects the grid only with Field-length refinement.
+    cooling_cells = float(run["cooling_cells"]) if run["field_cells"] else 0.
     model = (energy, stats["speed"], stats["fp"], bool(run["fixed"]),
-             float(run["field_cells"])/n, float(run["cooling_cells"])/n,
-             stats["precursor_cells"]/n) if energy else ()
+             float(run["field_cells"])/n, cooling_cells/n,
+             stats["precursor_cells"]/n, stats["shell_cells"]/n) if energy else ()
     return dict(stats=stats, base=base, model=model, parcels=parcels, contact=contact,
                 shock=shock, injected=run["injection"][2]*end, dp=(momentum[-1]-momentum[0])/m0)
 

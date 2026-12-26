@@ -56,6 +56,16 @@ def edge_pair(end=3.):
 
 
 class Stopping(unittest.TestCase):
+    def test_unsupported_physics_on_either_side(self):
+        for key, message in (("geometry_kind", "spherical"), ("cold_U", "clouds"),
+                             ("turbulence_parameters", "turbulence")):
+            for side in (0, 1):
+                with self.subTest(key=key, side=side):
+                    runs = pair(end=3.)
+                    runs[side][key] = 0
+                    with self.assertRaisesRegex(ValueError, message):
+                        assess(*runs)
+
     def test_schedule_and_common_age(self):
         self.assertEqual(schedule(2.), (3., 6.25, 12.5, 25.))
         for speed in (4., 8.):

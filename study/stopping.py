@@ -43,6 +43,10 @@ TIMES = "parcel_t_acc parcel_t_source parcel_t_exit parcel_t_shock parcel_t_cold
 def _read(run, powered, cadence):
     if "geometry_kind" in run:
         raise ValueError("The stopping survey assumes a spherical flow")
+    if "cold_U" in run or "cold_classes" in run:
+        raise ValueError("The stopping survey requires parcel tracking in a single gas without clouds")
+    if any(k.startswith(("turbulence_", "turbulent_")) for k in run):
+        raise ValueError("The stopping survey requires prescribed diffusivities and excludes evolved turbulence")
     keys = MODEL + TIMES + ("diffusivity cooling t injection energy inflow_cells parcel_edges "
                             "outward inner_flux ambient_accreted edges q").split()
     if powered:
