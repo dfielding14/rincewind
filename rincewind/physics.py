@@ -119,8 +119,8 @@ def conductance(T, rho, velocity, edges, centers, transport):
     return link+sp, sp, cap
 
 
-def conduct(T, rho, velocity, mass, edges, centers, dt, transport):
-    """SDIRK2 heat transport with insulated boundaries and midpoint conductivity."""
+def conduct(T, rho, velocity, mass, edges, centers, dt, transport, *, probes=None):
+    """SDIRK2 with insulated ends. Optional face probes return integrated outward heat."""
     cv = mass/(GAMMA-1)
 
     def links(T):
@@ -138,9 +138,19 @@ def conduct(T, rho, velocity, mass, edges, centers, dt, transport):
     link = a*dt*total
     first = solve(T, link)
     final = solve(T + ((1-a)/a)*(first-T), link)
+    if probes is not None:
+        # Face i separates cells i-1 and i. Use both implicit stages before
+        # applying the saturation correction, which removes a face power.
+        i = jnp.clip(probes-1, 0, len(T)-2)
+        jump = (1-a)*(first[i+1]-first[i]) + a*(final[i+1]-final[i])
+        outward = -total[i]*jump
     if transport.saturation:
         # The SDIRK stage-averaged gradient can exceed the predictor's gradient.
         power = sp*jnp.diff((1-a)*first + a*final)
         excess = power-jnp.clip(power, -cap, cap)
         final -= dt*jnp.diff(jnp.pad(excess, (1, 1)))/cv
+        if probes is not None:
+            outward += excess[i]
+    if probes is not None:
+        return final, jnp.where((probes > 0) & (probes < len(T)), dt*outward, 0.)
     return final

@@ -36,14 +36,16 @@ with np.load("output/fast.npz") as a:
 
 At the cutoff a shell can have zero instantaneous emissivity after radiating most of its heat. The difference between outputs retains that energy. Locate shell $i$ between faces $i$ and $i+1$ at **both** ends of the interval. Gas can cross moving faces, so a shell index follows a region of the mesh. A [parcel label](#follow-the-same-ambient-gas) follows ambient mass.
 
+An archive from [checkpoint refinement](running.md#refining-a-checkpoint) contains only the finer profiles, beginning at the absolute time `t[0]` of the split. `parent_n` and `parent_sha256` identify the original resolution and checkpoint. Steps, radiative losses, boundary integrals and parcel events include the coarse history. Wall time and conservation residuals start at the split. The first shock sample is masked until the finder confirms a shock on the new grid. If a shell is already present at the first snapshot, use the parent run to date its formation.
+
 ## Close the budgets
 
-Each component of `outward` is the time integral of the outer flux minus the inner flux. Accretion removes mass from the domain and contributes **positively** to `outward[:, 0]`. Write $E$ and $p_r$ for the sums of columns 2 and 1 of `U` over the grid. The [discrete balances](../rincewind/wind.py) give
+Each component of `outward` is the time integral of the outer flux minus the inner flux. Accretion removes mass from the domain and contributes **positively** to `outward[:, 0]`. Write $E$ and $p_r$ for the sums of columns 2 and 1 of `U` over the grid and $\Delta$ for changes since the first snapshot. The [discrete balances](../rincewind/wind.py) give
 
 $$
 \begin{aligned}
-E(t)-E(0) &= t S_E - E_{\mathrm{outward}} - E_{\mathrm{rad}}, \\
-p_r(t)-p_r(0) &= t S_p - p_{\mathrm{outward}} + I_{\mathrm{geom+grav}}.
+\Delta E &= \Delta t\, S_E - \Delta E_{\mathrm{outward}} - \Delta E_{\mathrm{rad}}, \\
+\Delta p_r &= \Delta t\, S_p - \Delta p_{\mathrm{outward}} + \Delta I_{\mathrm{geom+grav}}.
 \end{aligned}
 $$
 
@@ -52,12 +54,12 @@ $$
 ```python
 with np.load("output/fast.npz") as a:
     total = U.sum(axis=1)
-    error = total - total[0] - t[:, None] * a["source"] + a["outward"]
-    error[:, 1] -= a["force"]
-    error[:, 2] += radiated
+    error = total - total[0] - (t-t[0])[:, None] * a["source"] + (a["outward"]-a["outward"][0])
+    error[:, 1] -= a["force"]-a["force"][0]
+    error[:, 2] += radiated-radiated[0]
     np.testing.assert_allclose(error, a["residual"], atol=1e-12)
     print("Maximum absolute errors", np.abs(error).max(axis=0))
-    print("Radiated / injected", radiated[-1] / (t[-1] * a["injection"][2]))
+    print("Radiated / injected", (radiated[-1]-radiated[0]) / ((t[-1]-t[0]) * a["injection"][2]))
 ```
 
 By $t=0.7$ the wind has supplied $0.700$ energy units and the gas has radiated $0.291$, or about 42%. Compare each error with the terms in its balance. A small error relative to the energy of the halo can still be large compared with the energy supplied by a weak wind.
@@ -65,6 +67,59 @@ By $t=0.7$ the wind has supplied $0.700$ energy units and the gas has radiated $
 **How much power leaves the source?** With `face_budgets=True` in Python, `inner_flux` integrates flux toward increasing radius at the inner boundary. Recover the outer integral as `outward + inner_flux`. Powered winds also save `launch_flux` at `rsrc` with the same sign convention.
 
 Use `np.diff(a["launch_flux"][:, 2]) / np.diff(a["t"])` on such an archive for the mean power crossing the source edge, including enthalpy, kinetic and potential energy, and conduction. [`source_balance`](../rincewind/diagnostics.py) checks mass, energy and wind mass inside that edge and returns the radiative losses there.
+
+## Follow moving boundaries
+
+For a powered wind, add `--moving-budgets` to either command or pass `moving_budgets=True` to `simulate` or `bubble`. This also enables the source and boundary integrals. Use `face_budgets=True` alone for the wind-off control. The [budget reader](../rincewind/budgets.py) returns **integrals over successive output intervals**. Divide by `dt` for rates.
+
+This small cooling-flow example exercises the diagnostics at modest resolution.
+
+```sh
+.venv/bin/python -m rincewind.bubble 10 10 8 --n 192 --end 1.5 --frames 120 \
+    --diffusivity 1e-3 --inflow-cells 1 --field-cells 1 --cooling-cells 8 \
+    --precursor-cells 1 --parcels 256 16 --moving-budgets --out output/wind-with-budgets.npz
+```
+
+```python
+import numpy as np
+from rincewind.budgets import check_budgets, region_budget
+
+with np.load("output/wind-with-budgets.npz") as a:
+    print(check_budgets(a))
+    shell = region_budget(a, "shell")
+    hot = region_budget(a, "hot")
+    ok = shell["persistent"]
+    print("Ambient mass gain rate", (shell["ambient"] / shell["dt"])[ok])
+    print("Conductive power into the inner shell face",
+          (shell["inner"]["heat"] / shell["dt"])[ok])
+```
+
+The shell follows the contiguous cold, dense cells selected by the [mesh](../rincewind/mesh.py). The hot region extends inward from the shell through contiguous subsonic wind with wind fraction above $1/2$ and $T\ge1.5T_{\rm cut}$. The contact region extends from the source edge to the face at the outermost downward crossing of wind fraction $1/2$ outside the source. Its radius can differ from the interpolated `contact`. A missing region has zero width. The contact can persist without a cold shell.
+
+Transfers are positive toward larger radii at **both** faces. For each region the changes satisfy
+
+$$
+\Delta M = M_{\rm inner}-M_{\rm outer},\qquad
+\Delta E = E_{\rm inner}-E_{\rm outer}-E_{\rm rad}.
+$$
+
+Mass is split into wind and ambient gas. Energy includes thermal, kinetic and gravitational energy. Each face's energy integral includes conductive heat, pressure work, transported kinetic and potential energy, and a remainder called enthalpy that includes numerical diffusion. The work and kinetic split is approximate during HLLE fallback. Check `hlle_fraction` for its time fraction. `check_budgets` reports the maximum absolute discrepancy across snapshots for total mass, wind mass and energy, scaled by the wind mass or mechanical energy injected over the full run. It checks the regions and every source-to-face inventory against the independent launch integrals.
+
+At each accepted synchronization the solver integrates through the moving faces at the previous indices, using the fine fluxes on a subcycled patch. Radiation belongs to cells between those indices. It then locates the boundaries again and accounts for cells gained or lost at that instant. For an advancing outer face the added cells enter with a negative outward transfer and positive $P\,\Delta V$ work. The `sweep_*` entries isolate this change of index and are already included in each transfer. Check them before interpreting inward ambient transfer at the inner shell face as evaporation. Look for sustained exchange with a resolved front, outward heat supply and returning enthalpy.
+
+Use `persistent` to exclude intervals with a missing region, formation, disappearance or disjoint replacement. For the hot region, `fed` also requires adjacent supersonic outward wind at every accepted synchronization in the interval. This is a proxy for a reverse shock. Where both checks pass, `retention_proxy` gives $(\Delta E_{\rm th}+W_{\rm outer})/(\dot E_{\rm w}\Delta t)$ from the flux balance. Elsewhere it is NaN. The [confinement criterion](../paper/wind.tex#L336-L398) compares this estimate of $f_b$ with $\dot M_{\rm sh} v_c^2/(2\dot E_{\rm w})$ using **all** shell mass. Apply it only near force balance at nearly fixed radius with a pressure-supported bubble of nearly uniform pressure and steady exterior stress. It predicts the change in force there. An inward net force can already be driving fallback.
+
+The raw arrays use five faces in order of source edge, hot inner edge, shell inner edge, shell outer edge and tracer contact. The contact can lie on either side of a shell edge. All transfers, losses and counts are cumulative from launch.
+
+| Array | Shape | Columns or meaning |
+| --- | --- | --- |
+| `moving_faces` | $(n_t,5)$ | Instantaneous face indices into `edges` |
+| `moving_content` | $(n_t,5,6)$ | Instantaneous source-to-face mass, wind mass, total, thermal, kinetic and potential energy |
+| `moving_ale` | $(n_t,5,8)$ | Moving mesh mass, wind mass, hydro energy including potential, work, kinetic and potential energy, HLLE duration, conducted heat |
+| `moving_sweep` | $(n_t,5,6)$ | Transfers from index changes in the first six columns of the same order |
+| `moving_radiated` | $(n_t,5)$ | Radiation between the source and each face |
+| `moving_resets` | $(n_t,3)$ | Interruptions for the hot region, shell and contact region |
+| `moving_unfed` | $(n_t,)$ | Synchronizations without a hot region fed by supersonic wind |
 
 ## Read the timestep history
 
@@ -196,7 +251,7 @@ with np.load("output/parcels/flat-wind.npz") as w, np.load("output/parcels/flat-
     print("Delayed mass in M0", dm[delayed].sum())
 ```
 
-The ambient momentum on the grid is $p_{\mathrm{amb}}=\sum_i(m_i-m_{{\mathrm{w}},i})v_i$. Subtracting each run's initial value removes small differences between the two starting meshes. Pressure, gravity and boundary fluxes all change this momentum.
+The ambient momentum on the grid is $p_{\mathrm{amb}}=\sum_i(m_i-m_{{\mathrm{w}},i})v_i$. Subtracting each run's initial value removes small differences between the two starting meshes. Pressure, gravity and boundary fluxes all change this momentum. For matched refined runs, `dp` measures the change since the split. Use `excess - excess[0]` to measure radiation over the same interval.
 
 The wind can change how much gravitational energy the inflow releases. The excess radiation can then exceed the injected mechanical energy. Measuring the power retained by the bubble requires the energy fluxes and pressure work at its moving boundaries.
 

@@ -45,6 +45,7 @@ def _cases(winds):
                      opts.get('subcycle_enabled', True)))
         levels.setdefault(opts['n'], []).append(opts['diffusivity'])
         cases[control] = dict(opts, energy=0., speed=8., field_cells=0, precursor_cells=0)
+        cases[control].pop("moving_budgets", None)
         cases[name] = opts
     if len(physics) != 1:
         raise ValueError("Provide one powered wind family")

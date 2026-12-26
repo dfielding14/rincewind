@@ -21,7 +21,8 @@ def halo_cooling(alpha):
     return Cooling.power_law(T_vir**(-alpha), alpha, 10**(-1.5)*T_vir)
 
 
-def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkpoint=None, **options):
+def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkpoint=None,
+           _refinement=None, **options):
     """Specify S, wind power in units of Mdot_cf v_circ^2, and v_w/v_circ.
 
     The input fp is the fraction of wind speed supplied as direct momentum.
@@ -34,8 +35,9 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
     if not (0 <= energy < np.inf and 0 < speed < np.inf and 0 <= fp <= 1):
         raise ValueError("Require nonnegative power, positive speed and 0 <= fp <= 1")
     if checkpoint is not None:
+        origin = {} if _refinement is None else dict(refined_from=_refinement.origin)
         checkpoint = claim(checkpoint, sonic=sonic, energy=energy, speed=speed, fp=fp, alpha=alpha,
-                           parcel_edges=parcel_edges, **options)
+                           parcel_edges=parcel_edges, **origin, **options)
     cooling = halo_cooling(alpha)
     _, accretion = sonic_flow(R_in, R_t, v_circ, sonic, cooling)
     power = energy*accretion
@@ -44,7 +46,7 @@ def bubble(sonic, energy, speed, *, fp=0., alpha=-2/3, parcel_edges=None, checkp
     if parcel_edges is not None:
         options["parcel_edges"] = np.asarray(parcel_edges)*accretion
     run = simulate(mdot, pdot, power, sonic=sonic, vc=v_circ, rin=R_in, rsrc=R_star, rout=R_t,
-                   cooling=cooling, checkpoint=checkpoint, **options)
+                   cooling=cooling, checkpoint=checkpoint, _refinement=_refinement, **options)
     return dict(energy=energy, speed=speed, fp=fp, alpha=alpha, **run)
 
 

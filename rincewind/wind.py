@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
 from .checkpoint import load, lock, save
 from .cli import common_options, run_and_save
@@ -71,8 +72,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              diffusivity=0., spitzer=0., saturation=0.,
              rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, perturb=None, parcel_edges=None,
-             face_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
-             checkpoint=None, checkpoint_minutes=np.inf):
+             face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
+             checkpoint=None, checkpoint_minutes=np.inf, _refinement=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
@@ -80,13 +81,18 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
     Optional parcel_edges are bins in cumulative ambient mass, in code units.
     face_budgets records cumulative fluxes toward increasing radius at the sink
-    and (when powered) the source edge. progress(t, steps, seconds) runs on the
+    and (when powered) the source edge. moving_budgets adds the hot wind, cold
+    shell and exterior contact budgets and enables face_budgets for winds.
+    progress(t, steps, seconds) runs on the
     host at each output, including the initial state after compilation.
     checkpoint is a folder from checkpoint.claim(). Outputs already saved there are
     read instead of computed. bubble() claims the folder for you. checkpoint_minutes
     also saves between outputs, once this much time has passed since the last save.
     """
     off = mdot == pdot == power == 0
+    if moving_budgets and off:
+        raise ValueError("Moving budgets require a powered wind")
+    face_budgets = face_budgets or moving_budgets
     if not (np.isfinite([mdot, pdot, power]).all()
             and (off or (mdot > 0 and power > 0 and 0 <= pdot <= np.sqrt(2*mdot*power)))):
         raise ValueError("Use all-zero injection or positive wind mass and energy with 0 <= pdot <= sqrt(2 mdot power)")
@@ -122,6 +128,11 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off,
                         precursor_cells=precursor_cells)
+    # Subdivide the actual source cells and rebuild their injection rates.
+    # Keep the launch limit so a restarted contact is still free to retreat.
+    launch_radius = x[n//2]
+    if _refinement is not None:
+        x = jnp.asarray(_refinement.edges)
     r = np.asarray(centers(x))
     q = profile(r) if profile else np.tile([rho0, 0., p0], (n, 1))
     boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off) if profile else None
@@ -130,22 +141,32 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
 
     gravity = (vc, rout)
     state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
+    if moving_budgets:
+        start = int(jnp.count_nonzero(src[:, 0]))
+        state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference))
     if face_budgets:
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
-        x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus, precursor_cells=precursor_cells)
+        x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus,
+        precursor_cells=precursor_cells, launch_radius=launch_radius)
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
     if parcel_edges is not None:
         initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling)
         state = state._replace(track=initial)
+    if _refinement is not None:
+        state = _refinement.restore(state, gravity, observe)
     step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
                        subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit)
     # Round away the last digits, so that a longer run passes through the same output times.
-    times = np.array([float(f"{t:.12g}") for t in np.linspace(0., end, frames+1)])
+    times = np.array([float(f"{t:.12g}") for t in np.linspace(float(state.t), end, frames+1)])
+    times[0] = float(state.t)
+    if not np.all(np.diff(times) > 0):
+        raise ValueError("Need increasing output times after the restart")
     snapshots, samples, crossings = [], [], []
-    for state, seconds in integrate(times, state, step, history, crossings, checkpoint, checkpoint_minutes):
+    for state, seconds in integrate(times, state, step, history, crossings, checkpoint, checkpoint_minutes,
+                                    parent=_refinement):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
         q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
@@ -157,11 +178,15 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             snapshot["inner_flux"] = state.budgets[0]
             if not off:
                 snapshot["launch_flux"] = state.budgets[1]
+        if moving_budgets:
+            snapshot.update(budgets.snapshot(state.moving, state.x, state.U, vc, rout))
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
+    if _refinement is not None:
+        result.update(parent_n=_refinement.origin["n"], parent_sha256=_refinement.origin["sha256"])
     if observe:
         result.update(parcel_data(parcel_edges, samples, state.track, crossings))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.T, cooling.rate))
@@ -174,7 +199,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 cooling=curve, conductivity="callable" if callable(conductivity) else conductivity, **result)
 
 
-def integrate(times, state, step, history, crossings, checkpoint, minutes):
+def integrate(times, state, step, history, crossings, checkpoint, minutes, *, parent=None):
     """Run compiled batches between snapshots. Only the accepted prefix is durable."""
     @jax.jit
     def advance(state, stop, rows):
@@ -203,6 +228,9 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes):
                         yield state, seconds
                         continue
                 writing = files.enter_context(lock(checkpoint))
+                if i == 0 and parent is not None and state.track is not None:
+                    # Store all prior crossings in the first child checkpoint, once.
+                    crossings.extend(parent.crossings())
                 if i:
                     advance(state, state.t, rows)  # Compile before the clock starts.
             start = perf_counter()
@@ -247,10 +275,10 @@ def snapshot_data(times, rows, src, cfl, seconds, peaks):
     data = {key: np.asarray([row[key] for row in rows]) for key in rows[0]}
     total = data["U"].sum(axis=1)
     radiated = data["shell_radiated"].sum(axis=1)
-    injected = times[:, None]*np.asarray(src).sum(0)
-    net = total-total[0]-injected+data["outward"]
-    net[:, 1] -= data["force"]
-    net[:, 2] += radiated
+    injected = (times-times[0])[:, None]*np.asarray(src).sum(0)
+    net = total-total[0]-injected+(data["outward"]-data["outward"][0])
+    net[:, 1] -= data["force"]-data["force"][0]
+    net[:, 2] += radiated-radiated[0]
     return dict(**data, t=times, seconds=seconds, cfl=cfl, thermal_peak=peaks, radiated=radiated, residual=net)
 
 

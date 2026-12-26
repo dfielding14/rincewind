@@ -291,12 +291,13 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
 
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
-                 *, precursor_cells=0):
+                 *, precursor_cells=0, launch_radius=None):
     """Follow the wind tracer until a radiative shell exposes its inner edge."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
     index = jnp.arange(n)
-    start, rout = x0[k], x0[-1]
+    start = x0[k] if launch_radius is None else launch_radius
+    rout = x0[-1]
 
     def motion(t, x, q):
         c = x[k]
