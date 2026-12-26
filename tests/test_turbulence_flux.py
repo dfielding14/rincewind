@@ -141,3 +141,11 @@ class TurbulentFlux(unittest.TestCase):
                     result = solve(T[index], rho[index], v[index], wind)
                 for value in result:
                     np.testing.assert_array_equal(value, 0.)
+
+        # Replace the forward jump with weak compression spread over 20
+        # shells. Without a localized front the upstream edge is unknown.
+        j = np.minimum(i, 50)
+        ramp = np.clip((i-50)/20., 0., 1.)
+        result = solve(T[j]*(1.-.03*ramp), rho[j]*(1.-.05*ramp), v[j]-.09*ramp, wind)
+        for value in result:
+            np.testing.assert_array_equal(value, 0.)
