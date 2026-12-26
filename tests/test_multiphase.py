@@ -164,7 +164,6 @@ class MultiphaseWind(unittest.TestCase):
 
     def test_resume_partial_and_extend_on_same_grid(self):
         from rincewind.checkpoint import save
-        from rincewind.refine import refine
 
         def interrupt(folder, i, stop, state, seconds, crossings):
             save(folder, i, stop, state, seconds, crossings)
@@ -176,7 +175,7 @@ class MultiphaseWind(unittest.TestCase):
         whole = bubble(**options, end=.03, frames=3)
         self.assertGreater(whole["mix_radiated"][-1], 0.)
         with TemporaryDirectory() as name:
-            folder, child = Path(name)/"parent", Path(name)/"child"
+            folder = Path(name)/"parent"
             with patch.multiple("rincewind.wind", BATCH=1, save=interrupt), self.assertRaises(KeyboardInterrupt):
                 bubble(**options, end=.02, frames=2, checkpoint=folder, checkpoint_minutes=0.)
             run = bubble(**options, end=.03, frames=3, checkpoint=folder)
@@ -185,6 +184,3 @@ class MultiphaseWind(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different clouds"):
                 bubble(**dict(options, clouds=replace(model, c_drag=0.)),
                        end=.03, frames=3, checkpoint=folder)
-            with self.assertRaisesRegex(ValueError, "original grid"):
-                refine(folder/"00002.npz", n=32, checkpoint=child, end=.04, frames=2)
-            self.assertFalse(child.exists())

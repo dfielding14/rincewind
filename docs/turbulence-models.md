@@ -45,7 +45,7 @@ for name, model in models.items():
 
 The options also combine, for example `Turbulence(rt_scale=.003, length_growth=1., entrainment=.4)`. A growing length changes both the bound on the growth rate and the turnover time in the entrainment law. Filter width remains independent of the eddy length. Set `length_min` and `length_max` to bound the evolved scale relative to radius. The CLI equivalents are `--length-min` and `--length-max`.
 
-When using `jax.jit` on `rincewind.turbulence.mix` or `diagnostics` directly, set `static_argnames=("model", "cooling")`. Supply `L` for an evolved length and `cooling` for radiative entrainment. `mix` appends the updated length to its usual temperature, variance and integrated heat outputs when `L` is present. Both wind commands handle these details automatically.
+When using `jax.jit` on `rincewind.turbulence.mix` or `diagnostics` directly, set `static_argnames=("model", "cooling", "geometry")`. Supply `L` for an evolved length and `cooling` for radiative entrainment. `mix` appends the updated length to its usual temperature, variance and integrated heat outputs when `L` is present. Both wind commands handle these details automatically.
 
 ## Read the diagnostics
 

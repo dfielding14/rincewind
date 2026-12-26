@@ -106,9 +106,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         from . import multiphase
         if not isinstance(clouds, multiphase.Clouds):
             raise TypeError("clouds must be a rincewind.clouds.Clouds model")
-        if (parcel_edges is not None or history is not None
-                or _refinement is not None):
-            raise ValueError("clouds cannot use parcel tracking, history or checkpoint refinement")
+        if parcel_edges is not None or history is not None:
+            raise ValueError("clouds cannot use parcel tracking or step history")
         if checkpoint is not None and cold_profile is not None:
             raise ValueError("Cannot serialize cold_profile for a checkpoint")
         if clouds.mdot and not rin <= clouds.launch_inner*rsrc < clouds.launch_outer*rsrc <= rout:
@@ -208,6 +207,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if parcel_edges is not None:
         initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling, geometry=geometry)
         state = state._replace(track=initial)
+    if clouds is not None:
+        state = multiphase.initial(state, gravity, clouds, cold_profile, geometry=geometry)
     if _refinement is not None:
         state = _refinement.restore(state, gravity, observe, **tube)
     if clouds is None:
@@ -215,7 +216,6 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                            subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit,
                            geometry=geometry, turbulence=model)
     else:
-        state = multiphase.initial(state, gravity, clouds, cold_profile, geometry=geometry)
         step = multiphase.timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl,
                                       rsrc, clouds, thermal_limit, reference=reference,
                                       geometry=geometry, turbulence=model)
@@ -244,8 +244,9 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
             rho, v, p, wind = q.T
             X = state.U[:, 4]/state.U[:, 0]
             L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
-            snapshot.update(jax.device_get(diagnose(p/rho, rho, v, X, state.x, centers(state.x, geometry), model, wind,
-                                                   L, cooling if model.entrainment else None, geometry=geometry)))
+            mixing = diagnose(p/rho, rho, v, X, state.x, centers(state.x, geometry), model, wind,
+                              L, cooling if model.entrainment else None, geometry=geometry)
+            snapshot.update(jax.device_get(mixing))
             snapshot["turbulent_outward"] = state.out[4]
             if model.length_growth:
                 snapshot["turbulent_length_outward"] = state.out[5]

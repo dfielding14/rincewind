@@ -181,7 +181,7 @@ At 65,536 cells and 1,600 parcels each checkpoint takes about 4 MB. With 240 out
 
 ## Refining a checkpoint
 
-Start a separate run from a completed, numbered single-fluid `bubble` checkpoint. [Cloud runs](multiphase.md#command-line-and-checkpoints) can resume at the original resolution only. For example, split each of the 96 cells at $t=0.28$ in the single-fluid run above into two cells and advance to $t=0.35$.
+Start a separate run from a completed, numbered `bubble` checkpoint. For example, split each of the 96 cells at $t=0.28$ in the run above into two cells and advance to $t=0.35$.
 
 ```sh
 .venv/bin/python -m rincewind.refine output/restart/00020.npz \
@@ -196,8 +196,22 @@ fine = refine("output/restart/00020.npz", n=192, end=.35, frames=5,
               checkpoint="output/fine-restart", checkpoint_minutes=15)
 ```
 
-* Use a larger integer multiple of the original cell count. The new run inherits the wind, cooling, transport, parcel labels and budget settings. The four mesh targets `--field-cells`, `--cooling-cells`, `--inflow-cells` and `--precursor-cells` scale by that multiple. Disabled targets stay off. Override individual targets to vary mesh size and local resolution separately.
+* Use a larger integer multiple of the original cell count. The new run inherits the wind, geometry, cooling, transport, cloud model, parcel labels and budget settings. The mesh targets `--field-cells`, `--cooling-cells`, `--inflow-cells`, `--precursor-cells` and `--shell-cells` scale by that multiple. Disabled targets stay off. Override individual targets to vary mesh size and local resolution separately.
 * Keep the parent checkpoint and its `setup.txt`. For a run with parcels, also keep all earlier numbered files to recover the crossing history. A timer save partway to an output and the final analysis archive cannot seed refinement. If the package or JAX version changed, check that the physics and state layout are compatible before passing `--allow-code-change` (`allow_code_change=True` in Python). The new directory records both versions and hashes of the parent setup and checkpoint.
 * `--end` is absolute. `--frames` counts intervals **after** the split. To resume, repeat the refinement command with the same parent. To extend, keep $(t_{\rm end}-t_{\rm split})/N_{\rm frames}$ fixed and choose a fresh archive name.
 
-Each original face stays in place at the split. The [remap](../rincewind/refine.py) divides each cell into equal radial widths and partitions mass, radial momentum, wind mass and accumulated radiation by spherical volume. It conserves total energy including gravity and gives all children of each cell the same specific internal energy. The change in the sampling of the potential can shift temperature slightly. Allow the flow and shock finder to adjust before measuring a signal. **To test the origin of an oscillation, branch before its onset.** Refinement cannot recover structure already lost on the coarse grid.
+Each original face stays in place at the split. The [remap](../rincewind/refine.py) divides each cell into equal radial widths and partitions diffuse gas mass, momentum, tracer, turbulent scalars and accumulated radiation by cell volume. It conserves total energy including gravity and gives all children of each cell the same specific internal energy. The change in the sampling of the potential can shift the gas temperature. Allow the flow and shock finder to adjust before measuring a signal. **To test the origin of an oscillation, branch before its onset.** Refinement cannot recover structure already lost on the coarse grid.
+
+### With clouds
+
+To refine the [32-cell cloud example](multiphase.md#command-line-and-checkpoints) at $t=0.03$, run
+
+```sh
+.venv/bin/python -m rincewind.refine output/cloud-restart/00003.npz \
+    --n 64 --end .05 --frames 2 --checkpoint output/cloud-fine-restart \
+    --out output/cloud-fine.npz
+```
+
+Use built-in exchange and population laws and omit `cold_profile` when checkpointing. The first child snapshot retains the accumulated injection, exchange, radiation and boundary losses. Subtract that row to measure transfers since the split. The residuals already do this.
+
+Clouds have fixed temperature. To preserve both their velocity and total energy, the children must have the same mass-weighted gravitational potential as the parent. In the logarithmic halo their cold masses are proportional to $V_j(y_j-1)/\ln y_j$, where $V_j$ is the child volume and $y_j=r_j/r_{\rm parent}$ is the ratio of volume centroids. These weights are positive and the factor tends to one at $y_j=1$. Since $\sum_j V_j(y_j-1)=0$, the change in potential energy sums to zero. The split preserves momentum, wind tracer and count for each cloud population. It can change the local mean cold density and hence the [volume fraction](multiphase.md).

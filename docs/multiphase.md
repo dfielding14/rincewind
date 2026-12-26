@@ -4,14 +4,16 @@
 
 Can a cloud gain speed even as it loses mass? Hot gas condensing onto a cloud brings momentum. Stripped gas leaves at the cloud's speed. Both processes can operate at once, so the net mass change alone tells you little about the acceleration.
 
-Pass `clouds` to [`simulate`](../rincewind/wind.py) to evolve both phases on the same spherical mesh. The local exchange laws follow [Fielding & Bryan (2022), §3](https://doi.org/10.3847/1538-4357/ac2f41). The hot phase uses the usual [gas equations](physics.md) and can itself cool. The cloud population has its own velocity and a fixed internal temperature. Omitting `clouds` gives the single-fluid calculation.
+Pass `clouds` to [`simulate`](../rincewind/wind.py) to evolve both phases on the same radial mesh. The local exchange laws follow [Fielding & Bryan (2022), §3](https://doi.org/10.3847/1538-4357/ac2f41). The hot phase uses the usual [gas equations](physics.md) and can itself cool. The cloud population has its own velocity and a fixed internal temperature. Omitting `clouds` gives the single-fluid calculation.
 
 ## Choose a model and an observation
 
 - Keep the default rates below, try a [different exchange law](cloud-laws.md) or [supply a Python function](cloud-api.md). All use the same transfer of momentum, energy and tracer mass.
 - [Launch several cloud sizes](cloud-sizes.md) and let each class accelerate separately.
-- Allow [fragmentation and coagulation](population.md) to change the cloud number at fixed mass. Each cell still has a single mean cloud size.
+- Allow [fragmentation and coagulation](population.md) to change the cloud number at fixed mass. Each launch class has a single mean size per cell.
 - Predict [absorption profiles](absorption.md) or [emission as a function of radius and velocity](emission.md) from a saved frame. Compare [rates inferred from the blue wing](inference.md) with the actual cold mass flux through the grid.
+
+Both phases use the same [flow tube](geometry.md) when you set `geometry`. Check which [projections](projections.md) the area law permits. You can also switch on [turbulent heat transport](turbulence.md). Its evolved gas variance is separate from `f_turb`, which sets the mixing speed at each cloud surface.
 
 ## Launch clouds
 
@@ -43,7 +45,7 @@ python -m rincewind.bubble .1 50 5 --n 32 --clouds .001 .3 1e-5 .01 \
     --end .05 --frames 5 --checkpoint output/cloud-restart --out output/cloud-long.npz
 ```
 
-Repeat an interrupted command to resume it. To extend a run, keep the output interval and all model parameters fixed and choose a new archive name, as in the second command. In Python, pass `checkpoint="output/cloud-restart"` to `bubble`. The optional `checkpoint_minutes` timer also saves between outputs. Use the original grid resolution and omit `cold_profile` because callback functions cannot be recorded in the setup. Refinement of a cloud checkpoint is unsupported.
+Repeat an interrupted command to resume it. To extend a run, keep the output interval and all model parameters fixed and choose a new archive name, as in the second command. In Python, pass `checkpoint="output/cloud-restart"` to `bubble`. The optional `checkpoint_minutes` timer also saves between outputs. Omit `cold_profile` because callback functions cannot be recorded in the setup. Resume in place on the original grid, or [branch from a numbered checkpoint](running.md#refining-a-checkpoint) onto a finer grid.
 
 These short runs end before the wind tracer defines a contact, so the command prints `nan` for its radius. The printed `radiated` is the diffuse gas loss. The archive also records `mix_radiated`.
 
@@ -113,7 +115,7 @@ $$
 
 The gas loses the cloud energy gain plus the mixing radiation computed with the difference of the two averaged velocities.
 
-Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. For pure condensation the [temperature limit](cloud-events.md) prevents growth from cooling the donor below the cloud temperature when the law remains active down to that temperature. A failed check rolls back both phases and halves the step. Parcel tracking, history files, face budgets and moving budgets are unavailable with clouds.
+Gas, thermal and cloud timestep limits apply on a single grid, either fixed or moving, without subcycling. `step_fraction` (default $0.1$) caps a fractional change estimate for gross mass transfer, damping of relative velocity and hot internal energy per half-step. `exchange_peak` records the largest accepted estimate so far. For pure condensation the [temperature limit](cloud-events.md) prevents growth from cooling the donor below the cloud temperature when the law remains active down to that temperature. A failed check rolls back both phases and halves the step. Parcel tracking and step history are unavailable with clouds. [Face and moving budgets](outputs.md#account-for-cold-clouds) include transfer from the clouds to the diffuse gas. The separate cold budget covers the full domain.
 
 [Cloud transport](../rincewind/cold_flow.py) is pressureless. First-order upwind fluxes use each donor's velocity relative to the moving face. Streams on both sides can cross a face in one step. Gravity kicks bracket two-stage Runge–Kutta transport (SSPRK2). Open boundaries supply no clouds. A closed inner wall reflects them.
 

@@ -13,8 +13,9 @@ import numpy as np
 from . import checkpoint as files
 from .bubble import R_in, R_star, R_t, bubble
 from .cli import run_and_save
+from .clouds import Clouds
 from .geometry import from_run
-from .physics import potential
+from .physics import GAMMA, potential
 from .radial import centers, primitives, volumes
 
 TARGETS = dict(inflow_cells=0., field_cells=0., cooling_cells=16., precursor_cells=0, shell_cells=0.)
@@ -44,13 +45,51 @@ def split_cells(edges, U, rad, gravity, geometry=None):
     return child.reshape(-1, U.shape[1]), (weights*rad[:, None]).ravel()
 
 
-def check_gas(state, gravity, geometry=None):
+def split_clouds(edges, C, mix, gravity, geometry=None):
+    """Split each stream at fixed cloud enthalpy, velocity and mass per cloud."""
+    vc, rt = gravity
+    factor = (len(edges)-1)//len(mix)
+    volume = np.asarray(volumes(edges, geometry)).reshape(-1, factor)
+    weights = volume/volume.sum(axis=1, keepdims=True)
+    loss = (weights*mix[:, None]).ravel()
+    if vc:
+        r = centers(edges, geometry).reshape(volume.shape)
+        if r[-1, -1] > rt:
+            raise ValueError("Cloud refinement requires centroids inside the logarithmic halo")
+        # Cloud enthalpy cannot absorb a change in potential energy. Since
+        # sum V (r - r0) = 0 about the parent centroid r0, choose positive
+        # masses so sum M log(r/r0) = 0 as well.
+        r0 = centers(edges[::factor], geometry)[:, None]
+        dr = (r-r0)/r0
+        log_ratio = np.log1p(dr)
+        weights *= np.divide(dr, log_ratio, out=np.ones_like(dr), where=dr != 0)
+        weights /= weights.sum(axis=1, keepdims=True)
+    child = np.asarray(C)[..., None, :]*weights[..., None]
+    if vc:
+        child[..., 2] += child[..., 0]*vc**2*log_ratio
+    return child.reshape(*C.shape[:-2], -1, 5), loss
+
+
+def check_gas(state, gravity, geometry=None, clouds=None):
     q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
     if (not np.isfinite(q).all() or not np.all(q[:, ::2] > 0)
             or q[:, 3].min() < -1.e-10 or q[:, 3].max() > 1+1.e-10
             or not np.isfinite(state.rad).all() or not np.all(state.caps > 0)
             or not 2.**-24 < state.fraction <= 1.):
         raise ValueError("Invalid gas state or time limits in checkpoint refinement")
+    if clouds is not None:
+        mass, mom, energy, wind, count = np.moveaxis(np.asarray(state.C), -1, 0)
+        v = mom/np.where(mass > 0, mass, 1.)
+        gas = mass*(GAMMA/(GAMMA-1)*clouds.temperature + .5*v**2)
+        binding = mass*np.asarray(potential(centers(state.x, geometry), *gravity))
+        tolerance = 1.e-10*(gas+abs(binding)) + np.finfo(float).tiny
+        if (not np.isfinite(state.C).all() or not np.isfinite(gas).all()
+                or not np.isfinite(state.mix_shell_radiated).all() or np.any(state.mix_shell_radiated < 0)
+                or np.any(mass < 0) or np.any(count < 0) or np.any((mass > 0) != (count > 0))
+                or np.any((mass == 0) & (mom != 0))
+                or np.any(wind < -1.e-10*mass) or np.any(wind > (1+1.e-10)*mass)
+                or not np.all(abs(energy-gas-binding) <= tolerance)):
+            raise ValueError("Invalid cloud state in checkpoint refinement")
 
 
 def read_setup(folder):
@@ -81,11 +120,11 @@ class Refinement:
         if not path.match(files.OUTPUTS):
             raise ValueError("Choose a numbered bubble checkpoint such as 00180.npz")
         setup, signature = read_setup(path.parent)
-        if setup.get("clouds") is not None:
-            raise ValueError("Cloud checkpoints support continuation on the original grid only")
         code, version = setup.pop("code"), setup.pop("jax")
         if not allow_code_change and (code != files.code_digest() or version != jax.__version__):
             raise ValueError("Parent code or JAX differs. Check compatibility before using --allow-code-change")
+        if setup.get("clouds") is not None:
+            setup["clouds"] = Clouds.from_run({"cloud_"+k: v for k, v in setup["clouds"].items()})
         old = setup.get("n", 256)
         if not isinstance(n, (int, np.integer)) or n <= old or n % old:
             raise ValueError(f"Choose an integer multiple of {old} larger than the parent grid")
@@ -120,6 +159,9 @@ class Refinement:
         # the expected parent sizes before interpreting optional fields.
         old = self.origin["n"]
         shapes = dict(x=(old+1,), U=(old, like.U.shape[1]), rad=(old,), caps=(old,))
+        clouds = self.setup.get("clouds")
+        if clouds is not None:
+            shapes.update(C=like.C.shape[:-2]+(old, 5), mix_shell_radiated=(old,))
         template = like._replace(**{k: np.empty(s) for k, s in shapes.items()})
         leaves, tree = jax.tree.flatten(template)
         if len(leaves) != len(self.leaves) or any(
@@ -127,11 +169,14 @@ class Refinement:
                 for a, b in zip(leaves, self.leaves)):
             raise ValueError("Checkpoint state layout does not match the recorded options")
         state = jax.tree.unflatten(tree, self.leaves)
-        check_gas(state, gravity, geometry)
+        check_gas(state, gravity, geometry, clouds)
         U, rad = split_cells(self.edges, state.U, state.rad, gravity, geometry)
+        if clouds is not None:
+            C, mix = split_clouds(self.edges, state.C, state.mix_shell_radiated, gravity, geometry)
+            state = state._replace(C=C, mix_shell_radiated=mix)
         caps = np.repeat(state.caps, self.factor)/self.factor**2
         state = jax.device_put(state._replace(x=self.edges, U=U, rad=rad, caps=caps))
-        check_gas(state, gravity, geometry)
+        check_gas(state, gravity, geometry, clouds)
         if state.moving is not None:
             # The old cuts are still exact faces, including the launch cut.
             state = state._replace(moving=state.moving._replace(faces=state.moving.faces*self.factor))
