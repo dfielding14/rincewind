@@ -2,22 +2,31 @@
 
 import numpy as np
 
+from ..radial import centers, volumes
+
+
+def source_weights(edges, rsrc):
+    """Volume fractions of a uniform source on a spherical grid.
+
+    Match wind.initial_state by assigning the whole shell to the source
+    when its volume centroid is inside rsrc. This also works on control
+    grids that lack a face at the source radius.
+    """
+    edges = np.asarray(edges, float)
+    weight = np.where(centers(edges) < rsrc, volumes(edges), 0.)
+    if not np.any(weight):
+        raise ValueError("Need at least one shell center inside the source radius")
+    return weight/weight.sum()
+
 
 def advection(data):
     """Return per-shell injection rates and per-interval accreted masses in code units."""
-    # Match wind.initial_state. Powered runs keep every face inside rsrc fixed.
+    # Powered runs keep every face inside rsrc fixed.
     edges = np.asarray(data["edges"])[0]
-    inner, outer = edges[:-1], edges[1:]
     mdot = float((data["source"] if "source" in data else data["injection"])[0])
     if not 0 <= mdot < np.inf:
         raise ValueError("Expected a finite nonnegative wind mass rate")
-    injection = np.zeros(inner.size)
-    if mdot:
-        volume = (outer-inner) * (outer**2 + outer*inner + inner**2)
-        source = outer <= data["rsrc"]
-        if not np.any(source) or outer[source][-1] != data["rsrc"]:
-            raise ValueError("Expected a mesh face at the wind source radius")
-        injection[source] = mdot * volume[source] / volume[source].sum()
+    injection = mdot*source_weights(edges, data["rsrc"]) if mdot else np.zeros(edges.size-1)
 
     # A cooling-flow sink can accrete wind as well as ambient gas. Neither
     # ambient_accreted nor the net outward budget measures this total loss.

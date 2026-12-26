@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from rincewind.radiation.remap import advection, remap
+from rincewind.radiation.remap import advection, remap, source_weights
 
 
 NEUTRAL = np.array([1., 0., 1., 0., 0.])
@@ -57,3 +57,19 @@ class RemapTests(unittest.TestCase):
         rate, sink = advection(data)
         np.testing.assert_array_equal(rate, [0., 0.])
         np.testing.assert_array_equal(sink, [0.])
+
+    def test_source_face_roundoff(self):
+        # A logarithmic grid can perturb the source face in either direction.
+        for face in [np.nextafter(3., 2.), np.nextafter(3., 4.)]:
+            data = dict(t=[0., 1.], rsrc=3., sonic=np.nan, source=[26., 0., 100., 26.],
+                        edges=[[1., 2., face, 4.]]*2)
+            rate, _ = advection(data)
+            np.testing.assert_allclose(rate, [7., 19., 0.], rtol=2.e-15)
+
+    def test_distributed_source_on_control_grid(self):
+        # The second shell has midpoint 2.5 and volume centroid 2.566.
+        edges = [1., 2., 3., 4.]
+        np.testing.assert_array_equal(source_weights(edges, 2.52), [1., 0., 0.])
+        np.testing.assert_allclose(source_weights(edges, 2.6), [7/26, 19/26, 0.])
+        with self.assertRaisesRegex(ValueError, "shell center inside"):
+            source_weights(edges, 1.1)
