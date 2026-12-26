@@ -1,4 +1,4 @@
-"""A continuously driven spherical wind bubble on a moving mesh."""
+"""A continuously driven radial wind bubble on a moving mesh."""
 
 import argparse
 from contextlib import ExitStack
@@ -13,6 +13,7 @@ from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
 from .checkpoint import load, lock, save
 from .cli import common_options, run_and_save
+from .geometry import Flared, Fluted, add_options, describe, parse_options
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
 from .mesh import grid, redistribute, stationary, tracer_contact
@@ -34,11 +35,11 @@ def density_reference(profile, rin, rout):
     return reference
 
 
-def initial_state(x, q, gravity, rsrc, mdot, pdot, power):
+def initial_state(x, q, gravity, rsrc, mdot, pdot, power, *, geometry=None):
     """Shell integrals of mass, momentum, total energy and wind mass."""
     n = len(q)
-    volume = volumes(x)
-    r = centers(x)
+    volume = volumes(x, geometry)
+    r = centers(x, geometry)
     phi = potential(r, *gravity)
     gas = conserved(jnp.asarray(q), GAMMA)
     gas = gas.at[:, 2].add(gas[:, 0]*phi)
@@ -70,12 +71,14 @@ def heat_transport(conductivity, diffusivity, spitzer, saturation):
 def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0.,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
+             rin=.01, rsrc=.04, rout=3., geometry=None, n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf, _refinement=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
+    By default the cells are spherical. geometry.Flared or geometry.Fluted
+    prescribes a stationary tube. Injection rates are totals within the tube.
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
@@ -119,11 +122,15 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if not 0 <= inflow_cells < np.inf or (inflow_cells and sonic is None):
         raise ValueError("inflow_cells requires a cooling flow and a nonnegative finite target")
 
+    if geometry is not None:
+        if not isinstance(geometry, (Flared, Fluted)) or geometry.R != rsrc:
+            raise ValueError("Use a Flared or Fluted geometry with R equal to rsrc")
+    tube = {} if geometry is None else dict(geometry=geometry)
     if sonic is None:
         profile, inflow, vc = None, 0., 0.
         reference = rho0
     else:
-        profile, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
+        profile, inflow = sonic_flow(rin, rout, vc, sonic, cooling, **tube)
         reference = density_reference(profile, rin, rout)
 
     x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off,
@@ -133,32 +140,32 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     launch_radius = x[n//2]
     if _refinement is not None:
         x = jnp.asarray(_refinement.edges)
-    r = np.asarray(centers(x))
+    r = np.asarray(centers(x, geometry))
     q = profile(r) if profile else np.tile([rho0, 0., p0], (n, 1))
-    boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off) if profile else None
+    boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off, **tube) if profile else None
     if perturb is not None:
         q = perturb(r, q.copy())
 
     gravity = (vc, rout)
-    state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
+    state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power, geometry=geometry)
     if moving_budgets:
         start = int(jnp.count_nonzero(src[:, 0]))
-        state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference))
+        state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference, geometry=geometry))
     if face_budgets:
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus,
-        precursor_cells=precursor_cells, launch_radius=launch_radius)
+        precursor_cells=precursor_cells, launch_radius=launch_radius, geometry=geometry)
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
     if parcel_edges is not None:
-        initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling)
+        initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling, geometry=geometry)
         state = state._replace(track=initial)
     if _refinement is not None:
-        state = _refinement.restore(state, gravity, observe)
+        state = _refinement.restore(state, gravity, observe, **tube)
     step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
-                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit)
+                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit, geometry=geometry)
     # Round away the last digits, so that a longer run passes through the same output times.
     times = np.array([float(f"{t:.12g}") for t in np.linspace(float(state.t), end, frames+1)])
     times[0] = float(state.t)
@@ -169,26 +176,27 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                                     parent=_refinement):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
-        q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
+        q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
         snapshot = dict(edges=state.x, q=q, U=state.U, shell_radiated=state.rad,
                         outward=state.out, force=state.force, steps=state.steps,
                         substeps=state.substeps, retries=state.retries,
-                        contact=tracer_contact(state.x, q[:, 3]), advance_seconds=seconds)
+                        contact=tracer_contact(state.x, q[:, 3], geometry=geometry), advance_seconds=seconds)
         if face_budgets:
             snapshot["inner_flux"] = state.budgets[0]
             if not off:
                 snapshot["launch_flux"] = state.budgets[1]
         if moving_budgets:
-            snapshot.update(budgets.snapshot(state.moving, state.x, state.U, vc, rout))
+            snapshot.update(budgets.snapshot(state.moving, state.x, state.U, vc, rout, geometry=geometry))
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
+    result.update(describe(geometry))
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if _refinement is not None:
         result.update(parent_n=_refinement.origin["n"], parent_sha256=_refinement.origin["sha256"])
     if observe:
-        result.update(parcel_data(parcel_edges, samples, state.track, crossings))
+        result.update(parcel_data(parcel_edges, samples, state.track, crossings, geometry=geometry))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.T, cooling.rate))
     return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
                 field_cells=field_cells, cooling_cells=cooling_cells, inflow_cells=inflow_cells,
@@ -291,12 +299,14 @@ if __name__ == "__main__":
     parser.add_argument("--no-wind", action="store_true", help="Turn off injection and hold the grid fixed")
     for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout"):
         parser.add_argument("--"+key, type=float)
+    add_options(parser)
     common_options(parser)
     parser.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")
     parser.add_argument("--exponent", type=float, default=0.)
     parser.add_argument("--cutoff", type=float, default=.0025)
     parser.add_argument("--table", type=Path, help="Two whitespace-separated columns T and Lambda")
     args = vars(parser.parse_args())
+    parse_options(args, args.get("rsrc", .04))
     table = args.pop("table", None)
     amp, index, cutoff = args.pop("amplitude"), args.pop("exponent"), args.pop("cutoff")
     cooling = Cooling(*np.loadtxt(table, unpack=True)) if table else (

@@ -1,4 +1,4 @@
-"""Conservative two-level time integration on moving spherical shells."""
+"""Conservative two-level time integration on moving radial cells."""
 
 from collections import namedtuple
 
@@ -9,7 +9,7 @@ from . import budgets
 from .history import record
 from .mesh import shell_bounds
 from .physics import GAMMA, conduct, potential
-from .radial import centers, primitives, rate
+from .radial import centers, primitives, rate, volumes
 
 
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction track budgets moving",
@@ -23,9 +23,9 @@ THERMAL_TARGET = .045
 THERMAL_LIMIT = .05
 
 
-def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=None, probes=None):
+def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=None, probes=None, geometry=None):
     """At fixed mass, volume and velocity the shell energy changes by cv dT."""
-    rho, velocity, p, _ = primitives(U, x, gravity).T
+    rho, velocity, p, _ = primitives(U, x, gravity, geometry).T
     mass = U[:, 0]
     temp = p/rho
     cv = mass/(GAMMA-1)
@@ -33,7 +33,7 @@ def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=N
     def diffuse(t):
         if transport is None:
             return t, None if probes is None else jnp.zeros(probes.shape, dtype=t.dtype)
-        result = conduct(t, rho, velocity, mass, x, centers(x), dt, transport, probes=probes)
+        result = conduct(t, rho, velocity, mass, x, centers(x, geometry), dt, transport, probes=probes, geometry=geometry)
         return (result, None) if probes is None else result
 
     before, integral = (temp, None) if cool_first else diffuse(temp)
@@ -73,14 +73,14 @@ def valid(q):
             & jnp.all((wind >= -1.e-10) & (wind <= 1.+1.e-10)))
 
 
-def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None):
+def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, geometry=None):
     """RK2 with mean face area chosen so area * (xn - x) is the swept volume."""
-    area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn)
+    area = (4*jnp.pi/3)*(x*x+x*xn+xn*xn) if geometry is None else geometry.mean_area(x, xn, jnp)
     speed = (xn-x)/dt
 
     def rhs(state, edges):
-        q = primitives(state, edges, gravity)
-        du, flux, force, *parts = rate(q, edges, area, speed, gravity, reservoir, probes=probes)
+        q = primitives(state, edges, gravity, geometry)
+        du, flux, force, *parts = rate(q, edges, area, speed, gravity, reservoir, probes=probes, geometry=geometry)
         if reservoir is not None and reservoir.thermal is not None:
             du = du.at[:, 2].add(-reservoir.thermal[0])
         return dt*(du+src), dt*flux, dt*force, valid(q), parts[0] if parts else None
@@ -91,20 +91,21 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None):
     return .5*(U+(U+k1+k2)), .5*(flux1+flux2), .5*(impulse1+impulse2), ok1 & ok2, parts
 
 
-def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir):
+def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, *, geometry=None):
     """Uninstrumented one-level update."""
-    return _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, None)[:-1]
+    return _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, None, geometry=geometry)[:-1]
 
 
-def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes):
+def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes, *, geometry=None):
     """Strang splitting on both levels. Cool, conduct, advance hydro, conduct, cool."""
     thermal = None if reservoir is None else reservoir.thermal
     first, loss1, change1, sources1, q1 = thermal_step(
-        U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal, probes=probes)
-    gas, flux, impulse, ok, parts = hydro_step(first, x, xn, dt, gravity, reservoir, src, probes)
+        U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal, probes=probes, geometry=geometry)
+    gas, flux, impulse, ok, parts = hydro_step(first, x, xn, dt, gravity, reservoir, src, probes, geometry=geometry)
     final, loss2, change2, sources2, q2 = thermal_step(
-        gas, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal, probes=probes)
-    ok &= valid(primitives(gas, xn, gravity)) & valid(primitives(final, xn, gravity)) & jnp.all(jnp.diff(xn) > 0.)
+        gas, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal, probes=probes, geometry=geometry)
+    ok &= (valid(primitives(gas, xn, gravity, geometry))
+           & valid(primitives(final, xn, gravity, geometry)) & jnp.all(jnp.diff(xn) > 0.))
     loss = loss1+loss2
     # In subcycled runs, adding back radiation isolates the conducted heat.
     heat = (first[:, 2]-U[:, 2]) + (final[:, 2]-gas[:, 2]) + loss
@@ -136,7 +137,7 @@ def cuts(flux, heat, lo, hi):
 
 
 def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, reference, width, observe=None,
-                *, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT):
+                *, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, geometry=None):
     """Advance to a common time, subcycling the fastest shells when they fit."""
     n = len(src)
     g = 5  # Two RK2 reconstruction stencils and one conduction guard.
@@ -149,7 +150,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
     def step(state, stop, rows, used):
         t, x, U = state.t, state.x, state.U
         probes = state.moving.faces if state.moving is not None else None
-        q = primitives(U, x, gravity)
+        q = primitives(U, x, gravity, geometry)
         w, horizon, move = motion(t, x, q)
         limits = jnp.minimum(wave_limits(q, x, w, cfl), state.caps)
         if vmax:
@@ -158,7 +159,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         # Keep a radiative shell together, even if only its inner edge limits dt.
         needed = limits < 2*short
         if cooling is not None:
-            ambient = reference(centers(x)) if callable(reference) else reference
+            ambient = reference(centers(x, geometry)) if callable(reference) else reference
             swept, inner, outer_edge, _ = shell_bounds(q, ambient, cooling.cutoff, source_end)
             contact = index == jnp.where(q[:, 3] >= .5, index, -1).max()
             needed |= (outer_edge > inner) & (swept | contact)
@@ -189,7 +190,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
 
         def single():
             final, flux, impulse, loss, heat, change, ok, sources, measured = _split_step(
-                U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes)
+                U, x, xn, dt, src, cooling, transport, gravity, reservoir, probes, geometry=geometry)
             cap = target*dt/change.max(0)
             return StepResult(U=final, loss=loss, outward=flux[-1]-flux[0], impulse=impulse.sum(),
                               peaks=change.max(1), caps=cap, substeps=0, retries=0, ok=ok, rows=rows,
@@ -209,8 +210,8 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             merged = core.sum(0)
             if gravity[0]:
                 # Preserve gas energy in the proxy cell despite its different potential.
-                phi = potential(span(centers(x), a, width), *gravity)
-                merged = merged.at[2].add(merged[0]*potential(centers(xc)[a], *gravity)-core[:, 0]@phi)
+                phi = potential(span(centers(x, geometry), a, width), *gravity)
+                merged = merged.at[2].add(merged[0]*potential(centers(xc, geometry)[a], *gravity)-core[:, 0]@phi)
             coarse = U[full_face[:-1]].at[a].set(merged)
             coarse_probes = fine_probes = None
             if probes is not None:
@@ -218,7 +219,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
                 fine_probes = jnp.clip(probes-left+g, g, g+size)
             pred, flux, impulse, loss, heat, change, good, sources, measured = _split_step(
                 coarse, xc, xn[full_face], dt, src[full_face[:-1]], cooling, transport, gravity, reservoir,
-                coarse_probes)
+                coarse_probes, geometry=geometry)
             outer = (index < left) | (index >= right)
             outer_change = jnp.where(outer, change[:, coarse_cell], 0.)
             outer_peak = outer_change.max(1)
@@ -232,22 +233,31 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             xf = span(x, left-g, size+2*g+1)
             wf = (span(xn, left-g, size+2*g+1)-xf)/dt
 
+            # A tube's cell volume varies nonlinearly along the predictor.
+            # Interpolate densities in the guards to preserve uniform gas.
+            if geometry is not None:
+                old = old/volumes(xc, geometry)[guards, None]
+                new = new/volumes(xn[full_face], geometry)[guards, None]
+                outer_guards = jnp.stack([jnp.arange(g), g+size+jnp.arange(g)])
+
             def substep(s):
                 ghost = old+(s.tau/dt)*(new-old)
-                full = jnp.concatenate((ghost[0], s.U, ghost[1]))
                 start = xf+s.tau*wf
-                wave = wave_limits(primitives(full, start, gravity), start, wf, cfl).min()
+                if geometry is not None:
+                    ghost *= volumes(start, geometry)[outer_guards, None]
+                full = jnp.concatenate((ghost[0], s.U, ghost[1]))
+                wave = wave_limits(primitives(full, start, gravity, geometry), start, wf, cfl).min()
                 h = s.fraction*jnp.minimum(dt-s.tau, jnp.minimum(s.caps.min(), wave))
                 end = xf+(s.tau+h)*wf
                 updated, flux, impulse, loss, heat, change, ok, thermal, integrals = _split_step(
-                    full, start, end, h, 0., cooling, transport, gravity, None, fine_probes)
+                    full, start, end, h, 0., cooling, transport, gravity, None, fine_probes, geometry=geometry)
                 # Discard the guards. Only accepted steps advance the history index.
                 updated, loss, change = updated[g:-g], loss[g:-g], change[:, g:-g]
                 ok &= (change.max() <= thermal_limit) & (s.tau+h > s.tau)
                 buf = s.rows
                 if buf is not None:
                     buf = record(buf, used+s.steps, t+(s.tau+h), h, 1, updated, end[g:-g],
-                                 loss, cooling, gravity, reference, left)
+                                 loss, cooling, gravity, reference, left, geometry=geometry)
                 take = Patch(tau=s.tau+h, U=updated, rad=s.rad+loss, flux=s.flux+cuts(flux, heat, g, g+size),
                              impulse=s.impulse+impulse[g:-g].sum(), peaks=jnp.maximum(s.peaks, change.max(1)),
                              caps=target*h/change.max(0), steps=s.steps+1, retries=s.retries, fraction=1.,
@@ -272,7 +282,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
             cap = target*dt/outer_change.max(0)
             cap = jax.lax.dynamic_update_slice_in_dim(cap, fine.caps, left, axis=0)
             push = jnp.where(outer, impulse[coarse_cell], 0.).sum()+fine.impulse
-            ok = good & (fine.tau == dt) & valid(primitives(final, xn, gravity))
+            ok = good & (fine.tau == dt) & valid(primitives(final, xn, gravity, geometry))
             peak = jnp.maximum(outer_peak, fine.peaks)
             if observe:
                 sources = jax.lax.dynamic_update_slice_in_dim(sources[coarse_cell], fine.sources, left, axis=0)
@@ -294,7 +304,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         moving = None
         if probes is not None:
             moving = budgets.advance(state.moving, xn, result.U, result.loss, result.probes,
-                                     source_end, gravity, cooling, reference)
+                                     source_end, gravity, cooling, reference, geometry=geometry)
         take = State(t=t+dt, x=xn, U=result.U, rad=state.rad+result.loss, out=state.out+result.outward,
                      force=state.force+result.impulse, steps=state.steps+1, substeps=state.substeps+result.substeps,
                      retries=state.retries+result.retries, peaks=jnp.maximum(state.peaks, result.peaks),
@@ -304,7 +314,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         rows = result.rows
         if rows is not None:
             rows = record(rows, used+result.substeps, t+dt, dt, 0, result.U, xn, result.loss,
-                          cooling, gravity, reference, source_end=source_end)
+                          cooling, gravity, reference, source_end=source_end, geometry=geometry)
         used += jnp.where(ok, result.substeps+1, 0)
         return jax.lax.cond(ok, lambda: take, lambda: retry), rows, used
 

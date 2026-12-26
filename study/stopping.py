@@ -38,6 +38,8 @@ TIMES = "parcel_t_acc parcel_t_source parcel_t_exit parcel_t_shock parcel_t_cold
 
 
 def _read(run, powered, cadence):
+    if "geometry_kind" in run:
+        raise ValueError("The stopping survey assumes a spherical flow")
     keys = MODEL + TIMES + ("diffusivity cooling t injection energy inflow_cells parcel_edges "
                             "outward inner_flux ambient_accreted edges q").split()
     if powered:

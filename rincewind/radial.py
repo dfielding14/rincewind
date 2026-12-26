@@ -1,24 +1,30 @@
-"""Spherical ALE finite volumes. Each shell stores M, Mv, E + M Phi and wind mass."""
+"""Radial ALE finite volumes. Each shell stores M, Mv, E + M Phi and wind mass."""
 
 import jax.numpy as jnp
+import numpy as np
 
 from .physics import GAMMA, potential
 from .riemann import hllc, primitive
 
 
-def volumes(x):
+def volumes(x, geometry=None):
     a, b = x[:-1], x[1:]
+    if geometry is not None:
+        return geometry.moments(a, b, np if isinstance(x, np.ndarray) else jnp)[0]
     return (4 * jnp.pi / 3) * (b - a) * (a*a + a*b + b*b)
 
 
-def centers(x):
+def centers(x, geometry=None):
     a, b = x[:-1], x[1:]
+    if geometry is not None:
+        volume, first, _ = geometry.moments(a, b, np if isinstance(x, np.ndarray) else jnp)
+        return first/volume
     return .75 * (a+b) * (a*a + b*b) / (a*a + a*b + b*b)
 
 
-def primitives(U, x, gravity):
-    u = U / volumes(x)[:, None]
-    phi = potential(centers(x), *gravity)
+def primitives(U, x, gravity, geometry=None):
+    u = U / volumes(x, geometry)[:, None]
+    phi = potential(centers(x, geometry), *gravity)
     gas = u[:, :3].at[:, 2].add(-u[:, 0] * phi)
     return jnp.column_stack((primitive(gas, GAMMA), u[:, 3] / u[:, 0]))
 
@@ -123,31 +129,35 @@ def face_fluxes(lo, hi, area, w, face_phi, reservoir, *, probes=None):
                                mass*face_phi[probes], hlle))
 
 
-def halo_gravity(q, x, area, w, *, r, vc, F, dphi):
+def halo_gravity(q, x, area, w, *, r, vc, F, dphi, geometry=None):
     """Limit the gravitational force where the gas is supersonic or its scale height unresolved."""
     rho, v, p, _ = q.T
-    gravity_force = -.5*vc**2*rho*jnp.diff(area)
+    if geometry is None:
+        gravity_force = -.5*vc**2*rho*jnp.diff(area)
+    else:
+        # The potential gradient is vc²/r even if the tube is contracting.
+        gravity_force = -vc**2*rho*geometry.moments(x[:-1], x[1:], jnp)[2]
     # The energy flux advects Phi at the faces. Subtract the change of
     # the cell's own potential, including motion of its volume centroid.
     volume_drdt = area[1:]*w[1:]*(x[1:]-r) + area[:-1]*w[:-1]*(r-x[:-1])
     work = F[:-1, 0]*dphi[0] - F[1:, 0]*dphi[1] - rho*vc**2*volume_drdt/r
     # In cold ballistic gas a small error in v*F_grav can exhaust all
     # the heat in one crossing. Limit only that excess kinetic work.
-    heat = volumes(x)*p/(GAMMA-1)
+    heat = volumes(x, geometry)*p/(GAMMA-1)
     limit = work + heat*abs(v)/jnp.diff(x)
     fast = (rho*v*v > GAMMA*p) & (v*gravity_force > limit)
     return jnp.where(fast, jnp.minimum(0., limit/jnp.where(fast, v, 1.)), gravity_force)
 
 
-def rate(q, x, area, w, gravity, reservoir, *, probes=None):
-    """Fluxes and geometric sources on a spherical moving mesh.
+def rate(q, x, area, w, gravity, reservoir, *, probes=None, geometry=None):
+    """Fluxes and geometric sources on a moving radial mesh.
 
     Optional face indices add columns for pressure work, kinetic and potential
     energy flux, and an HLLE indicator. The first three are outward powers.
     Subtract them from the hydro energy flux to obtain transported enthalpy
     including numerical diffusion.
     """
-    r = centers(x)
+    r = centers(x, geometry)
     vc, rt = gravity
     phi = potential(r, vc, rt)
     face_phi = potential(x, vc, rt)
@@ -161,17 +171,25 @@ def rate(q, x, area, w, gravity, reservoir, *, probes=None):
     if probes is not None:
         F, extra = F
 
-    # Integral of 8 pi r P - 4 pi r rho vc^2. For steady accretion the
-    # reference force is the jump in ram plus thermal momentum flux.
-    moment = 2 * volumes(x) - r * jnp.diff(4 * jnp.pi * x**2)
+    # Pressure supplies the geometric force P dA/dr. For the limited
+    # linear perturbation, integrate (x-r) dA/dr by parts.
+    if geometry is None:
+        moment = 2 * volumes(x) - r * jnp.diff(4 * jnp.pi * x**2)
+    else:
+        A = geometry.area(x, jnp)
+        moment = (x[1:]-r)*A[1:] + (r-x[:-1])*A[:-1] - volumes(x, geometry)
     if balance is not None:
         center, face = balance
         rho, speed, pressure = face.T
         force = jnp.diff(area*(rho*speed**2+pressure))
-        force += jnp.diff(area)*((q[:, 2]-center[:, 2])-.5*vc**2*(q[:, 0]-center[:, 0]))
+        if geometry is None:
+            force += jnp.diff(area)*((q[:, 2]-center[:, 2])-.5*vc**2*(q[:, 0]-center[:, 0]))
+        else:
+            inverse_r = geometry.moments(x[:-1], x[1:], jnp)[2]
+            force += jnp.diff(area)*(q[:, 2]-center[:, 2]) - vc**2*inverse_r*(q[:, 0]-center[:, 0])
     else:
         force = area[1:] * (q[:, 2]+offset[1, :, 2]) - area[:-1] * (q[:, 2]+offset[0, :, 2])
-        gravity_force = halo_gravity(q, x, area, w, r=r, vc=vc, F=F, dphi=dphi)
+        gravity_force = halo_gravity(q, x, area, w, r=r, vc=vc, F=F, dphi=dphi, geometry=geometry)
         force += jnp.where(hydrostatic, 0., gravity_force)
     force += moment * dp
     rhs = (F[:-1]-F[1:]).at[:, 1].add(force)

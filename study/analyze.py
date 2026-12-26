@@ -9,6 +9,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from rincewind.diagnostics import POSTSHOCK_AGE, cooling_masks, hot_inflow, source_balance
+from rincewind.geometry import describe, from_run
 from rincewind.physics import COLD, GAMMA
 from rincewind.radial import centers
 
@@ -37,7 +38,7 @@ def jump_check(t, radius, speed):
 
 def upstream_check(run, parcels):
     """Look for a hot upstream sample while the initial inflow at the front is cold."""
-    r = centers(run["edges"][0])
+    r = centers(run["edges"][0], from_run(run))
     rho, v, p, _ = run["q"][0].T
     cold = COLD*run["cooling"][0, 0]
 
@@ -147,6 +148,7 @@ def read_case(path):
     names = ("sonic", "alpha", "diffusivity", "spitzer", "saturation", "conductivity",
              "inflow", "cfl", "vc", "rsrc")
     physics = {k: run[k].item() for k in names}
+    physics.update(describe(from_run(run)))
     physics.update(thermal_limit=thermal_limit, subcycle_enabled=bool(run.get("subcycle_enabled", True)))
     stats = dict(file=path.name, n=n, **physics, energy=energy, speed=run["speed"].item(),
                  fp=run["fp"].item(), end=end, seconds=run["seconds"].item(),

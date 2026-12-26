@@ -10,11 +10,11 @@ from .physics import COLD, GAMMA
 from .radial import centers
 
 
-def tracer_contact(x, fraction, xp=np):
+def tracer_contact(x, fraction, xp=np, *, geometry=None):
     """Outermost downward crossing of half wind by mass."""
     crossing = (fraction[:-1] >= .5) & (fraction[1:] < .5)
     i = xp.where(crossing, xp.arange(len(crossing)), -1).max()
-    r = centers(x)
+    r = centers(x, geometry=geometry)
     jump = xp.where(i >= 0, fraction[i]-fraction[i+1], 1.)
     return xp.where(i >= 0, r[i]+(r[i+1]-r[i])*(fraction[i]-.5)/jump, xp.nan)
 
@@ -69,11 +69,11 @@ def graded(source, c, rout, n):
     return jnp.concatenate((source, c-inner, c+outer, jnp.array([rout])))
 
 
-def follow_contact(x, q, start):
+def follow_contact(x, q, start, *, geometry=None):
     """Advect the half-wind surface and damp the position error in two cell crossings."""
     k = len(q)//2
-    r = centers(x)
-    contact = tracer_contact(x, q[:, 3], jnp)
+    r = centers(x, geometry=geometry)
+    contact = tracer_contact(x, q[:, 3], jnp, geometry=geometry)
     target = jnp.where(jnp.isfinite(contact), jnp.maximum(contact, start), start)
     velocity = jnp.interp(target, r, q[:, 1])
     sound = jnp.sqrt(GAMMA*jnp.interp(target, r, q[:, 2]/q[:, 0]))
@@ -205,7 +205,7 @@ def layer_spacing(x, r, cold_out, shock, h, local, budget, cooling_cells, xp=jnp
     return xp.maximum(h, xp.minimum(xp.minimum(local, max_width), h+2.5*(r-x[cold_out])/cooling_cells))
 
 
-def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp):
+def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp, *, geometry=None):
     """Find the outermost swept shock and estimate its upstream thermal length."""
     rho, v, p, wind = q.T
     i = xp.arange(2, len(q)-2)
@@ -238,7 +238,7 @@ def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp):
     incoming = rho[k]*jump[k]/xp.where(valid[k], drho[k], 1.)
     thermal = (GAMMA-1)*diffusivity
     trial = thermal/xp.maximum(incoming, floor)
-    r = centers(x)
+    r = centers(x, geometry=geometry)
     upstream = xp.interp(xp.maximum(x[j]+5*trial, r[pre]), r, v)
     relative = xp.maximum(incoming+(v[pre]-upstream), floor)
     return j, thermal/relative, relative, valid[k]
@@ -291,7 +291,7 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
 
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
-                 *, precursor_cells=0, launch_radius=None):
+                 *, precursor_cells=0, launch_radius=None, geometry=None):
     """Follow the wind tracer until a radiative shell exposes its inner edge."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
@@ -301,7 +301,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
 
     def motion(t, x, q):
         c = x[k]
-        bulk, speed, tau = follow_contact(x, q, start)
+        bulk, speed, tau = follow_contact(x, q, start, geometry=geometry)
         if field_cells:
             bulk, speed, tau, desired, second, formed, focus_start, precursor = shell_motion(t, x, q, bulk, speed)
         else:
@@ -369,7 +369,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     def shell_motion(t, x, q, tracer_speed, signal):
         rho, v, p, _ = q.T
         T = p/rho
-        r = centers(x)
+        r = centers(x, geometry=geometry)
         ref = ambient(r) if callable(ambient) else ambient
         swept, cold_in, cold_out, shock = shell_bounds(q, ref, cut, ns)
         # Lead the collapse at the density peak, then follow the inner temperature drop.
@@ -431,7 +431,8 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         precursor = None
         focus_start = jnp.minimum(n, jnp.maximum(k+gap, shock+2))
         if precursor_cells:
-            front, thermal, relative, found = precursor_scale(x, q, swept, cold_out, transport.diffusivity)
+            front, thermal, relative, found = precursor_scale(
+                x, q, swept, cold_out, transport.diffusivity, geometry=geometry)
             refined, fits, _ = precursor_grid(x, r, cold_out, front, h, local, cooling_cells, thermal,
                                               precursor_cells, second_face)
             use = formed & found & fits

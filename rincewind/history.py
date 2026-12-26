@@ -36,14 +36,15 @@ def read_history(path):
         return np.memmap(stream, mode="r", offset=offset, dtype=dtype, shape=(count,))
 
 
-def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0, source_end=0):
-    q = primitives(U, x, gravity)
+def record(rows, i, t, dt, level, U, x, loss, cooling, gravity, ambient, lo=0, source_end=0,
+           *, geometry=None):
+    q = primitives(U, x, gravity, geometry=geometry)
     rho, v, pressure, wind = q.T
     mass = U[:, 0]
     thermal = (mass*pressure/rho).sum()/(GAMMA-1)
     kinetic = .5*(U[:, 1]*v).sum()
-    contact = tracer_contact(x, wind, jnp)
-    rho0 = ambient(centers(x)) if callable(ambient) else ambient
+    contact = tracer_contact(x, wind, jnp, geometry=geometry)
+    rho0 = ambient(centers(x, geometry=geometry)) if callable(ambient) else ambient
     index = jnp.arange(len(rho))
     cutoff = cooling.cutoff if cooling is not None else 0.
     swept, a, b, s = shell_bounds(q, rho0, cutoff, source_end)
