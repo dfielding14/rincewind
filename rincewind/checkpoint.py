@@ -38,6 +38,8 @@ def claim(folder, *, end=None, frames=None, checkpoint_minutes=None, progress=No
         raise ValueError("A checkpointed run cannot write a step history")
     if setup.get("cold_profile") is not None:
         raise ValueError("Cannot serialize cold_profile for a checkpoint")
+    if setup.get("clouds") is not None:
+        setup["clouds"] = setup["clouds"].metadata(checkpoint=True)
     folder = Path(folder)
     setup.update(code=code_digest(), jax=jax.__version__)
 
@@ -56,6 +58,21 @@ def claim(folder, *, end=None, frames=None, checkpoint_minutes=None, progress=No
     if changed:
         raise ValueError(f"{folder} holds a run with a different {', '.join(sorted(changed))}")
     return folder
+
+
+def check_clouds(folder, model):
+    """Guard direct calls to simulate, which accept a previously claimed folder."""
+    expected = model.metadata(checkpoint=True) if model is not None else None
+    record = Path(folder)/"setup.txt"
+    setup = dict(line.split(" = ", 1) for line in record.read_text().splitlines()) if record.exists() else {}
+    if model is None and setup.get("clouds", "null") == "null":
+        return
+    if "clouds" not in setup:
+        raise ValueError("First claim the checkpoint folder with the clouds model")
+    if json.loads(setup["clouds"]) != expected:
+        raise ValueError(f"{folder} holds a run with different clouds")
+    if setup.get("code") != json.dumps(code_digest()) or setup.get("jax") != json.dumps(jax.__version__):
+        raise ValueError(f"{folder} holds a cloud run with different code or JAX")
 
 
 def lock(folder):

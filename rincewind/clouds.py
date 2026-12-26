@@ -1,11 +1,13 @@
-"""Pressure-confined clouds following Fielding & Bryan (2022), section 3.
+"""Local prescriptions for pressure-confined clouds.
 
+The default is Fielding & Bryan (2022), section 3.
 https://doi.org/10.3847/1538-4357/ac2f41
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
+import json
 from math import isfinite
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -15,6 +17,36 @@ from .physics import GAMMA
 # Recovering pressure subtracts kinetic and potential energy. Small errors
 # at either temperature threshold must not switch on a finite source.
 TEMPERATURE_RTOL = 1.e-10
+_DEFAULTS = {"law": "fb22", "population": "fixed"}
+
+
+def _registry(kind):
+    if kind == "law":
+        from .cloud_laws import LAWS
+        return LAWS
+    from .population import POPULATIONS
+    return POPULATIONS
+
+
+def builtin_names(kind):
+    """Names accepted as strings by Clouds for this kind of prescription."""
+    return (_DEFAULTS[kind], *_registry(kind))
+
+
+def builtin(kind, name, parameters=None):
+    """Construct a built-in exchange law or population model by name."""
+    if parameters is None:
+        parameters = {}
+    if not isinstance(parameters, dict):
+        raise ValueError(f"Cloud {kind} parameters must be a JSON object")
+    if name == _DEFAULTS[kind]:
+        if parameters:
+            raise ValueError(f"{name} takes no extra {kind} parameters")
+        return name
+    registry = _registry(kind)
+    if name not in registry:
+        raise ValueError(f"Unknown cloud {kind} {name!r}. Choose from " + ", ".join(builtin_names(kind)))
+    return registry[name](**parameters)
 
 
 @dataclass(frozen=True)
@@ -28,6 +60,9 @@ class Clouds:
     destroy_fraction and step_fraction control destruction relative
     to launch mass and the timestep for exchange. launch_inner and
     launch_outer bound the injection annulus in units of the source radius.
+
+    law and population accept a built-in name or a JAX-compatible function
+    of (local, model, cooling) returning Exchange and Counts, respectively.
     """
 
     mdot: float
@@ -42,6 +77,8 @@ class Clouds:
     step_fraction: float = .1
     launch_inner: float = 1.
     launch_outer: float = 4/3
+    law: str | Callable = "fb22"
+    population: str | Callable = "fixed"
 
     def __post_init__(self):
         if not 0 < self.launch_inner < self.launch_outer or not isfinite(self.launch_outer):
@@ -57,6 +94,76 @@ class Clouds:
         for name in ("destroy_fraction", "step_fraction"):
             if not 0 < getattr(self, name) <= .5:
                 raise ValueError(f"{name} must be in (0, 0.5]")
+        for kind in _DEFAULTS:
+            choice = getattr(self, kind)
+            if isinstance(choice, str):
+                object.__setattr__(self, kind, builtin(kind, choice))
+            elif not callable(choice) or isinstance(choice, type):
+                raise ValueError(f"Cloud {kind} must be a built-in name or a callable")
+        if self.law is fb22:
+            object.__setattr__(self, "law", "fb22")
+
+    def metadata(self, *, checkpoint=False):
+        """Flat, pickle-free metadata. Checkpoints require known code and parameters."""
+        if checkpoint and type(self) is not Clouds:
+            raise ValueError("Cannot serialize custom Clouds subclass for a checkpoint")
+        data = {f.name: getattr(self, f.name) for f in fields(self)}
+        for kind in _DEFAULTS:
+            choice = data[kind]
+            params = {}
+            if not isinstance(choice, str):
+                # Exact type only. A user subclass can override the physics.
+                for name, cls in _registry(kind).items():
+                    if type(choice) is cls:
+                        data[kind], params = name, asdict(choice)
+                        break
+                else:
+                    if checkpoint:
+                        raise ValueError(f"Cannot serialize custom cloud {kind} for a checkpoint")
+                    label = getattr(choice, "__qualname__", type(choice).__qualname__)
+                    data[kind], params = "custom:" + label, None
+            data[kind + "_params"] = json.dumps(params, sort_keys=True, allow_nan=False,
+                                                default=lambda value: value.item())
+        return data
+
+    @classmethod
+    def from_run(cls, run, *, law=None, population=None):
+        """Restore a model from an archive. Supply any original user callbacks."""
+        options = {f.name: float(run["cloud_"+f.name]) for f in fields(cls) if f.name not in _DEFAULTS}
+        legacy = not any(key in run for key in ("cloud_law", "cloud_law_params",
+                                                "cloud_population", "cloud_population_params"))
+        for kind, choice in (("law", law), ("population", population)):
+            if choice is None:
+                if legacy:  # Original FB22 archive with fixed number
+                    continue
+                key = "cloud_" + kind
+                if key not in run or key + "_params" not in run:
+                    raise ValueError(f"Archive has incomplete cloud {kind} metadata")
+                name = str(run[key])
+                if name.startswith("custom:"):
+                    raise ValueError(f"Supply {kind}= with the original cloud callback ({name})")
+                params = json.loads(str(run[key + "_params"]))
+                if not isinstance(params, dict):
+                    raise ValueError(f"Archive has invalid cloud {kind} parameters")
+                choice = builtin(kind, name, params)
+            options[kind] = choice
+        return cls(**options)
+
+
+class Exchange(NamedTuple):
+    """Gross shell mass rates (hot to cold, cold to hot) and signed force on clouds."""
+
+    grow: jax.Array | float = 0.
+    loss: jax.Array | float = 0.
+    drag: jax.Array | float = 0.
+
+
+class Counts(NamedTuple):
+    """Gross number added/removed per shell per time and optional inverse timescale."""
+
+    fragment: jax.Array | float = 0.
+    coagulate: jax.Array | float = 0.
+    frequency: jax.Array | float = 0.
 
 
 class Rates(NamedTuple):
@@ -72,27 +179,49 @@ class Rates(NamedTuple):
     tcool: jax.Array
 
 
-def rates(q, C, model, cooling):
-    """Evaluate shell totals from hot primitives and cold shell integrals.
+class Local(NamedTuple):
+    """Shell arrays shared by exchange and number laws. See docs/cloud-api.md."""
 
-    q contains density, velocity, pressure and wind fraction. C contains
-    mass, momentum, energy, wind mass and effective cloud count. Each shell
-    represents identical spheres of current mass M/N. Exchange requires
-    hotter ambient gas and nonzero slip. Absent clouds have zero radius
-    and contrast. Inactive processes have infinite characteristic times.
-    """
+    M: jax.Array
+    N: jax.Array
+    mass: jax.Array
+    rho: jax.Array
+    pressure: jax.Array
+    vh: jax.Array
+    vc: jax.Array
+    zh: jax.Array
+    zc: jax.Array
+    radius: jax.Array
+    chi: jax.Array
+    slip: jax.Array
+    tcc: jax.Array
+    tcool: jax.Array
+    xi: jax.Array
+    inv_cool: jax.Array
+    inv_mix: jax.Array
+    drag: jax.Array
+    present: jax.Array
+    active: jax.Array
+    volume: jax.Array | None
+    position: jax.Array | None
+    time: jax.Array | None
+
+
+def local(q, C, model, cooling, *, volume=None, position=None, time=None):
+    """Pressure-equilibrium geometry. Empty shells have finite placeholder radii."""
     rho, v, pressure = q[:, :3].T
-    M, momentum, _, _, N = C.T
+    M, momentum, _, wind, N = C.T
     present = (M > 0) & (N > 0) & (pressure > 0) & (rho > 0)
     # Use finite placeholder geometry for empty shells.
-    mass = jnp.where(present, M, 1.) / jnp.where(present, N, 1.)
+    safe = jnp.where(present, M, 1.)
+    mass = safe / jnp.where(present, N, 1.)
     rho_cl = jnp.where(present, pressure/model.temperature, 1.)
     chi = rho_cl / jnp.where(present, rho, 1.)
     root_chi = jnp.sqrt(chi)
     radius = jnp.cbrt((3/(4*jnp.pi))*mass/rho_cl)
     active = present & (chi > 1.+TEMPERATURE_RTOL)
-    slip = jnp.where(active, v - momentum/jnp.where(present, M, 1.), 0.)
-    speed = jnp.abs(slip)
+    slip = jnp.where(present, v - momentum/safe, 0.)
+    speed = jnp.where(active, jnp.abs(slip), 0.)
     crossing = speed/radius
     tcc = jnp.where(speed > 0., root_chi/jnp.where(speed > 0., crossing, 1.), jnp.inf)
     drag = (3/8)*model.c_drag*M*slip*crossing/chi  # Eq. 21, N pi r_cl^2
@@ -107,12 +236,66 @@ def rates(q, C, model, cooling):
     tcool = jnp.where(inv_cool > 0., 1./jnp.where(inv_cool > 0., inv_cool, 1.), jnp.inf)
     inv_mix = model.f_turb*crossing
     xi = jnp.where(inv_mix > 0., inv_cool/jnp.where(inv_mix > 0., inv_mix, 1.), 0.)
+    zh = q[:, 3] if q.shape[1] > 3 else jnp.zeros_like(v)
+    return Local(M, N, mass, rho, pressure, v, momentum/safe, zh, wind/safe,
+                 radius, chi, slip, tcc, tcool, xi, inv_cool, inv_mix, drag,
+                 present, active, volume, position, time)
 
+
+def fb22(s, model, cooling):
+    """Fielding & Bryan (2022), equations 21, 33 and 35."""
     # Eqs. 33, 35. Evaluate inv_mix * xi^alpha as
     # inv_mix^(1-alpha) * inv_cool^alpha to keep the zero-slip limit regular.
+    M, root_chi = s.M, jnp.sqrt(s.chi)
+    inv_mix, inv_cool = s.inv_mix, s.inv_cool
     slow = jnp.sqrt(inv_mix)*jnp.sqrt(inv_cool)
     fast = jnp.sqrt(inv_mix)*jnp.sqrt(slow)
     grow = 3*model.f_cool*M/root_chi * jnp.where(inv_cool < inv_mix, slow, fast)
     loss = 3*model.f_mix*M/root_chi * inv_mix
-    return Rates(grow, loss, drag, jnp.where(present, radius, 0.),
-                 jnp.where(present, chi, 0.), xi, tcc, tcool)
+    return Exchange(grow, loss, s.drag)
+
+
+def _checked(value, mask, slip=None):
+    """Flag invalid active rates with NaN so a compiled trial cannot commit them."""
+    value = jnp.asarray(value)
+    if jnp.iscomplexobj(value) or value.shape not in ((), mask.shape):
+        raise ValueError("Cloud rates must be real scalars or arrays with one entry per shell")
+    valid = value >= 0 if slip is None else (value == 0) | (jnp.sign(value) == jnp.sign(slip))
+    return jnp.where(mask, jnp.where(valid & jnp.isfinite(value), value, jnp.nan), 0.)
+
+
+def _rates(s, model, cooling):
+    if isinstance(model.law, str):
+        g, l, d = fb22(s, model, cooling)
+    else:
+        raw = model.law(s, model, cooling)
+        if type(raw) not in (tuple, Exchange) or len(raw) != 3:
+            raise ValueError("Cloud law must return Exchange(grow, loss, drag)")
+        g, l, d = raw
+        g, l, d = _checked(g, s.active), _checked(l, s.active), _checked(d, s.active, s.slip)
+    return Rates(g, l, d, jnp.where(s.present, s.radius, 0.),
+                 jnp.where(s.present, s.chi, 0.), s.xi, s.tcc, s.tcool)
+
+
+def rates(q, C, model, cooling, **geometry):
+    """Evaluate exchange and diagnostics, retaining the original eight-field result.
+
+    q contains density, velocity, pressure and wind fraction. C contains mass,
+    momentum, energy, wind mass and effective count. Optional volume, position
+    and time supply the mesh and clock to a custom law.
+    """
+    return _rates(local(q, C, model, cooling, **geometry), model, cooling)
+
+
+def coupled_rates(q, C, model, cooling, **geometry):
+    """Evaluate both mass exchange and count changes with the same geometry."""
+    s = local(q, C, model, cooling, **geometry)
+    if isinstance(model.population, str):
+        zero = jnp.zeros_like(s.M)
+        counts = Counts(zero, zero, zero)
+    else:
+        raw = model.population(s, model, cooling)
+        if type(raw) not in (tuple, Counts) or len(raw) not in (2, 3):
+            raise ValueError("Cloud population must return Counts(fragment, coagulate)")
+        counts = Counts(*(_checked(value, s.present) for value in Counts(*raw)))
+    return _rates(s, model, cooling), counts

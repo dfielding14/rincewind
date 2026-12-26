@@ -11,7 +11,7 @@ import numpy as np
 
 from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
-from .checkpoint import load, lock, save
+from .checkpoint import check_clouds, load, lock, save
 from .cli import common_options, run_and_save
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
@@ -107,6 +107,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         subcycle_enabled = False
     elif cold_profile is not None:
         raise ValueError("cold_profile requires a clouds model")
+    if checkpoint is not None:
+        check_clouds(checkpoint, clouds)
     if moving_budgets and off:
         raise ValueError("Moving budgets require a powered wind")
     face_budgets = face_budgets or moving_budgets
@@ -290,6 +292,11 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes, *, pa
             if i:
                 seconds += perf_counter()-start
             if host.t != stop:
+                if hasattr(host, "C"):
+                    raise FloatingPointError(
+                        f"Could not find a physical coupled step at t={host.t:.9g}. "
+                        "Check thermal limits and cloud rates. Gross mass and count rates must "
+                        "be finite and nonnegative, and drag must damp the slip.")
                 raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host.t:.9g}")
             if checkpoint is not None:
                 save(checkpoint, i, stop, host, seconds, crossings[drained:])
