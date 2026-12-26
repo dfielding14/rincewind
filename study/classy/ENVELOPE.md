@@ -232,3 +232,13 @@ for area in (0.03, 1/3):
 A connected magnetic stress could transmit momentum with little slip. At the cloudlet surface the required mean force per projected area is only about 0.25–0.47% of the ambient thermal pressure. The topology, lifetime and heat transport of such a connection still need explanation. Another option is much faster growth and loss nearly canceling each other. Count both rates and charge the cooling and heating as that gas cycles.
 
 The wind also needs a viable silicon ionization history. Test it with the stronger Si IV lines, slower excited Si II absorption and the optical [O III] and [S II] wings. Folding the optical spectrum discards a real asymmetry between its red and blue wings. An extinction correction increases the required intrinsic luminosity. Matching the selected wings alone establishes neither the physical survival of the clouds nor the uniqueness of a wind model.
+
+## Release the cloudlets
+
+[The three-stream experiment](DRIFT.md) drops the constraint force. It solves anew for the warm and cold masses, velocities, dispersions and abundances, with an independent transfer law at each surface. At the same launch parameters, the warm envelope is consumed or it outruns the cold material. Even if we remove the local limit on heat transfer, the selected groups last less than 1 pc and emit too little Hα during that time.
+
+~~~sh
+python -m study.classy.drift
+~~~
+
+This is a test of persistent groups accelerated by drag and mass transfer. Other stresses, repeated formation of cold gas and large motions inside groups need their own budgets. In particular, cloudlets moving at different speeds can absorb light over a larger velocity range even at full exposure. Try adding an internal dispersion in [the silicon calculation](NESTED.md). To make a dynamical prediction, include the resulting momentum flux, rate of collisions and dissipation in the wind equations too.
