@@ -7,6 +7,7 @@ import unittest
 import jax
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
+from scipy.integrate import quad
 
 from rincewind.geometry import Flared, Tabulated
 from rincewind.radhydro import Wind, gas, hydrogen, rays, tube
@@ -16,7 +17,7 @@ class OpenLobe(unittest.TestCase):
     def test_radiative_balance_and_reciprocity(self):
         law = Tabulated(1., (1., 2., 3., 4.), (3., 1., 5., 2.))
         g = gas.grid(np.r_[.1, 1., 2., 2.00001, 3., 4.], law.R, geometry=law)
-        p = tube.geometry(g.edge, g.area, g.volume, radius=law.R)
+        p = tube.geometry(g.edge, g.area, g.volume, radius=law.R, faces=g.edge[2:-1])
         sky = np.array([.8, .3])
         k = np.random.default_rng(12).uniform(0., 10., (len(g.volume), 2))
         equilibrium = 4*np.pi*g.volume[:, None]*sky
@@ -49,13 +50,33 @@ class OpenLobe(unittest.TestCase):
         exact = 2/(q+np.sqrt(q*q-4))
         assert_allclose(light.boundary[1]/np.pi**2, exact, rtol=.001)
 
+    def test_extended_source(self):
+        # A glowing transparent cylinder, radius and height both one.
+        # Integrate cos(theta)/(4 pi r²) between source and receiver.
+        # Integrating over source height leaves just transverse separation d.
+        def pairs(d):
+            area = 2*np.arccos(d/2)-.5*d*np.sqrt(4-d*d)
+            return d*area*(1/np.hypot(1., d)-1/np.hypot(2., d))
+        exact = quad(pairs, 0., 2.)[0]/(2*np.pi)
+        z = np.linspace(0., 2., 65)
+        source = np.where(z[1:] <= 1., 1/32, 0.)[:, None]
+        errors = []
+        for marks in (None, np.arange(1, 8)/8):
+            p = tube.geometry(z, np.full_like(z, np.pi), np.pi*np.diff(z),
+                              32, radius=1., faces=marks)
+            light, _ = tube.transport(p, 0*source, source, np.zeros(1))
+            errors.append(abs(light.boundary[1, 0]/exact-1))
+        self.assertGreater(errors[0], .25)
+        self.assertLess(errors[1], .005)
+
     def test_absorption_escapes_and_restart(self):
         R = 1.e18
         law = Flared(R, 5*R, omega=np.pi)
         net = hydrogen([14., 22., 30.])
         # The source straddles a cell. A screen absorbs in only one band.
         screen = np.tile([0., 1/R], (8, 1))
-        for extra in (dict(screen=screen), dict(material_face=4, material_cells=1)):
+        for extra in (dict(screen=screen), dict(material_face=4, material_cells=1,
+                                                tube_faces=[.5*R, .75*R, 2.*R])):
             w = Wind(np.linspace(0., 3*R, 9), R, net, geometry=law, tube=8,
                      photons=[1.e48, 2.e47], background=1.e4, **extra)
             s = w.initial(10., 1.e4, velocity=1.e6, ions=[.95, .05])
@@ -88,7 +109,7 @@ class OpenLobe(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "geometry"):
             Wind(*args, tube=16)
         for options in ({}, dict(tube=2), dict(tube=2.5), dict(tube=8, annuli=8),
-                        dict(tube=8, light_travel=True)):
+                        dict(tube=8, light_travel=True), dict(tube=8, tube_faces=[4.])):
             with self.assertRaises(ValueError):
                 Wind(*args, geometry=law, **options)
         dark = Wind(*args, geometry=law, mode="cie")

@@ -18,12 +18,13 @@ from . import rays
 class Paths(NamedTuple):
     mu: np.ndarray        # positive axial direction cosines
     weight: np.ndarray    # solid angle divided by 4 pi, sums to 1/2
-    cap: np.ndarray       # projected areas [face, angle, sees source / other]
-    through: np.ndarray   # same two areas for rays crossing both faces
+    cap: np.ndarray       # projected areas [face, angle, first marked face]
+    through: np.ndarray   # projected areas of rays crossing both faces
     wall: np.ndarray      # projected area for rays crossing only the side
     length: np.ndarray    # path lengths [cell, angle, through / other]
     volume: np.ndarray    # gas volumes [cm^3]
     source: rays.SourceGrid | None = None
+    faces: np.ndarray | None = None
 
 
 def overlap(a, b, d, xp):
@@ -39,12 +40,49 @@ def overlap(a, b, d, xp):
     return xp.where(d <= abs(a-b), full, xp.where(d >= a+b, 0., lens))
 
 
-def geometry(edges, area, volume, n=16, *, radius=None, xp=np):
+@jax.jit
+def _visible(z, r, mu, slope, cap, common, faces):
+    """Sort rays by the first marked face they cross going up the lobe.
+
+    In a convex tube the area seeing any earlier face is a disk overlap.
+    Otherwise restrict each estimate to the rays still present, allowing
+    only as many to leave the tube as can exit through the side.
+    """
+    k = jnp.searchsorted(z[:, 0], faces)
+    marks = faces[:, None]
+    first = jnp.zeros((len(faces)+1, len(mu))).at[0].set(cap[0])
+
+    def advance(start, row):
+        height, radius, end, both = row
+        visible = mu*overlap(r[k], radius, abs(height-marks)*slope, jnp)
+        targets = jnp.vstack((visible, both))
+
+        def assign(state, family):
+            used, available = state
+            target, width = family
+            remaining = jnp.maximum(both-used, 0.)
+            available -= width
+            lo = jnp.maximum(remaining-available, 0.)
+            hi = jnp.minimum(width, remaining)
+            share = jnp.minimum(hi, jnp.maximum(lo, target-used))
+            return (used+share, available), share
+
+        initial = jnp.zeros_like(both), start.sum(0)
+        (used, _), through = jax.lax.scan(assign, initial, (targets, start))
+        # Rays entering through the side can see only later marked faces.
+        next_face = jnp.sum(marks < height)
+        cap = through.at[next_face].add(jnp.maximum(end-used, 0.))
+        return cap, (cap, through)
+
+    _, (ends, through) = jax.lax.scan(advance, first, (z[1:], r[1:], cap[1:], common))
+    return jnp.concatenate((first[None], ends)).swapaxes(1, 2), through.swapaxes(1, 2)
+
+
+def geometry(edges, area, volume, n=16, *, radius=None, faces=None, xp=np):
     """Connect circular faces by frusta and conserve each cell volume.
 
-    If given, radius is the height of a face at the edge of the stars.
-    The lower envelope of disk overlaps estimates its visible area.
-    This area is exact if the lobe above that face is convex.
+    The stellar radius and any additional marked faces must be in edges.
+    Disk overlaps give the projected areas visible through these faces.
     """
     # Integrate dmu/2 with mu=1-x^2 to resolve narrow axial beams.
     nodes, weights = np.polynomial.legendre.leggauss(n)
@@ -65,19 +103,14 @@ def geometry(edges, area, volume, n=16, *, radius=None, xp=np):
     extra = mu*(a+b)*(d*xp.sin(angle)-abs(a-b)*angle)
     wall = xp.maximum(0., extra-(xp.minimum(cap[:-1], cap[1:])-common))
 
-    bright, direct = cap, common
-    if radius is not None:
-        k = xp.searchsorted(z[:, 0], radius)
-        seen = mu*overlap(r[k], r, abs(z-radius)*slope, xp)
-        limit = xp.minimum(seen, xp.concatenate((cap[:1], common)))
-        limit = xp.where(z <= radius, xp.inf, limit)
-        minimum = (np.minimum.accumulate(limit, axis=0) if xp is np
-                   else jax.lax.associative_scan(jnp.minimum, limit))
-        bright = xp.minimum(cap, minimum)
-        direct = xp.where(z[:-1] >= radius, bright[1:], common)
-    cap = xp.stack((bright, cap-bright), axis=-1)
-    through = xp.stack((direct, common-direct), axis=-1)
-    through = xp.clip(through, 0., xp.minimum(cap[:-1], cap[1:]))
+    if radius is None and faces is None:
+        cap, through = cap[..., None], common[..., None]
+    else:
+        marks = xp.asarray([] if faces is None else faces)
+        if radius is not None:
+            marks = xp.append(marks, radius)
+        marked = _visible(z, r, mu, slope, cap, common, xp.sort(marks))
+        cap, through = map(xp.asarray, marked)
 
     # Through lengths are h/mu on a frustum. Give all other rays
     # their common mean length, rescaling both for a curved area law.
@@ -85,15 +118,17 @@ def geometry(edges, area, volume, n=16, *, radius=None, xp=np):
     long = volume[:, None]/xp.where(full > 0., full, 1.)
     rest = ((cap[:-1]-through)+(cap[1:]-through)).sum(-1)+wall
     short = long*xp.clip((full-through.sum(-1))/xp.where(rest > 0., rest, 1.), 0., 1.)
-    return Paths(mu, weight, cap, through, wall, xp.stack((long, short), axis=-1), volume)
+    return Paths(mu, weight, cap, through, wall, xp.stack((long, short), axis=-1),
+                 volume, faces=faces)
 
 
 @partial(jax.jit, static_argnames=("model", "n"))
-def paths(grid, model, n):
+def paths(grid, model, n, faces=None):
     """Split a straddling cell at the stellar surface, also on moving grids."""
-    source = rays.split(grid, model.R, geometry=model)
+    source = rays.split(grid, model.R, geometry=model, faces=faces)
     volume = grid.volume[source.parent]*source.fraction
-    p = geometry(source.edge, model.area(source.edge, jnp), volume, n, radius=model.R, xp=jnp)
+    p = geometry(source.edge, model.area(source.edge, jnp), volume, n,
+                 radius=model.R, faces=faces, xp=jnp)
     return p._replace(source=source)
 
 
@@ -135,7 +170,7 @@ def transport(paths, opacity, emitted, background):
 
     def sweep(reverse):
         start, end = (cap[1:], cap[:-1]) if reverse else (cap[:-1], cap[1:])
-        initial = jnp.stack((sky, sky), axis=1)
+        initial = jnp.broadcast_to(sky[:, None], (len(mu), cap.shape[-1], sky.shape[-1]))
         beam, (path, flux, side, impulse) = jax.lax.scan(
             cross, initial, (start, end, *layers), reverse=reverse)
         face = (beam*cap[0 if reverse else -1, ..., None]).sum(1)

@@ -88,12 +88,17 @@ class SourceGrid(NamedTuple):
     stars: jax.Array       # share of the total stellar emission
 
 
-def split(grid, radius, *, geometry=None):
-    """Insert a virtual face at the source radius without moving the gas."""
-    k = jnp.searchsorted(grid.edge, radius)
-    i = jnp.arange(len(grid.edge))
-    parent = i - (i >= k)
-    x = jnp.concatenate((grid.edge[parent], grid.edge[-1:])).at[k].set(radius)
+def split(grid, radius, *, geometry=None, faces=None):
+    """Insert the stellar surface and optional ray boundaries in the gas grid."""
+    if faces is None:
+        k = jnp.searchsorted(grid.edge, radius)
+        i = jnp.arange(len(grid.edge))
+        parent = i - (i >= k)
+        x = jnp.concatenate((grid.edge[parent], grid.edge[-1:])).at[k].set(radius)
+    else:
+        x = jnp.sort(jnp.concatenate((grid.edge, jnp.atleast_1d(radius), faces)))
+        parent = jnp.searchsorted(grid.edge, x[:-1], side="right")-1
+        parent = jnp.minimum(parent, len(grid.volume)-1)
     volume = radial.volumes(x, geometry)
     stars = jnp.where(x[1:] <= radius, volume, 0.)
     return SourceGrid(x, parent, volume/grid.volume[parent], stars/stars.sum())

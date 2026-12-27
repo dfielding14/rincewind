@@ -62,7 +62,8 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, material_cells=0, focus=None, geometry=None, tube=None):
+                 material_face=None, material_cells=0, focus=None, geometry=None,
+                 tube=None, tube_faces=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -76,7 +77,7 @@ class Wind:
             raise ValueError("max_step is a positive time in seconds")
         g = gas.grid(edges, radius, potential, geometry=geometry)
         if geometry is None:
-            if tube is not None:
+            if tube is not None or tube_faces is not None:
                 raise ValueError("Choose an area geometry for tube transport")
             if annuli is None:
                 annuli = np.unique(np.r_[0., g.edge])
@@ -90,8 +91,14 @@ class Wind:
                 raise ValueError("Set tube=16 to choose transport in an open circular lobe")
             if tube is not None and (not isinstance(tube, (int, np.integer)) or tube < 3):
                 raise ValueError("tube must be an integer of at least 3 angles per hemisphere")
+            if tube_faces is not None:
+                faces = np.asarray(tube_faces, float)
+                if faces.ndim != 1 or not np.all((g.edge[0] <= faces) & (faces <= g.edge[-1])):
+                    raise ValueError("tube_faces must be heights inside the modeled lobe [cm]")
+                faces = np.unique(faces[faces != radius])
+                tube_faces = faces if faces.size else None
             annuli = []
-            chords = None if mode == "cie" else tube_paths(g, geometry, int(tube))
+            chords = None if mode == "cie" else tube_paths(g, geometry, int(tube), tube_faces)
         mesh = None
         if material_face is not None:
             if screen is not None:
