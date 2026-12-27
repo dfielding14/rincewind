@@ -209,7 +209,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "dissolved")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
-            "internal_drive", "internal_work", "internal_decay")
+            "internal_drive", "internal_work", "internal_decay", "internal_capture")
 
 
 def accounts(K):
