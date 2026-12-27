@@ -14,6 +14,7 @@ from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import capture, charge, coupling, grain_budget, matter
+from .stripped import Budget, StrippedGas
 
 
 @dataclass(frozen=True)
@@ -50,8 +51,11 @@ class Medium:
     source_fraction: float = 0.   # implicit injection heat if > 0
     skin_heat: float = 0.
     internal: CloudTurbulence | None = None
+    stripped: StrippedGas | None = None
 
     def __post_init__(self):
+        if self.stripped is not None:
+            self.stripped.check(self)
         if self.internal is not None:
             if self.clouds is None or self.clouds.sectional:
                 raise ValueError("Internal motions require independent cloud streams")
@@ -144,12 +148,13 @@ class Setup(NamedTuple):
 
 
 # Integrated over the domain and time. Entries are energies in erg except
-# for the two gross mass transfers (g) and the two counts.
+# for mass transfers (g) and the two counts.
 TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_loss",
           "projection_loss", "stream_loss", "gravity_error", "wake", "dropout",
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
-          "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat")
+          "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat",
+          "dissolved")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
             "internal_drive", "internal_work", "internal_decay")
@@ -172,6 +177,7 @@ class Components(NamedTuple):
     surface: jax.Array      # cloud surface times density^(2/3) / (36π)^(1/3)
     dust_budget: jax.Array  # [transfer, diffuse or cloud, graphite or silicate], g
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
+    stripped: jax.Array | None = None  # cumulative transfers by parent
 
 
 def record(medium, **values):
@@ -293,6 +299,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        surface, jnp.zeros((entries, 2, 2)), Kcloud)
     if Kcloud is not None:
         extra = record(extra, internal_seed=Kcloud)
+    if model.stripped is not None:
+        extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), len(classes)//2)))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
     a = matter.phases(g, U, ions, extra, model.layers)

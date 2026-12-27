@@ -321,6 +321,9 @@ class Wind:
         if state.medium is None:
             return {}
         result = dict(zip(components.accounts(state.medium.cloud_K), np.asarray(state.medium.totals)))
+        if state.medium.stripped is not None:
+            for name, values in zip(components.Budget._fields, np.asarray(state.medium.stripped)):
+                result["parcel_"+name] = values
         for key, value in grain_budget.transfers(np.asarray(state.medium.dust_budget)).items():
             result["dust_"+key] = value
         return result
@@ -413,8 +416,9 @@ class Wind:
             if self.options.light_travel:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
             if self.options.medium is not None:
-                keys = components.Components._fields
-                if self.options.medium.internal is None:
-                    keys = keys[:-1]
-                values["medium"] = components.Components(*(data["medium."+k] for k in keys))
+                model = self.options.medium
+                optional = dict(cloud_K=model.internal, stripped=model.stripped)
+                fields = {k: data["medium."+k] for k in components.Components._fields
+                          if k not in optional or optional[k] is not None}
+                values["medium"] = components.Components(**fields)
             return jax.device_put(State(**values))

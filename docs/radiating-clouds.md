@@ -4,6 +4,9 @@
 
 How much cloud material survives a crossing of the source region? A fast wind can accelerate clouds, heat them with starlight, and lose energy as gas mixes onto their surfaces. Each process has its own budget.
 
+Use the [stripped gas model](stripped-gas.md) if the material leaving a cloud
+needs its own velocity, radiation field and chemical history.
+
 On `physics/integrated` run `python examples/radiating_clouds.py`. This short calculation needs no external data. It injects one solar mass of clouds in 20,000 years into one expanding lobe. The two layers of each cloud have their own temperatures and hydrogen populations. The diffuse gas supplies their confining pressure. The source gives 10% of its mechanical power to isotropic turbulence.
 
 | Shells | Cloud mass, Fielding & Bryan | Cloud mass, mixing parcel | Photons escaping, mixing parcel |
