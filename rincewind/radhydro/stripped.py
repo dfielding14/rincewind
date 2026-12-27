@@ -216,7 +216,7 @@ def _stage(g, model, state, dt, track, pressure=None):
     take = strip/groups.repeat(_safe(core[..., 0]))
     home = back/_safe(tail[..., 0])
     lost = escape/_safe(tail[..., 0])
-    thermal = GAMMA*hot/M
+    thermal = hot/M if model.displacement else GAMMA*hot/M
     fraction = hot/M
 
     # Withdrawing diffuse enthalpy includes the work done by its pressure.
@@ -276,9 +276,12 @@ def _stage(g, model, state, dt, track, pressure=None):
 
     drive = shed = jnp.zeros_like(strip)
     if K is not None:
-        # Diffuse dropout always includes its own pressure work.
+        # A volume-filling donor carries its actual K into the new stream.
+        # In the dilute closure the dropout already includes pressure work.
         drive = ((law.support*energy + dropout)/GAMMA if V is None
                  else law.support*energy + dropout/GAMMA)
+        if model.displacement:
+            drive = law.support*energy/GAMMA+dropout
         shed = lost*K[n:].sum(-1)
         K = carry_layers(K, drive)
 

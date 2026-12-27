@@ -51,13 +51,23 @@ def intrinsic(g, U, C, enabled):
     """Volume and physical energy of the diffuse gas."""
     if not enabled:
         return g, U
-    H = enthalpy(g, C).sum(0)
+    return interior(g, U, enthalpy(g, C).sum(0))
+
+
+def interior(g, U, H):
+    """Recover the gas from its conservative state and total cloud enthalpy."""
     E = U.at[:, 2].add(BETA*H)
     thermal = _thermal(g, E)
     # Use the same residual energy in the volume and the diffuse state.
     # This preserves the inferred pressure even at nearly unit filling.
     hot = thermal/(thermal+H/GAMMA)
     return g._replace(volume=g.volume*hot), E
+
+
+def open_area(g, hot):
+    """The two diffuse volumes overlap across the smaller open face area."""
+    f = hot.volume/g.volume
+    return hot._replace(area=g.area*jnp.r_[f[0], jnp.minimum(f[:-1], f[1:]), f[-1]])
 
 
 def release(g, U, C):
@@ -115,19 +125,28 @@ def crossing(g, U, C, motion):
     return jnp.min(jnp.diff(g.edge)/(drift+jnp.sqrt(a2.sum(0))))
 
 
-def modes(g, U, C, viscosity, wavelength):
-    """Complex acoustic phase speeds [cm/s] at one wavelength per shell."""
+def modes(g, U, C, viscosity, wavelength, diffusivity=0.):
+    """Complex pressure and diffusion mode speeds at one wavelength per shell."""
     length = np.broadcast_to(wavelength, g.center.shape)
     if not np.all(np.isfinite(length) & (length > 0.)):
         raise ValueError("Supply positive finite wavelengths [cm]")
     speed, a2 = (np.asarray(x).T for x in _waves(g, U, C))
+    D = np.broadcast_to(diffusivity, length.shape)
+    hot, _ = intrinsic(g, U, C, True)
+    fraction = np.asarray(hot.volume/g.volume)
     result = []
-    for u, power, k in zip(speed, a2, 2.*np.pi/length):
+    for u, power, k, d, f in zip(speed, a2, 2.*np.pi/length, D, fraction):
         a = np.sqrt(power[power > 0.])
         c = np.linalg.norm(a)
         drift = np.diag(u[power > 0.]-u[0])
         I = np.eye(len(a))
         matrix = np.block([[drift, c*I], [np.outer(a, a)/c, drift-1j*viscosity*k*I]])
+        if d > 0.:
+            # The final variable is f/a[0] times the hot entropy perturbation.
+            matrix = np.pad(matrix, ((0, 1), (0, 1)))
+            matrix[len(a):-1, -1] = a*a[0]/c
+            matrix[-1, :len(a)] = -1j*k*d*BETA*f*a/a[0]
+            matrix[-1, -1] = -1j*k*d*(1./GAMMA+BETA*f)
         result.append(u[0]+np.linalg.eigvals(matrix))
     return result
 
@@ -166,6 +185,15 @@ def factors(ratio):
     # in gamma * (ratio - ratio**beta)/(ratio - 1).
     x = ratio**.2
     return x*x, GAMMA*x*x*(x*x+x+1.)/(x**4+x**3+x*x+x+1.)
+
+
+def heat_weight(P, V, diffuse, Q):
+    """Weight diffuse heat added at a constant rate before reversible work."""
+    z, mean = factors(1.+(GAMMA-1.)*Q/(P*V))
+    # The change in energy divided by its adiabatic factor involves
+    # ((1+t)^gamma - 1)/t. Cancel at t = 0 for gamma = 5/3.
+    x = jnp.cbrt(1.+mean*BETA*Q/(z*P*diffuse))
+    return mean/(GAMMA*z)*(x**4+x**3+x*x+x+1.)/(x*x+x+1.)
 
 
 def trial(mass, h0, thermal, lower):

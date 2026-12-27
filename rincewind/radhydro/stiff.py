@@ -91,6 +91,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         base = (cv/K_B)*a.pressure.ravel()/a.density.ravel()
         h0 = (a.pressure[:, :1]/(occupied.BETA*a.density)).ravel()
         lower_h = None if model.internal is None else bound
+        if model.turbulence is not None:
+            motions = internal.support(extra, a.mass).ravel()/safe
+            h0 = (a.pressure/(occupied.BETA*a.density)).ravel()+GAMMA*motions
+            lower_h = cloud_internal.lower(motions, h0)
 
     def trial(x, light):
         y = x[:, :-1]/scale

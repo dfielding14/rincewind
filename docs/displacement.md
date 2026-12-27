@@ -37,9 +37,9 @@ print("Pressure-driven surface Mach number", np.nanmax(abs(check["adiabatic_moti
 
 The example uses very small parcels to allow fast pressure equilibration. Repeat with both masses multiplied by a million. At a given density the sound-crossing time of a cloud then increases by a factor of 100. Its optical depth and interaction rates also change.
 
-The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. At the same initial hydrogen density and temperature, a cell seeded with clouds contains less diffuse mass when displacement is enabled. To compare two runs, specify whether you are matching their pressure or their mass. Start each run with the desired volume assumption.
+The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. With the same initial densities, temperatures and rms speeds, displacement preserves the common pressure and reduces the diffuse mass. To match the masses instead, multiply the initial diffuse hydrogen density in each shell by $1+f$, where $f$ is that shell's initial dilute filling fraction. The common pressure rises by the same factor and the new filling fraction is $f/(1+f)$. Start each run with the desired volume assumption.
 
-This option supports independent FB22 classes and [multiple stripped mixtures](stripped-gas.md), whole-cloud exchange, layers, internal motions, grains, and fixed or moving cells. [Line trapping](line-trapping.md) requires one layer. Displacement excludes diffuse turbulent eddies, delayed cloud pressure response, surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
+This option supports independent FB22 classes and [multiple stripped mixtures](stripped-gas.md), whole-cloud exchange, layers, internal motions, isotropic eddies, grains, and fixed or moving cells. [Line trapping](line-trapping.md) requires one layer. Displacement excludes flux memory, anisotropic wake stress, delayed cloud pressure response, surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 
 ## Which energy is conserved?
 
@@ -53,7 +53,7 @@ $$
 
 Adding the stream energies to $B$ counts each phase's **internal** energy exactly once. The pressure-supporting part sums to $PV/(\gamma-1)$. In the dilute model this sum is $PV(1+\gamma f)/(\gamma-1)$, which gives the pressure error in the opening example. Charge populations still account for ionization energy separately. Reactions use intrinsic densities. Opacity on the wind grid uses the absorbing area per full cell volume.
 
-Consider comoving gas condensing onto a colder stream at a rate $\dot M$. If the diffuse and cold specific enthalpies are $h_h$ and $h_c$, prompt cooling removes $(h_h-h_c)\dot M$. At fixed volume, this gives $\dot P=-(\gamma-1)(h_h-h_c)\dot M/V$. Once $h_h=h_c$, the net cooling vanishes and exchange alone leaves the pressure unchanged. A detached stream can also retain and radiate its own heat.
+Consider comoving thermal gas condensing onto a colder stream at a rate $\dot M$. If the diffuse and cold specific enthalpies are $h_h$ and $h_c$, prompt cooling removes $(h_h-h_c)\dot M$. At fixed volume, this gives $\dot P=-(\gamma-1)(h_h-h_c)\dot M/V$. Once $h_h=h_c$, the net cooling vanishes and exchange alone leaves the pressure unchanged. A detached stream can also retain and radiate its own heat.
 
 The energy flux per unit area of the diffuse gas through a face moving at $w$ is $(B/V)(u_h-w)+Pu_h$. Each stream transports its own enthalpy plus mechanical energy. Its pressure force is $-V_i\nabla P$, and the change in its energy from pressure at a fixed radius is $V_i\,\partial_tP$. The gas receives the opposite transfers. The code solves the ordinary Euler flux problem with pressure calculated from $B+H$, then subtracts the displaced enthalpy flux. Clouds use first-order spatial transport. Check `stream_loss` and `gravity_error`, especially at stream crossings.
 
@@ -66,6 +66,22 @@ $$
 The heat coefficient tends to one at $p=1$. This preserves the adiabat of every unheated phase. If a temperature floor is active, the solver finds the extra heat required at the **final** common pressure and includes it in `s.floor_heat`.
 
 With `implicit=True`, the reaction solver updates all intrinsic densities and cloud radii in every iteration. The pressure is proportional to the sum of the enthalpies of **all** phases, including diffuse gas. Trial temperatures and ion populations determine the thermal part. Internal motions contribute additional pressure and evolve adiabatically. Inverting the equation above gives the heat required to reach the trial state, which the solver balances against the rates of absorption, emission and change in ionization energy. Hydrodynamics and local reactions remain separate steps. Reduce the step targets to check sensitivity during rapid heating or cooling.
+
+## Include turbulent pressure
+
+To try isotropic [eddies and wakes](cascade.md), import `Cascade` from `rincewind.cascade` and add `turbulence=Cascade(mixing=.2, separate_wakes=True)` to `rh.Medium`. Give `wind.initial` an initial rms speed and size with `eddies=(1.e6, R/5)` in cm/s and cm. Set `stirring=.2` in `StrippedGas` to send a fifth of the relative kinetic energy lost at parcel birth into the diffuse wake.
+
+The wind profile distinguishes thermal `pressure` from `total_pressure`, which includes $(\gamma-1)K/V_h$ from eddies of energy $K$ in the remaining volume $V_h=V-V_c$. Under adiabatic compression each population has $K/M_h\propto\rho_h^{2/3}$ and $L\propto\rho_h^{-1/3}$. The same volume enters advection, both temperature floors and the implicit radiation solve. Check `wind.residuals(s)["turbulent_energy"]` alongside total energy.
+
+Entrained wind gas carries its actual $K/M_h$ into a detached stream. This becomes internal motion if [cloud turbulence](cloud-internal.md) is enabled and heat otherwise. Prompt condensation radiates the donor's eddy enthalpy $\gamma K/M_h$ per gram. The surviving wind eddies expand or contract from the volume left after withdrawal. Spreading them over the remaining wind volume is a mixing assumption.
+
+For radial diffusion, assume the fraction of open face area equals the smaller of the two neighboring diffuse volume fractions. The same energy crosses the face for both shells. In each shell let $I_h=PV_h/(\gamma-1)$, $\eta=(V_{h,1}/V_{h,2})^{\gamma-1}$, and $Q$ be the net energy received. If $Q_K$ enters one eddy population, constant transfer rates give
+
+$$
+K_2=\eta K_1+\frac{Q_K}{Q}\,(I_{h,2}-\eta I_{h,1}).
+$$
+
+The coefficient of $Q_K$ tends to one as $Q\to0$. This shares the work during transfer and keeps the thermal gas on its own adiabat when only eddy energy crosses a face.
 
 ## Check an expanding sphere
 
@@ -99,7 +115,7 @@ $$
 1=\sum_i\frac{a_i^2}{(\lambda-u_i)(\lambda-u_i+i\nu k)}.
 $$
 
-`wind.pressure_modes` gives the complex phase speeds of all occupied streams for $k=2\pi/\text{wavelength}$. Positive $k\,\mathrm{Im}\,\lambda$ means growth. The local growth rate is bounded by $c^2/(4\nu)$, independently of $k$. To see the bound, write the linear velocity and mass perturbations in variables where the pressure coupling is the projection $aa^\mathsf{T}/c^2$. With $x_i=(\alpha_i/a_i)\,\delta M_i/M_i$ and $y_i=(\alpha_i/a_i)\,\delta u_i/c$, the quadratic norm $Y=\|x\|^2+\|y\|^2$ obeys
+`wind.pressure_modes` gives local complex phase speeds for $k=2\pi/\text{wavelength}$. Positive $k\,\mathrm{Im}\,\lambda$ means growth. **With no heat diffusion**, the local growth rate is bounded by $c^2/(4\nu)$, independently of $k$. To see the bound, write the linear velocity and mass perturbations in variables where the pressure coupling is the projection $aa^\mathsf{T}/c^2$. With $x_i=(\alpha_i/a_i)\,\delta M_i/M_i$ and $y_i=(\alpha_i/a_i)\,\delta u_i/c$, the quadratic norm $Y=\|x\|^2+\|y\|^2$ obeys
 
 $$
 \frac12\dot Y\le |k|c\|x\|\|y\|-\nu k^2\|y\|^2
@@ -111,3 +127,30 @@ This is a linear bound about uniform states. Some wavelengths can still grow. Th
 The equations are related to [compressible two-fluid models with one pressure](https://www.sciencedirect.com/science/article/pii/S1007570411002553). [Buist and collaborators](https://ir.cwi.nl/pub/33617/33617.pdf) discuss diffusion, energy and instability in stratified incompressible flows. Neither reference calibrates $\nu$ for galactic winds.
 
 Instantaneous pressure equilibrium, isolated spherical cloud optics and the prescribed interaction laws still require independent checks, especially at large filling or long sound-crossing times. Use `rh.cloud_checks(wind, s, previous=start)` to compare the required pressure-driven surface speed with the cloud sound speed. Achieving volume and energy balance does not establish the accuracy of these other assumptions.
+
+## Why exclude flux memory?
+
+With positive turbulent diffusivity $D$, the diagnostic includes one more mode for the wind entropy perturbation $b=\delta\ln(h_h/P^\beta)$. Here $h_h$ includes eddies. Define $q=\delta P/(\gamma P)=\sum_i\alpha_i\delta M_i/M_i+\alpha_h b$ and $X=b/\gamma+\beta q$. The uniform, unsaturated diffusion law gives
+
+$$
+(\lambda-u_h)b=-ikD X.
+$$
+
+In variables $(\delta M_i,\delta u_i,X)$ the diffusion coefficient for $X$ is $(1/\gamma+\beta\alpha_h)D>0$. Every first-derivative coupling between different variables involves $X$ or a velocity. Their damping is proportional to $k^2$, so the same quadratic-norm argument gives a finite bound on growth, with a different constant. This analysis freezes the local coefficients and omits eddy decay, flux caps and shock guards.
+
+Extending [flux memory](flux-memory.md) to these volumes about a state of zero heat flux would give
+
+$$
+(\lambda-u_h)\left(\lambda-u_h+\frac{i}{k\tau}\right)b=\sigma^2 X
+$$
+
+with relaxation time $\tau$ and radial rms speed $\sigma$. Divide the expression for $q$ by $q$ and substitute for the mass and entropy perturbations to get
+
+$$
+1=\sum_i\frac{a_i^2}{(\lambda-u_i)(\lambda-u_i+i\nu k)}
++\frac{\beta\alpha_h\sigma^2}{(\lambda-u_h)(\lambda-u_h+i/(k\tau))-\sigma^2/\gamma}.
+$$
+
+A heat wave can travel with a cloud stream. For one stream at $u_c-u_h=s=\sigma\sqrt{1-\beta(1-\alpha_h)}$, the last term approaches one when $\lambda$ approaches $u_c$ at large $k$. Expanding there gives $(\lambda-u_c)^2\simeq\beta\alpha_h\sigma^2 a_c^2/(2s\,i\nu k)$. One root grows at a rate proportional to $\sqrt{k}$ despite the velocity viscosity.
+
+For example, use units with diffuse sound speed 1, density contrast 10, $\alpha_h=0.8$, $\sigma=0.5$, $\tau=0.4$, $\nu=0.02$ and slip $s=0.47958\ldots$. The largest linear growth rates at $k=10^4,10^5,10^6$ are $16.2,60.1,199.7$ with flux memory. With ordinary diffusion at $D=\sigma^2\tau=0.1$, the fastest pressure mode decays at rate $0.652$ at all three wavenumbers. This resonance motivates rejecting `flux_memory=True` with displacement.

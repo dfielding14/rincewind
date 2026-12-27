@@ -13,9 +13,11 @@ from numpy.testing import assert_allclose, assert_array_equal
 from rincewind import cloud_sources, radhydro as rh
 from rincewind.cascade import Cascade
 from rincewind.clouds import Clouds, Exchange, Sizes
+from rincewind.feedback import Wake
 from rincewind.geometry import Tabulated
 from rincewind.physics import GAMMA
-from rincewind.radhydro import buoyancy, gas, internal, multifluid, occupied, stripped
+from rincewind.radhydro import buoyancy, gas, interface, internal, multifluid, occupied, stripped
+from rincewind.radiation.atoms import K_B
 
 
 class LocalTests(unittest.TestCase):
@@ -34,8 +36,8 @@ class LocalTests(unittest.TestCase):
         for nu in (0., -1., np.nan, np.inf):
             with self.assertRaises(ValueError):
                 rh.Displacement(nu)
-        for settings in (dict(displacement=True), dict(displacement=self.model.displacement,
-                                                      turbulence=Cascade(.1, 1.)),
+        memory = Cascade(.1, 1., mixing=.2, flux_memory=True)
+        for settings in (dict(displacement=True), dict(displacement=self.model.displacement, turbulence=memory),
                          dict(displacement=self.model.displacement, response=1./3.)):
             with self.assertRaises(ValueError):
                 rh.Medium(clouds=self.model.clouds, **settings)
@@ -156,8 +158,53 @@ class LocalTests(unittest.TestCase):
         self.assertGreater(peak[0], 0.)
         self.assertLess(peak[-1], 0.)
 
+    def test_diffusion_at_the_flux_memory_resonance(self):
+        g, V = self.g, self.g.volume[:, None]
+        # Sound speed 1, density contrast 10 and filling 0.2.
+        v = .5*np.sqrt(.92)
+        C = V*jnp.array([[[2., 2.*v, .3+v*v, 0., 2.]]])
+        U, _ = occupied.release(g, V*jnp.array([1., 0., .9, 1.]), C)
+        for k, expected in [(10., .251584), (1.e4, -.652162)]:
+            modes = occupied.modes(g, U, C, .02, 2.*np.pi/k, .1)
+            self.assertEqual(len(modes[0]), 5)
+            assert_allclose(k*np.max(np.imag(modes), axis=1), expected, atol=1.e-6)
+
 
 class DisplacedWindTests(unittest.TestCase):
+    def test_entrained_eddies_keep_their_specific_energy(self):
+        size = Sizes([1.e24, 3.e23], [1., 0.])
+        clouds = Clouds(0., 0., size, 8.e11, f_mix=0., f_cool=1., c_drag=0.)
+        model = rh.Medium(clouds=clouds, turbulence=Cascade(), internal=rh.CloudTurbulence(0.),
+                          stripped=rh.StrippedGas(dispersal=0., recovery=0.),
+                          displacement=rh.Displacement(1.e24))
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, rh.hydrogen(), medium=model)
+        seed = rh.CloudSeed([[1.e-24], [0.]], temperature=1.e4)
+        s = w.initial(.1, 1.e6, 4.e7, ions=[0., 1.], eddies=(1.e7, 2.5e17), clouds=seed)
+        U, ions, extra, _ = interface._stream(w.inputs, model, w.grid(s), s.U, s.ions, s.medium, 1.e9, None)
+        start, end = w.profile(s), w.profile(s._replace(U=U, ions=ions, medium=extra))
+        self.assertTrue(np.all(U[:, 0] < .9*s.U[:, 0]))
+        for name in ("density", "total_pressure", "k", "length"):
+            assert_allclose(end[name], start[name], rtol=2.e-14)
+        assert_allclose(extra.cloud_K[1].sum(1), s.medium.KL[:, 0]-extra.KL[:, 0])
+
+    def test_diffusing_eddy_energy_keeps_thermal_gas_adiabatic(self):
+        R, net = 1.e18, rh.hydrogen()
+        model = rh.Medium(clouds=Clouds(0., 0., 1.e24, 8.e11),
+                          turbulence=Cascade(mixing=.3, decay=0.), displacement=rh.Displacement(1.e24))
+        w = rh.Wind([0., R, 2.*R], R, net, medium=model)
+        thermal = 3.*K_B*1.e5*net.nuclei[0]
+        seed = rh.CloudSeed(8./net.nuclei[0], temperature=1.e4)
+        s = w.initial([1., .5], 1.e5, ions=[0., 1.], clouds=seed,
+                      eddies=(np.sqrt(thermal*np.array([2., 6.])), R))
+        U, extra = multifluid._mix_eddies(model, w.grid(s), s.U, s.medium, R/np.sqrt(thermal))
+        end = s._replace(U=U, medium=extra)
+        a, b = w.profile(s), w.profile(end)
+        self.assertGreater(b["k"][0], 1.5*a["k"][0])
+        assert_allclose(b["temperature"]/a["temperature"],
+                        (b["density"]/a["density"])**(GAMMA-1.), rtol=2.e-14)
+        for name in ("energy", "turbulent_energy"):
+            self.assertLess(abs(w.residuals(end)[name]), 2.e-14*s.initial[2])
+
     def test_near_unit_filling_identifies_the_shell_immediately(self):
         net = rh.hydrogen()
         model = rh.Medium(clouds=Clouds(0., 0., 1.e25, 1.e12),
@@ -200,11 +247,14 @@ class DisplacedWindTests(unittest.TestCase):
         groups = rh.MixingRatios(cold=(.5, .5), hot=(.1, .9))
         model = rh.Medium(clouds=clouds, layers=2, implicit=True, cloud_floor=300.,
                           internal=rh.CloudTurbulence(1.e5), displacement=rh.Displacement(1.e24),
-                          stripped=rh.StrippedGas(support=.25, capture=.85, breakup=2., ratios=groups))
+                          turbulence=Cascade(.15, R/5, mixing=.2, separate_wakes=True),
+                          wake=Wake(fraction=.2, entrainment=0.),
+                          stripped=rh.StrippedGas(stirring=.2, support=.25, capture=.85,
+                                                  breakup=2., ratios=groups))
         wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(), photons=1.e43,
                        mass=1.e19, power=2.e34, material_face=4, medium=model)
         seed = rh.CloudSeed(np.array(sizes.weights)[:, None]*1.e-24, 1.e6, 1.e4)
-        start = wind.initial(.1, 1.e6, 4.e7, ions=[0., 1.], clouds=seed)
+        start = wind.initial(.1, 1.e6, 4.e7, ions=[0., 1.], clouds=seed, eddies=(1.e6, R/5))
         s = wind.advance(start, 1.e9)
         a = wind.phases(s)
         assert_allclose((a["mass"]/a["density"]).sum(1), wind.grid(s).volume, rtol=2.e-14)
@@ -213,10 +263,13 @@ class DisplacedWindTests(unittest.TestCase):
         self.assertTrue(np.all(hot > 0.))
         assert_allclose(hot[2:], 9.*hot[:2])
         self.assertEqual(len(wind.pressure_modes(s, R)), 6)
+        self.assertGreater(wind.transfers(s)["wake"], 0.)
+        self.assertTrue(np.all(wind.profile(s)["k_wake"] > 0.))
         b = wind.residuals(s)
         for i, key in enumerate(("mass", "momentum", "energy")):
             assert_allclose(b[key]/start.initial[i], 0., atol=2.e-12)
         assert_allclose(b["internal_energy"]/start.initial[2], 0., atol=2.e-12)
+        assert_allclose(b["turbulent_energy"]/start.initial[2], 0., atol=2.e-12)
         assert_allclose(b["photons"]/s.photons.sum(), 0., atol=2.e-12)
         with TemporaryDirectory() as folder:
             path = Path(folder)/"wind.npz"

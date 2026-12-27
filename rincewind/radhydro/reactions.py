@@ -136,7 +136,9 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     if finite and has_floor:
         # Retain the fixed-pressure temperature change for timestep control,
         # but deposit only the heat required after pressure equilibration.
-        K = None if initial.cloud_K is None else internal.phase(initial.cloud_K)
+        K = None
+        if opt.medium.internal is not None or opt.medium.turbulence is not None:
+            K = internal.support(initial, m)
         needed = occupied.floor(a.heat, K, energy-kinetic, minimum)
         enthalpy += needed-cost
         cost = needed
