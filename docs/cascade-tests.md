@@ -122,3 +122,17 @@ A cooling inflow with an expanding wind tests the shock guard separately from th
 For each saved state, take a trial mixing step lasting 0.175 times the shortest sound plus advection crossing time. Change only the local shock veto. At $t=1.2$ the flux bound alone allows inward heat power of 1.14% of the stellar power at the reverse shock. Turbulent energy also flows inward. With the veto both powers vanish there. The trial steps use identical starting states. A wind evolved without the guard could have different profiles.
 
 In the guarded runs, integrate the **absolute** transfers across independently detected jumps after each accepted half-step. Both energy channels are exactly zero at the forward and reverse shocks for 128, 256 and 512 cells. At 512 cells the forward jump could be identified for 1.93 out of two time units and the reverse jump for 1.35. Undetected intervals are excluded. This test does not guarantee that the veto detects every shock.
+
+## Does the cold shell converge?
+
+Repeat the cooling-inflow example with `moving_budgets=True`. Vary the grid, the number of cells targeted in the shell and the turbulence model. Compare cumulative radiation at $t=2$ to an otherwise matched wind-off control. Divide this excess by the mechanical energy injected. The cold ambient mass is measured within the dense, thermally cold band around the compression peak. Some gas arrived already cold.
+
+![Excess radiation and retained cold ambient mass in five cooling-flow models with default and refined shell meshes](figures/cascade-shell.png)
+
+The upper panels use the tracer-following mesh. Below, `shell_cells=12` asks the mesh to resolve the cold shell. The RT models use the [Rayleigh–Taylor prescription](turbulence-models.md) with either `turbulence=True` or `Turbulence(length_growth=1.)`. The stellar models use `Cascade` as in the shock test, with `mixing=0` or `0.1`. These prescribe different drivers of turbulence. The right panels divide the cold ambient mass by the mass the unperturbed inflow would supply over two time units.
+
+With 512 cells and shell refinement, adding radial transport to the stellar model reduces excess radiation from 17.97% to 10.26% of mechanical input. At the end, eddies carry 4.51% of the internal energy in the stellar source and 31.4% in compressed, cold gas. Numerical pressure limiting transferred 0.27% of cumulative stellar stirring to heat. Thermal pressure must be used for the cold-gas criterion.
+
+**Shell cooling has not converged in these runs.** With shell refinement and stellar mixing, excess radiation rises through 7.22%, 9.15% and 10.26% at 128, 256 and 512 cells. The cold band occupies 0, 16 and 19 cells. Its ambient mass rises from zero to 60.68 and 75.41 in code units. The local RT model gives 10.75% excess radiation at 512 cells. The difference between the two models is smaller than the last change with resolution for stellar mixing alone.
+
+The ranking can even change with time on an underresolved grid. With 256 cells on the tracer mesh the stellar model gives 9.56% excess radiation with mixing and 11.21% without mixing at $t=2$. At $t=4$ it gives 17.43% with mixing and 9.73% without.
