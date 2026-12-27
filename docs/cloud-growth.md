@@ -67,7 +67,7 @@ The complete cooling time diverges if the loss rate approaches zero linearly at 
 1. Run with and without tail growth. Plot $M_o$ and $M-M_o$ separately. A cloud can gain fresh material at the same rate it loses original material.
 2. Compare the time and mass of first growth under small changes in `cooling_fraction`, the cloud temperature floor, the cooling law and radiation field. Look for heat supplied by any numerical temperature floor.
 3. Check [pressure balance](cloud-response.md), filling and whether the inferred length is small enough for a **local** exchange rate. Tails may share a supply of hot gas. The law ignores shielding of one head by its neighbor.
-4. A stream still has one bulk velocity per cell. Original material can lag the rest of the cloud even if its bulk speed prediction is accurate. Check line widths independently of mean speeds.
+4. A stream still has one bulk velocity per cell. Original material can lag the rest of the cloud even if its bulk speed prediction is accurate. Try [predicting separate line widths and centroids](cloud-moments.md) for the two sources of material.
 
 For a user law, set `retained_mass=True` to obtain the instantaneous fraction `s.retained`. In the [local kernel](cloud-api.md), initialize `retained_mass=C[..., 0]` and pass `ledger.retained_mass` to the next exchange. Uniform stripping is an assumption about the surviving label, even when the model strips an irradiated skin. Wind and chemical tracers continue to follow the selected layers.
 
