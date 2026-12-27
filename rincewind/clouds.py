@@ -4,6 +4,7 @@ The default is Fielding & Bryan (2022), section 3.
 https://doi.org/10.3847/1538-4357/ac2f41
 """
 
+from collections import namedtuple
 from dataclasses import asdict, dataclass, fields, replace
 import json
 from math import isfinite
@@ -314,6 +315,16 @@ class Rates(NamedTuple):
     tcc: jax.Array
     tcool: jax.Array
 
+    @property
+    def partial(self):
+        """Additional cooling power from gas that escapes the layer."""
+        return jnp.zeros_like(self.grow)
+
+
+# Keep the original tuples for laws without emission from escaping gas.
+RadiatingExchange = namedtuple("RadiatingExchange", (*Exchange._fields, "partial"))
+RadiatingRates = namedtuple("RadiatingRates", (*Rates._fields, "partial"))
+
 
 class Local(NamedTuple):
     """Shell arrays shared by exchange and number laws. See docs/cloud-api.md."""
@@ -351,6 +362,7 @@ class Local(NamedTuple):
     shape: jax.Array
     driving_length: jax.Array
     inv_capture: jax.Array | None = None
+    release: jax.Array | None = None
 
 
 def sphere_measure(C):
@@ -426,7 +438,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     if fields is None:
         return s
     supplied = fields(s)
-    allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold", "inv_capture"}
+    allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold", "inv_capture", "release"}
     if set(supplied) - allowed:
         raise ValueError(f"Cloud fields must supply one or more of {sorted(allowed)}")
     s = s._replace(**{key: _checked(jnp.broadcast_to(value, M.shape), active)
@@ -471,20 +483,24 @@ def _rates(s, model, cooling):
             return _rates(row, m, cooling)
         rows = [evaluate(i, m) for i, m in enumerate(model.classes())]
         return jax.tree.map(lambda *x: jnp.stack(x), *rows)
+    partial = None
     if isinstance(model.law, str):
         g, l, d = fb22(s, model, cooling)
     else:
         raw = model.law(s, model, cooling)
+        if isinstance(raw, RadiatingExchange):
+            partial, raw = _checked(raw.partial, s.active), raw[:3]
         if type(raw) not in (tuple, Exchange) or len(raw) != 3:
             raise ValueError("Cloud law must return Exchange(grow, loss, drag)")
         g, l, d = raw
         g, l, d = _checked(g, s.active), _checked(l, s.active), _checked(d, s.active, s.slip)
-    return Rates(g, l, d, jnp.where(s.present, s.radius, 0.),
+    base = Rates(g, l, d, jnp.where(s.present, s.radius, 0.),
                  jnp.where(s.present, s.chi, 0.), s.xi, s.tcc, s.tcool)
+    return base if partial is None else RadiatingRates(*base, partial)
 
 
 def rates(q, C, model, cooling, **geometry):
-    """Evaluate exchange and diagnostics, retaining the original eight-field result.
+    """Evaluate exchange and diagnostics. Escaped-parcel cooling adds a ninth field.
 
     q contains density, velocity, pressure and wind fraction. C contains mass,
     momentum, energy, wind mass and effective count. With Sizes, C and all

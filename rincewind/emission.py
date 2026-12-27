@@ -68,7 +68,7 @@ def _class_powers(run, frame, s, units, model, mix_fraction, hot_fraction, cold_
                       surface=surface, fields=stirring)
             # Instantaneous limit of the energy loss in multiphase.exchange.
             specific = GAMMA/(GAMMA-1)*(Th-Tc) + .5*(vh-s.vc)**2 + k
-            L[:, 0] = mix*np.asarray(r.grow)*specific*units.luminosity_erg_s
+            L[:, 0] = mix*(np.asarray(r.grow)*specific+np.asarray(r.partial))*units.luminosity_erg_s
         if np.any(hot) and cooling is not None:
             active = Th > cooling.cutoff*(1+TEMPERATURE_RTOL)
             L[0, 1] = hot*s.volume*rho**2*np.where(active, cooling(Th), 0.)*units.luminosity_erg_s
