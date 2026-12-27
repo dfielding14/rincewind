@@ -11,7 +11,7 @@ from rincewind.clouds import Clouds, Exchange, Sizes
 from rincewind.cold_flow import velocity
 from rincewind.multiphase import CP, cloud_temperature, exchange_cells, frequency_cells
 from rincewind.physics import GAMMA
-from rincewind.population import Sectional
+from rincewind.population import BreakupCoagulation, Sectional
 from rincewind.wind import simulate
 
 
@@ -80,6 +80,36 @@ class Pair(unittest.TestCase):
 
 
 class ExchangeCells(unittest.TestCase):
+    def test_cgs_user_fields_and_passive_inventories(self):
+        M, T = 1.e36, 1.e12
+        volume, phi = jnp.array([1.e61]), jnp.array([-4.e14])
+        U = M*jnp.array([[1., 5.e7, 8.e15, 1., 1., 0.]])
+        C = M*jnp.array([[1., -4.e6, -3.895e14, 0., 1.e-35, 0., 1.]])
+        model = Clouds(0., 0., 1.e35, T, law="mixing-parcel",
+                       population=BreakupCoagulation(.1))
+
+        def fields(s):
+            return dict(inv_cool=1.e-11*(s.passive_hot[:, 0]+2.*s.passive_cold[..., 0]))
+
+        @jax.jit
+        def step(c):
+            return exchange_cells(U, c, volume, phi, 1.e11, model, fields=fields,
+                                  temperature=T, KL=jnp.array([[1.e49, 1.e68]]), confinement=True)
+
+        gas, cold, b, peak = step(C)
+        g, c, _, _ = step(C[None, ...])
+        np.testing.assert_allclose(g, gas)
+        np.testing.assert_allclose(c[0], cold)
+        self.assertLess(peak, model.step_fraction)
+        for channel in (b.grow, b.loss, b.fragment, b.dropout, b.radiation-b.dropout):
+            self.assertTrue((channel > 0.).all())
+        for state in (gas, cold):
+            np.testing.assert_allclose(state[:, -2:].sum(1), state[:, 0])
+            np.testing.assert_allclose(state[:, -2], state[:, 3])
+        np.testing.assert_allclose(gas[:, -2:]+cold[:, -2:], U[:, -2:]+C[:, -2:])
+        np.testing.assert_allclose(gas[:, 2]+cold[:, 2]+b.radiation, U[:, 2]+C[:, 2])
+        np.testing.assert_allclose(b.KL[:, 0]+b.dropout, 1.e49)
+
     def test_two_thermal_switches_in_one_step(self):
         # Three shells with a substantial or negligible warm population.
         # In pure growth Th falls as Mh^(gamma-1). The warm bin stops first.
