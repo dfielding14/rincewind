@@ -379,14 +379,15 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             w, contacts = material_motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, start=start, tau=tau)
             w, contacts = recover_spacing(x, q, tracer, w, contacts, ns, cooling.cutoff)
             if fitted_face:
-                return contacts >= 0
+                return contacts == 1.
         horizon = jnp.where(formed, tau/32, tau/4) if field_cells else tau
         if precursor_cells:
             horizon = jnp.minimum(horizon, .5*shock_tau)
         prediction = w, horizon, lambda dt: x+dt*w
         if inner_contact or material_shell:
             # Hydro updates the speed at each selected face after heating
-            # and again after the predictor. A missing fit has index -1.
+            # and again after the predictor. Detached contacts pass
+            # indices. A material layer passes a weight at every face.
             return (*prediction, contacts)
         return prediction
 
