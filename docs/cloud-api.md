@@ -33,6 +33,8 @@ Return `Exchange(grow, loss, drag)` in code units. Each entry is a finite scalar
 | `loss` | Nonnegative cold-to-hot mass per time |
 | `drag` | Signed radial force on the clouds, zero or in the direction of `s.slip` |
 
+To include the cooling of material that returns to the hot gas, supply `RadiatingExchange(grow, loss, drag, partial)` from `rincewind.clouds`. The last field is nonnegative extra power lost by the gas. The [parcel model](partial-cooling.md) bounds this by the remaining enthalpy of the gas entering its interface. A custom law must impose its own physical bound.
+
 Use both gross rates when both processes operate. Even when `grow == loss`, the phases can exchange momentum and wind tracer and the mixing layer can radiate. The [donor velocities, enthalpy and radiation model](multiphase.md#where-do-momentum-and-energy-go) stay fixed. Adding the momentum of condensing gas to `drag` would count it twice. The force must vanish at zero slip. Custom laws can transfer mass at zero slip and choose their own cooling dependence.
 
 Exchange stops where there are no clouds or the gas has $T_h \le (1+10^{-10})T_c$. Invalid active values appear as `NaN` in rate diagnostics and trigger rollback in the solver. A persistent failure raises `FloatingPointError`. Gross rates and slip damping also constrain the timestep. For a rapidly varying imposed law, check convergence by reducing `step_fraction` and the output interval.
@@ -71,7 +73,7 @@ r, counts = coupled_rates(run["q"][-1], run["cold_U"][-1], model, cooling,
 print(r.grow.sum(), counts.fragment.sum())
 ```
 
-`rates(...)` returns only the original eight mass-exchange and geometry fields. Both helpers accept `volume`, `position` and `time` as optional arguments. Provide the ones your prescription needs.
+`rates(...)` returns the eight exchange and geometry fields. With [partial cooling](partial-cooling.md) a ninth field gives the extra emitted power. You can read `r.partial` for any model, including those that return zero. Both helpers accept `volume`, `position` and `time` as optional arguments. Provide the ones your prescription needs.
 
 For built-in models, use `Clouds.from_run(run)` and [checkpoint as usual](multiphase.md#command-line-and-checkpoints). Archives record `cloud_law`, `cloud_population` and their JSON parameters. Older archives without these names use FB22 and fixed number. User callbacks leave only a label in the archive. Keep their code and parameter values and pass the original callbacks to `from_run`. Checkpoints refuse user callbacks because their code and captured state cannot be verified at restart.
 
@@ -105,13 +107,13 @@ The two kernels accept the same optional inputs. Supply one scalar timestep in s
 | --- | --- |
 | `position`, `time` | Cell centers in cm and time in s. Both are visible to callbacks. |
 | `temperature` | Current cloud $P/\rho$ in erg/g, scalar or per bin and cell. Must agree with the energy column. Use `cloud_temperature(C, phi, model)` from `rincewind.multiphase`. Defaults to `model.temperature`. |
-| `fields(s)` | Dictionary supplying any of `inv_cool`, `inv_cold`, `inv_capture`, `inv_mix` (s⁻¹), `sigma` (3D rms cm/s), and `driving_length` (cm). Values broadcast to the populated bin and cell axes. Local cooling times use internal energy. [Parcel capture](interface-law.md#allow-for-cooling-below-the-mixed-temperature) can use the inverse time along a cooling trajectory. |
+| `fields(s)` | Dictionary supplying any of `inv_cool`, `inv_cold`, `inv_capture`, `inv_mix` (s⁻¹), `sigma` (3D rms cm/s), `driving_length` (cm), and `release` (fraction of excess enthalpy emitted). Values broadcast to the populated bin and cell axes. Local cooling times use internal energy. [Parcel capture](interface-law.md#allow-for-cooling-below-the-mixed-temperature) can use the inverse time along a cooling trajectory. |
 | `KL` | Columns of turbulent energy $K$ in erg and its driving-length moment $K\ell$ in erg cm. $K$ is already included in the gas energy. Optional `wake` supplies stirring and partitions dissipated kinetic energy. |
 | `confinement` | If true, include $(\gamma-1)K/V$ in the pressure confining clouds. Use thermal pressure for hot enthalpy and mixed cooling. |
 | `surface` | [Interface inventory](cloud-area.md) required when `model.stretching` is true. Initialize with `sphere_measure(C)` from `rincewind.clouds`. |
 
 The local state exposes `s.temperature`, `s.temperature_ratio` (hot to cloud $P/\rho$), `s.confining`, `s.shape`, `s.sigma`, `s.driving_length`, and the two passive concentrations `s.passive_hot` and `s.passive_cold`. The gas fields are shared by the cloud bins. Callbacks see the predicted state, including updated concentrations. A user mass law runs on each class separately. A [binary event law](pair-law.md#custom-binary-rates) sees all classes together.
 
-The third return value is an integrated `Ledger`. `b.hot` is the change in `U`, including dissolved remnants. `grow`, `loss`, `drag` and `radiation` give per-bin transfers before remnant dissolution and the final event step. `remnant` contains the full returned cold inventory. `dropout` is the part of `radiation` drawn from hot turbulent energy. `wake_energy` is energy stored in hot turbulence. Use `b.KL` and `b.surface` as the new inventories. Both are `None` when their processes are disabled.
+The third return value is an integrated `Ledger`. `b.hot` is the change in `U`, including dissolved remnants. `grow`, `loss`, `drag` and `radiation` give per-bin transfers before remnant dissolution and the final event step. `remnant` contains the full returned cold inventory. `dropout` is the part of `radiation` drawn from hot turbulent energy. `partial` is the part of `radiation` emitted by [escaping gas](partial-cooling.md). `wake_energy` is energy stored in hot turbulence. Use `b.KL` and `b.surface` as the new inventories. Both are `None` when their processes are disabled.
 
 `fragment`, `coagulate`, `collision_loss` and `projection_loss` are totals per cell. The energy removed is the sum of `radiation` over bins plus those two kinetic losses. The collision loss is assumed to escape. The projection loss is numerical. `hstar` and `cstar` give the hot and cold donor **velocities**. `radius` is the midpoint cloud radius. If several [temperature crossings](cloud-events.md) occur during a step, these three quantities are time averages. Use the integrated losses for energy accounting.

@@ -129,9 +129,9 @@ t_{\rm path}=\gamma\int_{T_c}^{T_m}t_{\rm cool,int}(T,P_h)\,d\ln T
 =\frac{\gamma}{(\gamma-1)P_h}\int_{T_c}^{T_m}\frac{T^2}{\Lambda(T)}\,d\ln T .
 $$
 
-Use the specific enthalpy to account for compression during isobaric cooling. The [integrator](../rincewind/cloud_laws.py) sums the power-law pieces of the cooling table analytically. A cold endpoint below the cutoff is unreachable. For a plasma with evolving ionization or radiative heating, the constant-composition table is an approximation. A [field callback](cloud-api.md#use-local-exchange-on-another-grid) can supply its own `inv_capture=1/t_path`, which takes precedence. Set `inv_capture=0.` if the trajectory cannot cool to the cloud temperature. A mixed layer with `inv_cool=0.` also gives no condensation.
+Use the specific enthalpy to account for compression during isobaric cooling. The [trajectory integrator](../rincewind/cloud_cooling.py) sums the power-law pieces of the cooling table analytically. A cold endpoint below the cutoff is unreachable. For a plasma with evolving ionization or radiative heating, the constant-composition table is an approximation. A [field callback](cloud-api.md#use-local-exchange-on-another-grid) can supply its own `inv_capture=1/t_path`, which takes precedence. Set `inv_capture=0.` if the trajectory cannot cool to the cloud temperature. A mixed layer with `inv_cool=0.` also gives no condensation.
 
-The **capture probability** changes to $p=1/(1+t_{\rm path}/(b\,t_e))$. This treats the path time as the mean of an exponential distribution. Deterministic travel for that time with random escape would give $p=\exp[-t_{\rm path}/(b\,t_e)]$. The model still assumes instantaneous transfers. The inflow speed $v_{\rm in}$ uses the cooling rate **at** $T_m$ as before.
+The **capture probability** changes to $p=1/(1+t_{\rm path}/(b\,t_e))$. This treats the path time as the mean of an exponential distribution. `deterministic=True` gives a fixed cooling time with random escape and $p=\exp[-t_{\rm path}/(b\,t_e)]$. The model still assumes instantaneous transfers. The inflow speed $v_{\rm in}$ uses the cooling rate **at** $T_m$ as before.
 
 ~~~python
 import numpy as np
@@ -160,7 +160,7 @@ $$
 = \int_0^{t_{\rm path}} \frac{h(t)-h_c}{h_m-h_c}\,dt .
 $$
 
-It is only 633 yr here. Supplying its reciprocal as `inv_capture` would give $G/L=12.9$. An experimental capture criterion based on energy loss can thus differ sharply from one that requires cooling all the way to the floor. The two-phase model omits radiation from parcels that cool partly and escape.
+It is only 633 yr here. Supplying its reciprocal as `inv_capture` would give $G/L=12.9$. An experimental capture criterion based on energy loss can thus differ sharply from one that requires cooling all the way to the floor. Use [partial cooling](partial-cooling.md) to calculate radiation from escaping gas separately while keeping the full travel time for mass capture.
 
 ### Does the extra temperature range improve the predictions?
 
@@ -176,3 +176,9 @@ Use the [evolving area](cloud-area.md) with `stretch=1.` and $f_{\rm mix}=f_{\rm
 The path option improves the ordering of clouds with identical mixed-gas cooling times. The predicted masses in the four runs are $1.08,1.44,1.73,1.82M_0$ at eight crushing times. **The first two should have less mass than at launch.** The independent adaptive ODE and the local exchange kernel give the same mass to within $1.3\times10^{-7}$ dex in these comparisons. Time integration error is small compared with uncertainty about the cloud model.
 
 The data guided this option. For the 22 winds, it reduces aggregate mass error but increases velocity error. Omit the smallest cloud and the mass error at the three fixed times changes only from 0.159 to 0.155 dex. Using the deterministic probability instead gives errors of 0.116 dex in mass and 0.084 in slip for the plotted snapshots. The [tracer constraint](cloud-area.md#can-a-closed-reservoir-return-enough-stripped-gas) holds for all three choices.
+
+### A held-out wind test
+
+After choosing the area and path prescriptions, compare to [Kanjilal, Dutta & Sharma (2021), Figs. 4 and C1](https://arxiv.org/pdf/2009.00525v2#page=7). Use their [cooling table](https://github.com/dutta-alankar/cloud-crushing-with-cooling), a pristine steady upstream reservoir and the published runs with eight cells per cloud radius. For 17 winds with $\chi=100$ or 300 and Mach number 0.5, 1 or 1.5, read 47 masses at 2, 4 and 8 initial crushing times. Four histories are unavailable at the last time.
+
+For spheres with both area factors 1, the rms log mass error falls from 0.349 to 0.320 dex with the path. With evolving area it falls from 0.401 to 0.339 dex. The default FB22 error is 0.622 dex. Stretching gives better late acceleration in two winds with paired velocities but increases mass error overall. At Mach 1, $\chi=100$ and initial radius 5.47 pc, the measured dense mass at eight crushing times is $0.228M_0$. The evolving area with the path gives $1.15M_0$, **five times too much**.

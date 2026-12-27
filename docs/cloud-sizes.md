@@ -27,6 +27,19 @@ Weights are nonnegative **mass fractions** summing to one. Class $i$ receives $w
 
 Try `Sizes.power_law(1.e-8, 1.e-5, bins=8, slope=-2.)` for an injected number distribution $dN/dm\propto m^{-2}$. Each logarithmic bin uses the mean individual mass in that bin and its fraction of the total mass. This preserves both count and mass in every bin. Compare several bin counts to check convergence of area and exchange rates. Classes retain their launch labels even if their current masses cross.
 
+## Prescribe a launch speed distribution
+
+`Sizes(..., velocities=[v1, v2, ...])` overrides `Clouds.velocity` for injection. Supply one finite nonnegative speed per class, in code units for `simulate` or cm/s for [cgs transport](cold-grid.md). Omit `velocities` for the common launch speed. An initial `cold_profile` still supplies its own velocity.
+
+~~~python
+sizes = Sizes([1.e-6, 1.e-6], [.5, .5], velocities=[.2, .6])
+model = Clouds(mdot=.002, velocity=.4, mass=sizes, temperature=.0025)
+~~~
+
+The two streams have the same mass and share an annulus. Their momentum and kinetic energy rates are $\dot M_c\sum_i w_i v_i$ and $\tfrac12\dot M_c\sum_i w_i v_i^2$. Here the kinetic power is $0.10\dot M_c$. A single stream at the mean speed $0.4$ supplies $0.08\dot M_c$. The launch budget also includes enthalpy and the local gravitational potential. Changing the velocity spread at fixed mean changes the power.
+
+The archive records class speeds as `cloud_velocities`. For a line profile, use the **evolved** class velocities from `cold_classes` and weight each contribution by its emissivity or opacity after projection. A spectrum built from total shell momentum divided by total shell mass loses the spread of the streams. The [tests](../tests/test_launch_velocities.py) measure the surviving velocity variance for a ballistic two-speed flow. See [velocity bins](velocity-bins.md) for a population with mergers or breakup.
+
 ## Separate clouds by launch radius
 
 Accelerated clouds can share a shell with newly injected, slower clouds. To keep their velocities separate, split the launch annulus into several classes of the **same** individual mass. Weight adjacent intervals by their volumes to preserve the original injection per unit volume, including in partly covered cells.

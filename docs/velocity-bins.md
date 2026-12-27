@@ -20,7 +20,9 @@ The example has six classes. At each of two masses, it separates infall, outward
 
 Supply increasing finite interior boundaries in the same units as `Clouds.velocity`. Values on a boundary go into the bin above it. The two end bins extend to infinity in their respective directions. Mass boundaries are the geometric means of adjacent pivots. Each bin retains its actual mean mass $M/N$ and velocity $p/M$.
 
-`resolve_velocity` repeats each mass pivot and its optional launch annulus across the velocity bins. It assigns all of that pivot's injection weight to the bin containing `launch`. Injection still has one nonnegative speed shared by all classes. Pass that speed to both `resolve_velocity` and `Clouds`. The model checks the bin of every nonzero weight when injection is on. Negative velocities can arise dynamically or be supplied in the initial cloud inventory.
+`resolve_velocity` repeats each increasing mass pivot and its optional launch annulus across the velocity bins. If `Sizes.velocities` is supplied, each pivot's weight goes to the bin containing its prescribed speed. Otherwise pass the shared speed to both `resolve_velocity(..., launch=speed)` and `Clouds`. The model checks the bin of every nonzero weight when injection is on. Launch speeds must be nonnegative. Negative velocities can arise dynamically or be supplied in the initial inventory.
+
+To inject at several speeds **at the same mass**, specify the full grid directly. For example, `Sizes([1.e35, 1.e35], [.5, .5], velocity_edges=[2.e7], velocities=[1.e7, 3.e7])` injects equal mass at 100 and 300 km/s in cgs. Use zero weight for bins that receive no injection. A bin can represent only one launch speed. See [launch budgets and profiles](cloud-sizes.md#prescribe-a-launch-speed-distribution).
 
 The flat class index is `mass_index * velocity_bins + velocity_index`. To inspect a single snapshot, reshape the class axis to `(len(sizes.pivots), len(sizes.velocity_edges)+1)`. Archives include the interior boundaries as `cloud_velocity_edges`, which `Clouds.from_run` restores. Omit `resolve_velocity` for the original mass grid.
 

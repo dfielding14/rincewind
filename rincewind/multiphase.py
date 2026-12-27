@@ -53,7 +53,7 @@ def source(x, gravity, rsrc, model, *, geometry=None):
     else:
         share = fraction(model.launch_inner, model.launch_outer)
     # population applies the class mass fractions to these spatial weights.
-    return population(model.mdot*share, model.velocity, x, gravity, model, geometry=geometry)
+    return population(model.mdot*share, cold_flow.launch_velocity(model), x, gravity, model, geometry=geometry)
 
 
 def initial(state, gravity, model, cold_profile, *, geometry=None):
@@ -120,9 +120,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
         if vmax:
             limits = limits.at[0].min(cfl*(s.x[1]-s.x[0])/vmax)
         if model.mdot:
-            launch = (s.x[1:] > model.launch_inner*rsrc) & (s.x[:-1] < model.launch_outer*rsrc)
-            speed = jnp.maximum(abs(w[1:]-model.velocity), abs(w[:-1]-model.velocity))
-            limits = jnp.minimum(limits, jnp.where(launch, cfl*jnp.diff(s.x)/speed, jnp.inf))
+            limits = jnp.minimum(limits, cold_flow.launch_limits(model, s.x, w, rsrc, cfl))
         cold_dt = cold_flow.wave_limit(s.C, s.x, w, gravity, cfl, 0., geometry=geometry)
         r = centers(s.x, geometry)
         freq = frequency_cells(s.U[:, :4], s.C[..., :5], volumes(s.x, geometry), potential(r, *gravity),
