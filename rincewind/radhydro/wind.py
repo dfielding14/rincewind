@@ -431,7 +431,7 @@ class Wind:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
             if self.options.medium is not None:
                 model = self.options.medium
-                optional = dict(cloud_K=model.internal, stripped=model.stripped)
+                optional = dict(cloud_K=model.internal, stripped=model.stripped, cloud_V=model.response)
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

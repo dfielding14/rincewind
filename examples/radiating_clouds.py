@@ -15,7 +15,7 @@ pc, year, Msun = 3.085677581e18, 3.15576e7, 1.98847e33
 R = 5*pc
 
 
-def cluster(law="fb22", cells=24, layers=2):
+def cluster(law="fb22", cells=24, layers=2, *, response=None):
     """One lobe. All three source rates refer to this lobe alone."""
     bands = spectra.groups(2)
     net = radhydro.hydrogen(bands)
@@ -26,7 +26,7 @@ def cluster(law="fb22", cells=24, layers=2):
                   temperature=K_B*1.e4*net.nuclei[0], law=law)
     medium = radhydro.Medium(clouds=cold, layers=layers, wake=Wake(),
                              turbulence=Cascade(fraction=.1, length=R/5, mixing=.2),
-                             implicit=True, cloud_trace=1.e-8)
+                             implicit=True, cloud_trace=1.e-8, response=response)
 
     edges = np.linspace(0., 4*R, cells+1)
     wind = radhydro.Wind(edges, R, net, mass=2.e-4*Msun/year, power=2.e37,

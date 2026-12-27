@@ -1,6 +1,6 @@
 """Optional physics in a cgs wind. Each new reservoir is extensive."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 import jax
@@ -13,7 +13,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, grain_budget, matter, trapping
+from . import buoyancy, capture, charge, coupling, grain_budget, matter, response, trapping
 from .stripped import Budget, StrippedGas
 
 
@@ -29,6 +29,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
+    response gives the weak-wave adjustment time in sound crossings.
+    Use 1/3 to match the initial acoustic response of a uniform sphere.
     line_width enables line trapping in uniform clouds and specifies the
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
     Dust factors scale the initial depletion separately in each source.
@@ -49,6 +51,7 @@ class Medium:
     cloud_trace: float = 0.
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
+    response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
     skin_heat: float = 0.
@@ -57,6 +60,13 @@ class Medium:
     line_width: float | None = None
 
     def __post_init__(self):
+        if self.response is not None:
+            if not 0. < self.response < np.inf:
+                raise ValueError("Choose a positive finite cloud response time in sound crossings")
+            if self.clouds is None or self.clouds.sectional:
+                raise ValueError("Cloud response requires independent cloud streams")
+            if getattr(self, "displacement", None) is not None:
+                raise ValueError("Cloud response requires the dilute volume approximation")
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:
@@ -122,11 +132,14 @@ class CloudSeed:
 
     Arrays broadcast over (stream, shell). With temperature=None, use the
     specific enthalpy of the source. The source also sets the composition.
+    pressure_ratio sets the initial total interior to ambient pressure
+    ratio when response is enabled. Omit it for pressure balance.
     """
 
     density: object
     velocity: object = 0.
     temperature: object = None
+    pressure_ratio: object = None
 
 
 class ShockLoss(NamedTuple):
@@ -185,6 +198,7 @@ class Components(NamedTuple):
     J: jax.Array            # signed turbulent flux moments, zero columns if disabled
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
     stripped: jax.Array | None = None  # cumulative transfers by parent
+    cloud_V: jax.Array | None = None   # actual volume per stream, shell and layer [cm³]
 
 
 def record(medium, **values):
@@ -307,6 +321,19 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
     if Kcloud is not None:
         extra = record(extra, internal_seed=Kcloud)
+    if model.response is not None:
+        P = buoyancy.pressure(g, U)
+        V = response.volume(C, model.layers, P)
+        if cloud is not None and cloud.pressure_ratio is not None:
+            ratio = np.broadcast_to(cloud.pressure_ratio, shape)
+            if np.any(ratio <= 0.) or not np.all(np.isfinite(ratio)):
+                raise ValueError("Need positive, finite initial cloud pressure ratios")
+            V = V/ratio[..., None]
+            C = C.at[..., 2].add((1.-ratio)*V.sum(-1)*P)
+            extra = extra._replace(cold=C)
+        extra = extra._replace(cloud_V=V)
+    elif cloud is not None and cloud.pressure_ratio is not None:
+        raise ValueError("Initial cloud pressures require a finite pressure response")
     if model.stripped is not None:
         extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), len(classes)//2)))
     if setup.grains is not None:
@@ -342,6 +369,11 @@ def profile(p, model, g, s):
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]
         fields['cloud_dispersion'] = jnp.sqrt((GAMMA-1.)*K/jnp.where(m > 0., m, 1.))
+    if model.response is not None:
+        heat = matter.layers(s.medium.cold[..., 5:], model.layers)[..., -1]
+        pressure = response.BETA*heat/jnp.where(volume > 0., volume, 1.)
+        fields["cloud_pressure"] = matter.flatten(pressure)
+        fields["cloud_pressure_ratio"] = matter.flatten(pressure/buoyancy.pressure(g, s.U)[:, None])
     if model.line_width is not None:
         number = x.reshape(T.size, -1)*net.weight*a.density.ravel()[:, None]
         at = charge.interval(net.logT, T.ravel())
