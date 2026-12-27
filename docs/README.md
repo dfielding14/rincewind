@@ -24,6 +24,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
 | How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
 | What reaches the starburst when a wind encounters a cooling inflow? | [Halo accretion with radiation](halo-accretion.md) |
+| How much light escapes through the sides of a confined wind? | [Gas and light in a circular lobe](radhydro-tube.md) |
 | Can I trust a bright Hα pulse from a thin shell? | [Heating and cooling of the same swept gas](first-shock.md) |
 | How closely do we recover the self-ionizing winds of Sarkar et al.? | [Wind temperatures and oxygen columns](sarkar.md) |
 | Which ions form in an existing simulation? | [Radiation and ionization in saved winds](radiation.md) |
