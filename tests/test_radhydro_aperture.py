@@ -7,7 +7,7 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from rincewind.geometry import Fluted
-from rincewind.radhydro import Wind, columns, hydrogen, intensity
+from rincewind.radhydro import Wind, columns, hydrogen, intensity, project_halo
 from rincewind.radhydro.observing import CircularLobe, lengths
 
 
@@ -17,6 +17,27 @@ def cone(z, k):
 
 
 class Apertures(unittest.TestCase):
+    def test_spherical_supply_through_a_disk(self):
+        # This radial flow has unit speed and constant mass rate 4 pi.
+        def sphere(r):
+            if np.any(r > 30.):
+                raise ValueError("Radius outside the halo")
+            return np.stack((r**-2, -np.ones_like(r), r**-3), axis=-1)
+
+        shape = Fluted(1., .2, 3., .5, omega=2*np.pi)
+        z = np.geomspace(.5, 20., 32)
+        b = shape.area(z)/(np.pi*z*z)
+        fraction = .5*(1-1/np.sqrt(1+b))
+        for n in (2, 32):
+            disk = project_halo(sphere, shape, samples=n)
+            rho, v, p = disk(z).T
+            assert_allclose(-shape.area(z)*rho*v, 4*np.pi*fraction, rtol=1.e-14)
+        assert_allclose(rho, np.log1p(b)/(b*z*z), rtol=1.e-14)
+        assert_allclose(p, 4*fraction/(b*z**3), rtol=1.e-14)
+        assert_allclose(disk(z[0]), [rho[0], v[0], p[0]])
+        with self.assertRaisesRegex(ValueError, "outside"):
+            disk(29.)
+
     def test_oblique_cone(self):
         # Solve the wall equation x² + (y - z sin i)²/cos² i = k²z².
         k = .5

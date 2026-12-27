@@ -1,8 +1,37 @@
-"""Parallel sightlines through an explicitly circular, axial flow."""
+"""Spherical halo gas and parallel sightlines in an explicitly circular lobe."""
 
 from dataclasses import dataclass
 
 import numpy as np
+
+
+def project_halo(halo, geometry, *, samples=32):
+    """Map spherical (rho, v_r, P) to initial gas in one circular lobe.
+
+    The returned profile(z) averages density, axial momentum and thermal
+    pressure across the disk A(z). It drops unresolved kinetic energy.
+    The halo must cover the whole disk, including its rim. Once the side
+    wall is closed to gas, this initial condition need not be steady.
+    """
+    x, w = np.polynomial.legendre.leggauss(samples)
+    # Include both limits so that a truncated halo cannot miss the rim.
+    t, w = np.r_[0., (1+x)/2, 1.], np.r_[0., w, 0.]
+
+    def profile(z):
+        z = np.asarray(z, float)[..., None]
+        if not np.all((z > 0.) & np.isfinite(z)):
+            raise ValueError("Need positive heights inside the spherical halo")
+        edge = z/np.hypot(z, np.sqrt(geometry.area(z)/np.pi))
+        mu = edge*(1-t)+t
+        rho, v, p = np.moveaxis(halo(z/mu), -1, 0)
+        # dA = 2 pi z² |dmu| / mu³. The axial mass integrand is
+        # constant in mu for a steady spherical flow with rho v ∝ 1/r².
+        area = w*(edge/mu)**2/((1+edge)*mu)
+        density = np.sum(area*rho, axis=-1)
+        speed = np.sum(area*rho*v*mu, axis=-1)/density
+        return np.stack((density, speed, np.sum(area*p, axis=-1)), axis=-1)
+
+    return profile
 
 
 def _volume(width, a, b):
