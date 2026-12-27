@@ -21,8 +21,9 @@ def monodisperse(grid, split, merger):
 
     kernel.sectional = True
     weights = (grid == 1.).astype(float)
+    # Keep the destruction mass fixed and well below the smallest grid center.
     model = Clouds(0., 0., Sizes(m0*grid, weights), .125, population=kernel,
-                   f_mix=0., f_cool=0., c_drag=0.)
+                   f_mix=0., f_cool=0., c_drag=0., destroy_fraction=2.**-30/grid[0])
     gas = V*jnp.array([[1., 0., 2./(GAMMA-1), 0.]])
     cold = N0*jnp.asarray(weights[:, None, None])*jnp.array([m0, 0., m0*CP*model.temperature, 0., 1.])
 
@@ -55,9 +56,9 @@ class KineticSolutions(unittest.TestCase):
             self.assertAlmostEqual(n.sum(), 1.+events[0]-events[1], places=12)
             self.assertAlmostEqual(n @ x, 1., places=12)
             errors.append(np.abs(n*x-mass).sum())
-        np.testing.assert_allclose(np.array(errors[:-1])/errors[1:], 4., atol=.3)
-        self.assertLess(errors[-1], 1.e-4)
-        np.testing.assert_allclose(moments(x, n), exact, rtol=5.e-5)
+        np.testing.assert_allclose(np.array(errors[:-1])/errors[1:], 4., atol=.2)
+        self.assertLess(errors[-1], 2.e-5)
+        np.testing.assert_allclose(moments(x, n), exact, rtol=1.e-5)
 
     def test_equal_halves(self):
         j = np.arange(23, -1, -1)
@@ -91,5 +92,5 @@ class KineticSolutions(unittest.TestCase):
             count, area, mass, p2, p3 = moments(x, n)
             np.testing.assert_allclose([count, mass], 1., rtol=1.e-12)
             errors.append(np.abs(np.array([area, p2, p3])/exact-1.))
-        np.testing.assert_array_less(errors[1], .25*errors[0])
-        np.testing.assert_array_less(errors[1], [1.e-3, 5.e-3, 2.e-2])
+        np.testing.assert_array_less(errors[1], .1*errors[0])
+        np.testing.assert_array_less(errors[1], [5.e-4, 5.e-3, 2.e-2])
