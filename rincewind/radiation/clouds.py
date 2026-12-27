@@ -5,6 +5,7 @@ import warnings
 
 import numpy as np
 
+from ..observables import cloud_pressure
 from .atoms import EV, THRESHOLD, cross_sections, equilibrium
 from .ionization import absorber_density, volumes
 from .profiles import shell_source
@@ -132,7 +133,7 @@ def _snapshot(data, units, bins, stars, frame, cooling, mixing, distributed):
 
     energy = centers(bins)
     th = units.temperature*q[:, 2]/q[:, 0]
-    rho_c = q[:, 2]/tc  # Internal density from pressure balance.
+    rho_c = cloud_pressure(data, frame, q[:, 2])/tc
     radius, filling = _clouds(data, frame, volumes(x), rho_c)
     radius = radius*units.length
     edges = x*units.length

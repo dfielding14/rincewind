@@ -174,7 +174,7 @@ def absorption(run, velocity_edges, *, units, line, ion_per_h, frame=-1, impact_
     mass, count = s.cold_U[..., 0], s.cold_U[..., 4]
     hits_per_length = np.pi*s.radius**2*count/s.volume
     h_per_length = h_unit*mass/s.volume
-    diameter_ion = 2*s.radius*(s.q[:, 2]/s.cloud_temperature)*h_unit*abundance
+    diameter_ion = 2*s.radius*(s.cloud_pressure/s.cloud_temperature)*h_unit*abundance
     tau0 = line.strength*diameter_ion/(b*np.sqrt(np.pi))
     speed = s.vc*units.velocity_kms
 

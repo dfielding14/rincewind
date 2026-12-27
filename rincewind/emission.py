@@ -1,10 +1,14 @@
 """Intrinsic powers and spherical projections of optically thin emission."""
 
+from dataclasses import fields
+
 import jax.numpy as jnp
 import numpy as np
 from scipy.special import erf, ndtr, roots_legendre
 
+from . import cascade, cloud_sources
 from .clouds import Clouds, TEMPERATURE_RTOL, rates
+from .feedback import Wake
 from .observables import KPC, Units, bin_edges, snapshot
 from .physics import GAMMA, Cooling
 
@@ -19,7 +23,23 @@ def _parameter(value, shape, name, upper=np.inf):
     return a
 
 
-def _class_powers(run, s, units, model, mix_fraction, hot_fraction, cold_emissivity):
+def _stirring(run, frame, mass):
+    """Specific hot eddy energy and the solver's local exchange fields."""
+    params = {f.name: float(run["wake_"+f.name]) for f in fields(Wake)
+              if "wake_"+f.name in run}
+    wake = Wake(**params) if params else None
+    k, KL = 0., None
+    if "turbulent_energy" in run:
+        K = np.asarray(run["turbulent_energy"][frame], float)
+        length = np.asarray(run["turbulent_length"][frame], float)
+        if any(a.shape != mass.shape or not np.all(np.isfinite(a) & (a >= 0.))
+               for a in (K, length)):
+            raise ValueError("Expected nonnegative turbulent energy and length per shell")
+        k, KL = K/mass, cascade.inject(K, length)
+    return k, cloud_sources._fields(None, mass, KL, wake)
+
+
+def _class_powers(run, frame, s, units, model, mix_fraction, hot_fraction, cold_emissivity):
     """Powers per (class, component, cell). Store the hot power just once."""
     if not isinstance(units, Units):
         raise TypeError("units must be a rincewind.observables.Units instance")
@@ -38,17 +58,18 @@ def _class_powers(run, s, units, model, mix_fraction, hot_fraction, cold_emissiv
             if model.temperature != Tc:
                 raise ValueError("model.temperature must match cloud_temperature")
             C = s.cold_U if "cold_classes" in run else s.cold_U[0]
+            k, stirring = _stirring(run, frame, rho*s.volume)
             r = rates(jnp.asarray(s.q), jnp.asarray(C), model, cooling,
                       volume=jnp.asarray(s.volume), position=jnp.asarray(s.position),
-                      time=jnp.asarray(s.time))
+                      time=jnp.asarray(s.time), confining=s.cloud_pressure, fields=stirring)
             # Instantaneous limit of the energy loss in multiphase.exchange.
-            specific = GAMMA/(GAMMA-1)*(Th-Tc) + .5*(vh-s.vc)**2
+            specific = GAMMA/(GAMMA-1)*(Th-Tc) + .5*(vh-s.vc)**2 + k
             L[:, 0] = mix*np.asarray(r.grow)*specific*units.luminosity_erg_s
         if np.any(hot) and cooling is not None:
             active = Th > cooling.cutoff*(1+TEMPERATURE_RTOL)
             L[0, 1] = hot*s.volume*rho**2*np.where(active, cooling(Th), 0.)*units.luminosity_erg_s
     # The shell-averaged density is diluted. Use the occupied volume M/rho_cl.
-    cloud_volume = s.cold_U[..., 0]*Tc/p
+    cloud_volume = s.cold_U[..., 0]*Tc/s.cloud_pressure
     L[:, 2] = cold*cloud_volume*units.length_cm**3
     if not np.isfinite(L).all() or np.any(L < 0.):
         raise ValueError("Nonfinite or negative shell luminosity")
@@ -63,7 +84,7 @@ def shell_luminosity(run, *, units, frame=-1, mix_fraction=1., hot_fraction=0.,
     included. See emission for parameter definitions. No projection is made.
     """
     s = snapshot(run, frame, cloud_class="all")
-    return _class_powers(run, s, units, model, mix_fraction, hot_fraction,
+    return _class_powers(run, frame, s, units, model, mix_fraction, hot_fraction,
                          cold_emissivity).sum(axis=0)
 
 
@@ -173,8 +194,10 @@ def emission(run, impact_edges, velocity_edges, *, units, frame=-1, mix_fraction
     emissivity is an extra power per occupied cloud volume in erg/s/cm³.
     mix_velocity weights the hot speed in the mixing layer (0 for cold).
     Each accepts one value or one per shell. The mixing and cold parameters
-    can also vary by (class, shell). sigma_kms is a Gaussian standard
-    deviation, broadcastable to (3, n) in component order (mix, hot, cold).
+    can also vary by (class, shell). Cascade runs include any stirring of
+    the interface and the specific eddy energy lost to condensation.
+    Line widths remain explicit. sigma_kms is a Gaussian standard deviation,
+    broadcastable to (3, n) in component order (mix, hot, cold).
     For user callbacks pass the original Clouds object as model.
 
     Returns luminosity [erg/s per bin] and surface_brightness
@@ -195,7 +218,7 @@ def emission(run, impact_edges, velocity_edges, *, units, frame=-1, mix_fraction
     n = len(s.q)
     w = _parameter(mix_velocity, s.vc.shape, "mix_velocity", 1.)
     sigma = _parameter(sigma_kms, (3, n), "sigma_kms")
-    L = _class_powers(run, s, units, model, mix_fraction, hot_fraction, cold_emissivity)
+    L = _class_powers(run, frame, s, units, model, mix_fraction, hot_fraction, cold_emissivity)
     vh = np.broadcast_to(s.q[:, 1], s.vc.shape)
     speed = units.velocity_kms*np.stack([(1.-w)*s.vc+w*vh, vh, s.vc], axis=1)
     components, aperture, outside_aperture, outside_velocity = _project(

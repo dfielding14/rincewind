@@ -8,6 +8,7 @@ K L. K is included in U[:, 2]. Use consistent units, e.g. g, cm and s.
 from dataclasses import dataclass
 from math import isfinite
 
+import jax
 import jax.numpy as jnp
 
 from . import bounded
@@ -145,6 +146,26 @@ def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
     return inject(energy, length), transfer, change+jnp.diff(F[:, 2])
 
 
+def pressure_limit(before, after, fraction=0.):
+    """Bound the turbulent share of pressure after hydro, returning KL and lost K.
+
+    Supply (grid, U, KL) before and after both stages and the fraction
+    of the local source power in eddies. Equal adiabatic indices imply
+    a maximum principle for the fraction during hydro. Cooling, heating
+    and cloud exchange must be split off before applying this test.
+    """
+    def internal(g, U):
+        return U[:, 2]-U[:, 0]*g.phi-.5*U[:, 1]**2/U[:, 0]
+
+    g0, U0, KL0 = before
+    g, U, KL = after
+    share = jnp.maximum(KL0[:, 0]/internal(g0, U0), fraction)
+    upper = jax.lax.reduce_window(share, 0., jax.lax.max, (5,), (1,), "SAME")
+    energy = jnp.minimum(KL[:, 0], upper*jnp.maximum(internal(g, U), 0.))
+    kept = energy/jnp.where(KL[:, 0] > 0., KL[:, 0], 1.)
+    return jnp.column_stack((energy, kept*KL[:, 1])), KL[:, 0]-energy
+
+
 def links(model, g, U, KL, allowed=None):
     """Specific (heat, k, k L), conductance and caps at interior faces."""
     mass = U[:, 0]
@@ -167,6 +188,20 @@ def links(model, g, U, KL, allowed=None):
     rate = area*u*jnp.minimum(rho[:-1], rho[1:])/jnp.sqrt(3.)
     cap = rate[:, None]*jnp.maximum(y[:-1], y[1:])
     return y, link, cap
+
+
+def powers(model, g, U, KL, allowed=None):
+    """Instantaneous signed powers and caps on all faces in the dt → 0 limit."""
+    y, link, cap = links(model, g, U, KL, allowed)
+    jump = -jnp.diff(y, axis=0)
+    bound = jnp.where(jump != 0., cap/jnp.where(jump != 0., abs(jump), 1.), jnp.inf)
+    rate = jnp.minimum(link, bound.min(axis=1))
+    power = rate[:, None]*jump
+    return dict(turbulent_blocked=jnp.pad(rate == 0., (1, 1), constant_values=True),
+                turbulent_heat_cap=jnp.pad(cap[:, 0], (1, 1)),
+                turbulent_k_cap=jnp.pad(cap[:, 1], (1, 1)),
+                turbulent_power=jnp.pad(power[:, 0], (1, 1)),
+                turbulent_k_power=jnp.pad(power[:, 1], (1, 1)))
 
 
 def step(model, g, U, KL, dt, allowed=None):
