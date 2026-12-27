@@ -194,4 +194,3 @@ def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
     beam = rays.Light(light.path[:, :k], light.radial[:, k:], light.escaped[:k],
                       light.stored, boundary)
     return count, energy, radial, beam, outer[:k], budget
-

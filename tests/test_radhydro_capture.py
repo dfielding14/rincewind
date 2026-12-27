@@ -69,4 +69,3 @@ class CaptureTests(unittest.TestCase):
     def test_no_unassigned_heat(self):
         with self.assertRaisesRegex(ValueError, "slip_heat"):
             Medium(slip_heat=1.)
-

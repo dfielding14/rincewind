@@ -118,4 +118,3 @@ class MediumTests(unittest.TestCase):
 
         static = wind.initial_flow(flow)
         assert_allclose(wind.profile(static)["pressure"], 1.e-10, rtol=2.e-12)
-
