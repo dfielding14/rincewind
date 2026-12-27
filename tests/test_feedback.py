@@ -40,6 +40,15 @@ class WakeTest(unittest.TestCase):
         np.testing.assert_array_equal(Wake().source(1., 1., 0., -1.), 0.)
         np.testing.assert_array_equal(Wake(fraction=0.).source(1., 2., 3., 4.), 0.)
 
+    def test_separate_power_fractions(self):
+        ram = Wake(fraction=.5, shed_fraction=0.)
+        shed = Wake(fraction=0., shed_fraction=1.)
+        self.assertEqual(ram.energy(2., 10., 1.), 1.)
+        self.assertEqual(shed.energy(2., 10., 1.), 20.)
+        # Reversed drag work limits the total power available to eddies.
+        self.assertEqual(shed.energy(2., 10., -1.), 18.)
+        self.assertEqual(ram.energy(2., 10., -1.), 0.)
+
     def test_eddy_drives_comoving_clouds(self):
         wake = Wake()
         K, KL = wake.source(8., 2., 0., 4.)
@@ -53,7 +62,7 @@ class WakeTest(unittest.TestCase):
         np.testing.assert_array_equal(Wake(entrainment=0.).mixing(radius, shear, K/2., KL/K), shear)
 
     def test_parameters(self):
-        for name, bad in (("fraction", 1.01), ("fraction", np.nan),
+        for name, bad in (("fraction", 1.01), ("fraction", np.nan), ("shed_fraction", -.1),
                           ("entrainment", -1.), ("length", 0.), ("length", np.inf)):
             with self.assertRaisesRegex(ValueError, name):
                 Wake(**{name: bad})
