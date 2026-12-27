@@ -6,6 +6,7 @@ collisional equilibrium, keeping elemental abundances as linear factors.
 Optional fine-structure lines use the local density along the path.
 """
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -32,10 +33,11 @@ class Curve(NamedTuple):
     power: jax.Array      # radiated erg cm³/g/s per electron
     neutral: jax.Array    # neutral excitation power divided by rho²
     lines: line_cooling.Lines | None = None
+    bands: jax.Array | None = None  # photons cm³/g/s per electron [T, element, band]
 
 
-@jax.jit
-def _curve(net, knots):
+@partial(jax.jit, static_argnames="spectrum")
+def _curve(net, knots, spectrum=False):
     T = 10.**knots
     at = charge.interval(net.logT, T)
     zero = jnp.zeros((len(T), len(net.weight)))
@@ -51,13 +53,21 @@ def _curve(net, knots):
         partner, target, table = net.neutral_lines
         pairs = N[:, partner]*N[:, target]
         neutral = (pairs*charge.linear(table, at)) @ net.members[target]
-    return Curve(knots, theta, binding, electrons, power, neutral)
+    bands = None
+    if spectrum:
+        def emission(row):
+            i, w, n = row
+            return (net.members.T*n) @ ((1.-w)*net.bands[i]+w*net.bands[i+1])
+        bands = jax.lax.map(emission, (*at, N))
+    return Curve(knots, theta, binding, electrons, power, neutral, bands=bands)
 
 
-def table(net, curve=None, *, lines=False):
+def table(net, curve=None, *, lines=False, spectrum=False):
     """Resolve recombination transitions between the supplied rate knots."""
     if lines and (net.fine_structure is None or curve is not None):
         raise ValueError("capture_lines requires a fine_structure table and per-ion cooling")
+    if spectrum and curve is not None:
+        raise ValueError("interface_light='path' requires per-ion cooling")
     knots = np.asarray(net.logT)
     if curve is not None:
         extra = np.asarray(curve[0])
@@ -65,7 +75,7 @@ def table(net, curve=None, *, lines=False):
     count = np.maximum(1, np.ceil(100*np.diff(knots)).astype(int))
     index = np.r_[0, np.cumsum(count)]
     grid = np.interp(np.arange(index[-1]+1), index, knots)
-    rates = _curve(net, grid)
+    rates = _curve(net, grid, spectrum)
     if lines:
         rates, replacement = line_cooling.prepare(net, rates)
         rates = rates._replace(lines=replacement)
@@ -123,16 +133,11 @@ def _survival(width, left, right, dt, prior, hazard, deterministic):
     return jnp.where((right > 0.) & jnp.isfinite(prior), mean, 0.)
 
 
-def path(energy, rate, first, last, escape=None, deterministic=False):
-    """Elapsed time and expected fraction of energy emitted before escape.
-
-    Both tables run in increasing energy along their last axis. An
-    intervening zero of the loss stalls cooling. The integral starts at
-    the *high* energy end of each interval. No rates are extrapolated.
-    """
+def _intervals(energy, rate, first, last):
+    """Clip a cooling path to its endpoints in specific energy."""
     a, b = energy[..., :-1], energy[..., 1:]
-    start = jnp.maximum(a, last[..., None])
-    stop = jnp.minimum(b, first[..., None])
+    start = jnp.maximum(a, jnp.asarray(last)[..., None])
+    stop = jnp.minimum(b, jnp.asarray(first)[..., None])
     width = jnp.maximum(0., stop-start)
 
     def sample(x):
@@ -145,21 +150,85 @@ def path(energy, rate, first, last, escape=None, deterministic=False):
     # The table cannot describe a radiative descent to that endpoint.
     invalid = ((first <= last) | jnp.any(b < a, -1) | (first > energy[..., -1]) |
                (last < energy[..., 0]) | (last > energy[..., -1]))
+    return width, left, right, dt, invalid
+
+
+def _prior(dt):
+    """Elapsed time at the high end of each energy interval."""
+    prior = jnp.cumsum(dt[..., :0:-1], axis=-1)[..., ::-1]
+    return jnp.concatenate((prior, jnp.zeros_like(dt[..., :1])), axis=-1)
+
+
+def path(energy, rate, first, last, escape=None, deterministic=False):
+    """Elapsed time and expected fraction of energy emitted before escape.
+
+    Both tables run in increasing energy along their last axis. An
+    intervening zero of the loss stalls cooling. The integral starts at
+    the *high* energy end of each interval. No rates are extrapolated.
+    """
+    width, left, right, dt, invalid = _intervals(energy, rate, first, last)
     elapsed = jnp.where(invalid, jnp.inf, dt.sum(-1))
     if escape is None:
         return elapsed, None
-
-    prior = jnp.cumsum(dt[..., :0:-1], axis=-1)[..., ::-1]
-    prior = jnp.concatenate((prior, jnp.zeros_like(dt[..., :1])), axis=-1)
-
-    mean = _survival(width, left, right, dt, prior, escape[..., None], deterministic)
+    mean = _survival(width, left, right, dt, _prior(dt), escape[..., None], deterministic)
     lost = (width*mean).sum(-1)
     release = lost/jnp.where(first > last, first-last, 1.)
     return elapsed, jnp.where(invalid, 0., jnp.clip(release, 0., 1.))
 
 
-def fields(p, opt, s):
-    """Time to reach the cloud kinetic temperature and optional escaped heat."""
+def _centroid(dt, prior, hazard, deterministic):
+    """Shift from the midpoint toward the hot end, exact for constant power."""
+    z = hazard*jnp.where(jnp.isfinite(dt), dt, 0.)
+    if not deterministic:
+        start = hazard*jnp.where(jnp.isfinite(prior), prior, 0.)
+        z = jnp.log1p(z/(1.+start))
+    # For both survival laws z = log(S_hot/S_cold). The centroid
+    # measured from the hot end is 1/z - 1/expm1(z).
+    safe = jnp.maximum(z, 1.e-3)
+    shift = -.5-1./safe-1./jnp.expm1(-safe)
+    return jnp.where(z < 1.e-3, z*(1./12.-z*z/720.), shift)
+
+
+def spectral_weights(energy, rate, first, last, escape=None, deterministic=False, *, returns=True):
+    """Energy fractions at each knot for captured and escaping material.
+
+    Interpolate photons per erg linearly in energy. Captures cool all
+    the way, even if only part of the descent sets the growth time.
+    Leave any energy below a stall unassigned. Escapers weight each
+    interval by its mean survival minus the final return probability.
+    """
+    width, left, right, dt, invalid = _intervals(energy, rate, first, last)
+    prior = _prior(dt)
+    active = ~invalid[..., None] & jnp.isfinite(prior) & (right > 0.)
+    a, b = energy[..., :-1], energy[..., 1:]
+    offset = jnp.maximum(0., jnp.asarray(last)[..., None]-a)
+
+    def assign(amount, norm, shift=0.):
+        w = (offset+(.5+shift)*width)/jnp.where(b > a, b-a, 1.)
+        # At a zero of the power use the yield on the emitting side.
+        w = jnp.where(rate[..., :-1] == 0., 1., jnp.where(rate[..., 1:] == 0., 0., w))
+        w = jnp.clip(w, 0., 1.)
+        q = jnp.where(active, amount, 0.)/jnp.where(norm > 0., norm, 1.)[..., None]
+        zero = jnp.zeros_like(q[..., :1])
+        return jnp.concatenate((q*(1.-w), zero), -1)+jnp.concatenate((zero, q*w), -1)
+
+    full = assign(width, first-last)
+    if escape is None:
+        return full, None
+    elapsed = dt.sum(-1)
+    depth = escape*jnp.where(jnp.isfinite(elapsed), elapsed, 0.)
+    p = jnp.exp(-depth) if deterministic else 1./(1.+depth)
+    p = jnp.where(returns & jnp.isfinite(elapsed), p, 0.)
+    hazard = jnp.asarray(escape)[..., None]
+    mean = _survival(width, left, right, dt, prior, hazard, deterministic)
+    excess = jnp.maximum(mean-p[..., None], 0.)
+    shift = _centroid(dt, prior, hazard, deterministic)*mean/jnp.where(excess > 0., excess, 1.)
+    lost = width*excess
+    return full, assign(lost, lost.sum(-1), jnp.clip(shift, 0., .5))
+
+
+def _mixture(p, opt, s):
+    """Energy, cooling power and abundances along the mixed donor's path."""
     net, model, grid = p.plasma, opt.medium, p.medium.capture
     ni = len(net.weight)
     hot = matter.layers(s.passive_hot, model.layers)[..., :ni].sum(-2)
@@ -200,6 +269,15 @@ def fields(p, opt, s):
     else:
         e = jnp.take_along_axis(energy, jnp.stack((i, i+1), -1), axis=-1)
         last = (1.-w)*e[..., 0]+w*e[..., 1]
+    supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
+    supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
+    return T, supported, first, last, energy, loss/theta, electrons, loss, abundance
+
+
+def fields(p, opt, s):
+    """Time to reach the cloud kinetic temperature and optional escaped heat."""
+    clouds, grid = opt.medium.clouds, p.medium.capture
+    T, supported, first, last, energy, rate, *_ = _mixture(p, opt, s)
     law = clouds.law
     escape = None
     if getattr(law, "partial_cooling", False):
@@ -216,7 +294,7 @@ def fields(p, opt, s):
         cutoff = p.curve[0][0]
         knot = jnp.minimum(jnp.searchsorted(grid.logT, cutoff), len(grid.logT)-1)
         endpoint = jnp.maximum(goal, energy[..., knot])
-    elapsed, release = path(energy, loss/theta, first, endpoint, escape,
+    elapsed, release = path(energy, rate, first, endpoint, escape,
                             getattr(law, "deterministic", False))
     if p.curve is not None:
         stalled = jnp.log10(T) < cutoff-1.e-12
@@ -226,9 +304,40 @@ def fields(p, opt, s):
         if release is not None:
             available = jnp.maximum(first-endpoint, 0.)
             release *= available/jnp.where(first > last, first-last, 1.)
-    supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
-    supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
     rates = dict(inv_capture=jnp.where(supported, s.pressure/jnp.maximum(elapsed, 1.e-30), 0.))
     if release is not None:
         rates["release"] = jnp.where(supported, release, 0.)
     return rates
+
+
+def spectrum(p, opt, s, full=1., partial=0.):
+    """Band photons and unassigned energy for two prompt heat budgets [erg].
+
+    Supply full cooling of condensed gas and partial cooling of escapers
+    separately. Unassigned energy has no accessible trajectory. Radiation
+    outside the transported bands also contributes to the bolometric loss.
+    """
+    bands = p.medium.capture.bands
+    if bands is None:
+        raise ValueError("Build the cooling table with spectrum=True")
+    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s)
+    clouds = opt.medium.clouds
+    law = clouds.law
+    escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None
+    captured, escaped = spectral_weights(E, rate, first, last, escape,
+                                         getattr(law, "deterministic", False), returns=s.inv_cool > 0.)
+    full, partial = jnp.asarray(full), jnp.asarray(partial)
+    heat = full[..., None]*captured
+    if escaped is not None:
+        heat += partial[..., None]*escaped
+    heat = jnp.where(supported[..., None], heat, 0.)
+    # Combine intervals before multiplying by the band table. No array
+    # carries a cell, temperature and frequency axis simultaneously.
+    coeff = heat*(electrons/jnp.where(loss > 0., loss, 1.))
+    if abundance is None:
+        photons = coeff @ bands.sum(1)
+    else:
+        by_element = coeff @ bands.reshape((len(bands), -1))
+        by_element = by_element.reshape((*coeff.shape[:-1], *bands.shape[1:]))
+        photons = (by_element*abundance[..., None]).sum(-2)
+    return photons, jnp.maximum(full+partial-heat.sum(-1), 0.)

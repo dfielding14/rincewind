@@ -9,6 +9,7 @@ import numpy as np
 
 from .. import cascade
 from ..cloud_internal import CloudTurbulence
+from ..cloud_laws import CloudTail, MixingParcel
 from ..clouds import Clouds, retained_fraction, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
@@ -30,6 +31,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
+    interface_light="path" integrates prompt emission along that path.
+    True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
     response gives the weak-wave adjustment time in sound crossings.
@@ -52,7 +55,7 @@ class Medium:
     ambient_dust: float = 0.
     wind_dust: float = 0.
     cloud_dust: float = 1.
-    interface_light: bool = True
+    interface_light: bool | str = True
     implicit: bool = False
     cloud_trace: float = 0.
     scattering: bool = False
@@ -142,6 +145,11 @@ class Medium:
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
         law = None if self.clouds is None else self.clouds.law
+        if self.interface_light not in (True, False, "path"):
+            raise ValueError("Choose True, False or 'path' for interface_light")
+        if self.interface_light == "path" and not (
+                isinstance(law, (CloudTail, MixingParcel)) and capture.enabled(law)):
+            raise ValueError("interface_light='path' requires CloudTail or a MixingParcel cooling path")
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
         if (not 0. <= self.slip_heat <= 1. or
@@ -280,7 +288,8 @@ def setup(model, net, radius, g, curve):
             collisions = ShockLoss(jnp.log10(theta), power)
     path = None
     if clouds is not None and capture.enabled(clouds.law):
-        path = capture.table(net, curve, lines=model.capture_lines)
+        path = capture.table(net, curve, lines=model.capture_lines,
+                             spectrum=model.interface_light == "path")
     return replace(model, dust=None), Setup(radius, grains, material, cie, collisions,
                                           capture=path)
 

@@ -42,6 +42,7 @@ class Ledger(NamedTuple):
     cloud_K: jax.Array | None = None
     volume_credit: jax.Array | None = None  # (P_external-P_cloud) V per layer
     retained_mass: jax.Array | None = None  # surviving launch material
+    photons: jax.Array | None = None  # optional integrated photon counts
 
 
 def _sum_classes(y):
@@ -286,6 +287,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
             return cloud_skin.thermal(skin, C, g, l)
 
     geom = dict(geom)
+    emit = geom.pop("emit", None)
     cell = geom.pop("cell_volume", None)
     K = geom.get("cloud_K")
     original = geom.get("retained_mass")
@@ -482,6 +484,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         captured = G[..., None]*track(hot_donor)
         axes = tuple(range(G.ndim))
         ledger = ledger._replace(received=jnp.stack((shed.sum(axes), captured.sum(axes))))
+    if emit is not None:
+        ledger = ledger._replace(photons=emit(mid, ledger))
     return U+hot, C-remnant, ledger, jnp.max(peak), used
 
 
@@ -502,6 +506,8 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
     empty = empty._replace(volume_credit=geom.get("volume_credit"), retained_mass=geom.get("retained_mass"))
     if track is not None:
         empty = empty._replace(received=jnp.zeros((2, track(U[0, 4:]).size)))
+    if geom.get("emit") is not None:
+        empty = empty._replace(photons=geom["emit"](None, empty))
 
     def advance(state):
         i, elapsed, u, c, total, peak = state
@@ -544,7 +550,7 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
                    skin=None, track=None, cloud_K=None, cloud_density=None, volume_credit=None,
-                   cell_volume=None, retained_mass=None):
+                   cell_volume=None, retained_mass=None, emit=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -576,6 +582,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     An optional linear track(record) selects passive quantities for
     ledger.received[hot or cold, quantity]. It must accept flat records
     from one or all layers. Remnants count as transfer into hot gas.
+    emit(midpoint, ledger) assigns photons to the actual integrated
+    losses at each substep. emit(None, empty_ledger) initializes counts.
 
     Return gas, cold, Ledger and peak fractional change. Reject if peak
     exceeds model.step_fraction or the new states are unphysical.
@@ -598,6 +606,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("Supply interface cooling fields for surface exchange")
     q = _gas(U, volume, phi, KL)
     geom = dict(volume=volume, position=position, temperature=temperature, skin=skin, surface=surface)
+    if emit is not None:
+        geom["emit"] = emit
     if retained_mass is not None:
         R = jnp.asarray(retained_mass)
         if model.sectional:
