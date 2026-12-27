@@ -350,6 +350,7 @@ class Local(NamedTuple):
     temperature_ratio: jax.Array
     shape: jax.Array
     driving_length: jax.Array
+    inv_capture: jax.Array | None = None
 
 
 def sphere_measure(C):
@@ -425,8 +426,9 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     if fields is None:
         return s
     supplied = fields(s)
-    if set(supplied) - {"sigma", "inv_cool", "inv_mix", "inv_cold", "driving_length"}:
-        raise ValueError("Cloud fields must supply sigma, driving_length, inv_cool, inv_mix or inv_cold")
+    allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold", "inv_capture"}
+    if set(supplied) - allowed:
+        raise ValueError(f"Cloud fields must supply one or more of {sorted(allowed)}")
     s = s._replace(**{key: _checked(jnp.broadcast_to(value, M.shape), active)
                       for key, value in supplied.items()})
     tcool = jnp.where(s.inv_cool > 0., 1./jnp.where(s.inv_cool > 0., s.inv_cool, 1.), jnp.inf)

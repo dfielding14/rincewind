@@ -110,6 +110,41 @@ class InterfaceLaw(unittest.TestCase):
         self.assertGreater(r.loss[3], 0.)  # Small escape fraction, still finite.
         self.assertEqual(r.grow[4], 0.)
 
+    def test_capture_changes_probability_at_fixed_supply(self):
+        q, C = spheres([1., 1., 1., 1.])
+        model = replace(self.model, law=MixingParcel(cooling_path=True))
+        fields = lambda s: dict(inv_capture=np.array([0., .02, .18, 1.]),
+                                inv_cool=np.array([1.6, 1.6, 1.6, 0.]))
+        r = rates(q, C, model, None, fields=fields)
+        supply = 2*4*np.pi*.1*np.array([2., 2., 2., 1.])
+        np.testing.assert_allclose(r.grow+r.loss/10., supply)
+        np.testing.assert_allclose(r.grow/supply, [0., .5, .9, 0.])
+        with self.assertRaisesRegex(ValueError, "inv_capture"):
+            rates(q, C, model, None)
+        with self.assertRaisesRegex(ValueError, "cooling_path"):
+            MixingParcel(cooling_path="yes")
+
+    def test_path_to_cloud_floor_distinguishes_identical_mixed_times(self):
+        # Cooling curves of Abruzzo et al. (2022, Fig. 14). Below Tmix
+        # the ratio t_cool(T)/t_cool(Tmix) is max(1/eta, (T/Tmix)^2).
+        model = replace(self.model, law=MixingParcel(cooling_path=True))
+        q, C = spheres([1.])
+        Tc, Tm = model.temperature, 10.*model.temperature
+        for eta in (1., 2., 6., 60.):
+            T = np.unique([Tc, Tm/np.sqrt(eta), Tm])
+            ratio = np.maximum(1./eta, (T/Tm)**2)
+            table = Cooling(T, T**2/((GAMMA-1.)*q[0, 2]*ratio))
+            t = GAMMA*(np.log(10./np.sqrt(eta))/eta+.5*(1.-1./eta))
+            r = rates(q, C, model, table)
+            np.testing.assert_allclose(r.tcool, 1.)
+            np.testing.assert_allclose(r.grow/r.loss, 5./t)
+            np.testing.assert_allclose(r.grow+r.loss/10., 2*4*np.pi*.1*10.**.25)
+        # The table ends before the cloud temperature. The gas can still
+        # enter the layer but cannot condense through the missing interval.
+        r = rates(q, C, model, Cooling.power_law(1., 0., 2.*Tc))
+        self.assertEqual(float(r.grow[0]), 0.)
+        self.assertGreater(float(r.loss[0]), 0.)
+
     def test_high_contrast_turbulent_box(self):
         # George et al., arXiv:2507.20962 Fig. 1c, Mach ~0.5.
         # Cold mass grows at tcool/tcc,sigma=0.01 and shrinks at 0.1.
