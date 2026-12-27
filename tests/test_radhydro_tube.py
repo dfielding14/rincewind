@@ -95,6 +95,36 @@ class OpenLobe(unittest.TestCase):
         self.assertGreater(errors[0], .25)
         self.assertLess(errors[1], .005)
 
+    def test_mark_a_distant_emitting_layer(self):
+        # A thin transparent layer at z=6 in a unit-radius cylinder.
+        # Integrate cos(theta)/distance² from its center to the open end.
+        z = np.r_[0., .5, .75, np.linspace(1., 6., 17), np.linspace(6.0001, 26.0001, 129)]
+        h = 20.00005
+        def pairs(d):
+            area = 2*np.arccos(d/2)-.5*d*np.sqrt(4-d*d)
+            return d*area*h/np.hypot(h, d)**3
+        exact = quad(pairs, 0., 2., epsabs=1.e-13)[0]/(2*np.pi)
+        source = 1.*(z[:-1, None] == 6.)
+        marks = tube.emission_faces(z, source, 1.)
+        for faces in ([.5, .75], [.5, .75, *marks]):
+            p = tube.geometry(z, np.full_like(z, np.pi), np.pi*np.diff(z),
+                              32, radius=1., faces=np.array(faces))
+            light, _ = tube.transport(p, 0*source, source, np.zeros(1))
+            ratio = light.boundary[1, 0]/exact
+            if len(faces) == 2:
+                self.assertGreater(ratio, 3.)
+            else:
+                assert_allclose(ratio, 1., rtol=.01)
+
+    def test_second_mark_for_a_faint_layer(self):
+        z = np.arange(16.)
+        q = np.zeros((15, 2))
+        q[[0, 4, 5], 0] = [100., 49., 48.]
+        q[11, 1] = 3.
+        assert_array_equal(tube.emission_faces(z, q, 1., count=1), [6.])
+        assert_array_equal(tube.emission_faces(z, q, 1.), [6., 12.])
+        assert_array_equal(tube.emission_faces(z, q*0, 1.), [])
+
     def test_absorption_escapes_and_restart(self):
         R = 1.e18
         law = Flared(R, 5*R, omega=np.pi)

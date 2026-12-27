@@ -91,3 +91,22 @@ The [transport tests](../tests/test_radhydro_tube.py) compare the light crossing
 The effect can be much larger for wind light. In a transparent cylinder of constant radius, place a thin emitting layer five radii downstream of the mark. At an open end another twenty radii beyond the layer, the sweep gives 3.6 times the correct illumination. Marking the far edge of the layer reduces the error below 0.1% at 128 angles. A source moving through a fixed set of marks can therefore have a time-dependent error.
 
 For a uniform conical source of height and base radius $R$ feeding a transparent cylinder, integrate the scalar flux $F$ over pairs of source and receiver points. Each source element of luminosity $dQ$ contributes $dQ/(4\pi d^2)$ at separation $d$. Average $F$ over a thin layer just below the open end. For cylinder lengths from $0.5R$ to $20R$, the largest overestimate was 28% with one mark, 4.5% with the three heights in the example and 0.96% with eight evenly spaced marks. This check used 64 angles and 32 source cells. These synthetic problems test specific geometries and optical depths. A swept, partly opaque layer needs its own resolution check.
+
+## Where to mark wind emission
+
+Use an earlier run to locate gas that illuminates a distant part of the wind. For emission from the evolving ions, calculate photons per second in each cell and band.
+
+```python
+from rincewind.radhydro import charge, tube
+
+net = wind.inputs.plasma
+p = wind.profile(end)
+at = charge.interval(net.logT, p["temperature"])
+rates = charge.spectrum(net, at, end.ions*net.weight*p["ne"][:, None])
+extra = tube.emission_faces(wind.grid(end).edge, rates, R)
+marks = np.r_[.5*R, .75*R, extra]
+```
+
+Give `tube_faces=marks` to a fresh run. To target specific energy bands or other emitters, supply their rates. With `count=1`, the helper marks the height enclosing 95% of the exterior light. By default it splits the emission into two regions, minimizing the rate-weighted variance of height within them, and marks each in the same way. A cell counts at its upper face. The outer boundary cannot add another ray family and is excluded.
+
+This rule favors outward propagation from thin layers. It reduces the error in the thin-layer example above to less than 1% with 32 angles. For a moving source, sample several times and check that the marks span its trajectory. A broad source, or a faint source seen through much less opacity, can still require additional marks. Recheck the local field and ion fractions with the new heights.
