@@ -79,7 +79,7 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
     gas, cold, ledger, peak = exchange_cells(
         U[:, :4], C, volume, potential(r, *gravity), dt, model, cooling,
         position=r, time=time, KL=KL, wake=wake, confinement=confinement, **moments)
-    cold = pack_moments(cold, model, ledger)
+    cold = pack_moments(cold, model, ledger._asdict())
     G, L = _sum_classes(ledger.grow), _sum_classes(ledger.loss)
     tally = Transfer(ledger.hot, G, L, _sum_classes(ledger.drag), _sum_classes(ledger.radiation),
                      _sum_classes(ledger.remnant[..., 0]), _sum_classes(ledger.remnant[..., 4]),

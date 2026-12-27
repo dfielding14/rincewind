@@ -9,10 +9,12 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from rincewind.cascade import Cascade
+from rincewind.cloud_laws import CloudTail
 from rincewind.cloud_sources import CP, exchange_cells
 from rincewind.clouds import Clouds, Exchange, Sizes, local, sphere_measure
 from rincewind.emission import shell_luminosity
 from rincewind.observables import Units
+from rincewind.population import Sectional
 from rincewind.radhydro import CloudSeed, Medium, Wind, hydrogen
 from rincewind.wind import simulate
 
@@ -144,3 +146,81 @@ class RetainedMass(unittest.TestCase):
         sphere = 4.*np.pi*q["cloud_radius"]**2*c[..., 4]
         shape = state.medium.surface/sphere_measure(c)
         assert_allclose(q["interface_area"], sphere*law.mixing_area(fraction, shape))
+
+
+class SectionalRetention(unittest.TestCase):
+    def test_pressure_on_the_rebinned_heads(self):
+        sizes = Sizes([1.], [1.]).resolve_velocity([.96])
+        model = Clouds(0., 0., sizes, 1., law=CloudTail(stretch=0.),
+                       population=Sectional(), f_mix=0., f_cool=0.)
+        # Both clouds start below the bin edge. Pressure on the combined
+        # head accelerates them across it. Compare to a single pooled cloud stream.
+        def row(v):
+            return [1., v, CP+.5*v**2, 0., 1.]
+
+        c = jnp.array([[row(.9)], [row(.95)]])
+        hot = jnp.array([[10., 100., 650., 0.]])
+
+        def step(model, c, R):
+            return exchange_cells(hot, c, jnp.array([10.]), 0., .02, model, retained_mass=R)
+
+        u, after, b, peak = step(model, c, jnp.array([[.1], [.7]]))
+        fixed = replace(model, mass=1., population="fixed")
+        gas, pooled, single, _ = step(fixed, 2.*jnp.array([row(.925)]), jnp.array([.8]))
+        self.assertLess(peak, model.step_fraction)
+        self.assertGreater(b.projection_loss[0], 0.)
+        self.assertGreater(single.drag[0], 0.)
+        assert_array_equal(after[0], 0.)
+        assert_allclose(after[1], pooled, rtol=1.e-14)
+        assert_allclose(u, gas, rtol=1.e-14)
+        assert_allclose(b.retained_mass[:, 0], [0., .8])
+        # Pooling alone would hide a negative original inventory.
+        _, _, _, bad = step(model, c, jnp.array([[-.1], [.9]]))
+        self.assertFalse(np.isfinite(bad))
+
+    def test_split_and_merge_with_unequal_retention(self):
+        sizes = Sizes([.5, 1., 2.], [0., 1., 0.]).resolve_velocity([0.])
+        model = Clouds(0., 0., sizes, 1., law="cloud-tail", f_mix=0., f_cool=0., c_drag=0.,
+                       population=Sectional(fragment_efficiency=.7, stick_probability=.9))
+        # An ordinary passive equals the retained mass if hot exchange is off.
+        c = jnp.zeros((6, 1, 6)).at[2, 0].set(jnp.array([1., -1., CP+.5, 0., 1., .1]))
+        c = c.at[3, 0].set(jnp.array([1., 1., CP+.5, 0., 1., .7]))
+        hot = jnp.array([[10., 0., 150., 0., 0.]])
+        _, after, b, peak = exchange_cells(hot, c, jnp.array([10.]), 0., .005, model,
+                                           retained_mass=c[..., -1], surface=sphere_measure(c))
+        self.assertLess(peak, model.step_fraction)
+        self.assertGreater(b.fragment[0], 0.)
+        self.assertGreater(b.coagulate[0], 0.)
+        self.assertGreater(b.collision_loss[0], 0.)
+        self.assertGreater(after[:2, :, 0].sum(), 0.)
+        self.assertGreater(after[4:, :, 0].sum(), 0.)
+        self.assertTrue(np.all(b.surface >= sphere_measure(after)))
+        assert_allclose(after[..., 0].sum(), 2., rtol=1.e-14)
+        assert_allclose(b.retained_mass.sum(), .8, rtol=1.e-14)
+        assert_allclose(b.retained_mass, after[..., -1], rtol=1.e-14)
+
+    def test_cloud_tail_with_layered_chemistry_and_fragmentation(self):
+        radius = 1.e18
+        sizes = Sizes([5.e28, 1.e29], [0., 1.]).resolve_velocity([100.])
+        clouds = Clouds(0., 0., sizes, 7.e11, law=CloudTail(cooling_fraction=.98),
+                        population=Sectional(fragment_efficiency=.5))
+        medium = Medium(clouds=clouds, layers=2, exchange_depth=.2, slip_heat=1.)
+        wind = Wind([0., radius, 2.*radius], radius, hydrogen(), medium=medium, self_light=False)
+        seed = CloudSeed([[0.], [0.], [1.e-26], [0.]])
+        start = wind.initial(.2, 2.e6, 1.e7, clouds=seed)
+        end = wind.advance(start, 1.e9)
+        t = wind.transfers(end)
+        for key in ("growth", "shedding", "splits"):
+            self.assertGreater(t[key], 0.)
+        c, R = end.medium.cold, end.medium.retained_mass
+        self.assertGreater(R[1].sum(), 0.)  # Fast daughters
+        self.assertLess(R.sum(), start.medium.retained_mass.sum())
+        self.assertTrue(np.all((0. <= R) & (R <= c[..., 0])))
+        self.assertGreater((c[..., 0]-R).sum(), 0.)
+        self.assertTrue(np.all(end.medium.surface >= sphere_measure(c)))
+        q = wind.phases(end)
+        assert_allclose(q["elements"][..., 0], q["mass"], rtol=2.e-12)
+        self.assertTrue(np.all(q["temperature"][q["mass"] > 0.] > 0.))
+        residual = wind.residuals(end)
+        for i, key in enumerate(("mass", "momentum", "energy")):
+            assert_allclose(residual[key]/start.initial[i], 0., atol=2.e-12)

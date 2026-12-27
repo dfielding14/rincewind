@@ -204,8 +204,8 @@ class Clouds:
                 raise ValueError(f"Cloud {kind} must be a built-in name or a callable")
         if self.law is fb22:
             object.__setattr__(self, "law", "fb22")
-        if self.retained_mass and self.population != "fixed":
-            raise ValueError("Retained cloud mass requires a fixed population")
+        if self.retained_mass and not (self.sectional or self.population == "fixed"):
+            raise ValueError("Retained cloud mass requires a fixed population or sectional bins")
         if self.stretching and not (self.sectional or self.population == "fixed"):
             raise ValueError("Evolving area requires 'fixed' or a sectional population")
         if self.sectional:
@@ -407,19 +407,22 @@ def _moments(model):
 
 
 def pack_moments(C, model, state=None):
-    """Append the cold-only inventories from state or initialize fresh clouds."""
-    values = [seed(C) if state is None else getattr(state, key)
+    """Append cold-only inventories from a mapping or initialize fresh clouds."""
+    values = [seed(C) if state is None else state[key]
               for key, seed in _moments(model).items()]
     return jnp.concatenate((C, jnp.stack(values, axis=-1)), axis=-1) if values else C
 
 
-def split_moments(C, model):
-    """Separate transport columns from the mass, count and material record."""
+def split_moments(C, model, *, projected=False):
+    """Separate moment columns. After projection enforce the new sphere area."""
     fields = _moments(model)
     width = C.shape[-1]-len(fields)
     if width < 5:
         raise ValueError("Cold transport state lacks required cloud inventories")
-    return C[..., :width], {key: C[..., i] for i, key in enumerate(fields, width)}
+    moments = {key: C[..., i] for i, key in enumerate(fields, width)}
+    if projected and model.stretching:
+        moments["surface"] = jnp.maximum(moments["surface"], sphere_measure(C))
+    return C[..., :width], moments
 
 
 def retained_fraction(C, retained_mass):
