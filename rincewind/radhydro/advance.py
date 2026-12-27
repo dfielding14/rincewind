@@ -7,6 +7,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from .. import flux_memory
 from ..physics import GAMMA
 from . import coupling, gas, material, multifluid, rays, reactions, tube
 
@@ -134,6 +135,8 @@ def trial(p, opt, s, dt):
         floor_heat += heat
         change = jnp.maximum(change, peak*opt.change)
         good &= ok
+        if extra.J.shape[1]:
+            good &= jnp.all(jnp.isfinite(extra.J))
     good &= s.time+dt > s.time
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
@@ -171,7 +174,10 @@ def integrate(p, opt, start, stop, limit):
         if p.mesh is not None:
             w = material.speeds(p.mesh, g, s.U)
             relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
-        wave = relative+jnp.sqrt(GAMMA*pressure/rho)
+        sound = jnp.sqrt(GAMMA*pressure/rho)
+        if s.medium is not None and s.medium.J.shape[1]:
+            sound *= flux_memory.SIGNAL
+        wave = relative+sound
         crossing = jnp.min(width/wave)
         mass, power, _ = forcing(p.history, s.time)
         speed = jnp.sqrt(2*power/jnp.maximum(mass, 1.e-30))

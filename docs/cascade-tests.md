@@ -135,6 +135,8 @@ Each line joins a pair of 512-cell winds. Solid symbols enable radial mixing wit
 
 ## A stirred upstream wind
 
+These runs use instantaneous radial diffusion. For an alternative that accounts for the time taken by an eddy to carry heat, see the [flux relaxation tests](flux-memory.md#measure-the-upstream-response).
+
 In a supersonic outflow with no eddies upstream of a cloud source, the turbulent heat and energy fluxes across an aligned source edge vanish. Once the **stars** stir the upstream gas, the restriction based on the smaller neighbor speed no longer insulates the boundary. In the steady, constant-coefficient advection–diffusion equation, a small disturbance applied at $r_c$ decays upstream as $\exp[(r-r_c)v/D]$. A speed cap on the *magnitude* of the flux leaves this small-amplitude behavior intact.
 
 Compare winds with and without clouds at the same stellar stirring, radial diffusivity and $A=0.0015$. The cloud injection still starts at $2R$. Use the high-stirring parameters of the pressure test above and a cold rate of $0.05\dot M_\star$ to keep the clouds dilute. At $20R/v_*$ the gas Mach number based on total stress exceeds 1.6 from $1.25R$ through the outer boundary.

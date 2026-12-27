@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import cascade, radial
+from . import cascade, flux_memory, radial
 from .physics import GAMMA, potential
 
 
@@ -24,7 +24,7 @@ def initial(state, src, model, mdot, pdot, power, clouds):
     free = max(0., power-.5*pdot**2/mdot) if mdot else 0.
     drive = (model.fraction*free/mdot)*src[:, 0] if mdot else src[:, 0]
     src = jnp.column_stack((src, cascade.inject(drive, model.length, separate=model.separate_wakes)))
-    columns = model.width + (3 if clouds is None else 5)
+    columns = model.width + model.flux_width + (3 if clouds is None else 5)
     return state._replace(U=jnp.pad(state.U, ((0, 0), (0, columns))), out=jnp.zeros(6)), src
 
 
@@ -50,9 +50,10 @@ def advect(U, mid, final, x, trial, xn, src, F, G, gravity, geometry, reservoir,
     g, h = grid(x, gravity, geometry), grid(trial, gravity, geometry)
     end = grid(xn, gravity, geometry)
     opts = dict(faces=True, reservoir=reservoir is not None)
-    work = 4+model.width
+    start = 4+model.width
+    work = start+model.flux_width
     before = eddies(U, model)
-    drive = .5*src[:, 4:work]
+    drive = .5*src[:, 4:start]
     KL = before+drive
     a, left, w = cascade.advect(g, U, KL, F[:, 0], 1., h.volume, **opts)
     # Added mass dilutes specific k without compressing the eddies.
@@ -61,7 +62,11 @@ def advect(U, mid, final, x, trial, xn, src, F, G, gravity, geometry, reservoir,
                                   original, added_mass=src[:, 0], **opts)
     b, loss = cascade.pressure_limit((g, U, before), (end, final, b+drive),
                                      jnp.where(src[:, 4] > 0., model.fraction, 0.))
-    state = jnp.column_stack((final, b, U[:, work]+.5*(w+z), U[:, work+1:]))
+    J = U[:, start:work]
+    if model.flux_memory:
+        J = flux_memory.advect(J, U[:, 0], mid[:, 0], F[:, 0], G[:, 0], src[:, 0])
+        J = flux_memory.pressure_limit(J, b, loss)
+    state = jnp.column_stack((final, b, J, U[:, work]+.5*(w+z), U[:, work+1:]))
     return state.at[:, -1].add(loss), .5*(left+right)
 
 
@@ -71,12 +76,19 @@ def mix(U, x, dt, gravity, model, geometry):
     mass, mom, energy, _ = U[:, :4].T
     KL = eddies(U, model)
     heat = energy - mass*g.phi - .5*mom**2/mass - cascade.energy(KL)
-    gas, KL, H, lost = cascade.step(model, g, U, KL, dt)
-    gas = gas.at[:, 4:4+model.width].set(KL).at[:, 5+model.width].add(lost)
+    start = 4+model.width
+    work = start+model.flux_width
+    if model.flux_memory:
+        gas, KL, J, H, lost = flux_memory.step(model, g, U, KL, U[:, start:work], dt)
+        gas = gas.at[:, start:work].set(J)
+    else:
+        gas, KL, H, lost = cascade.step(model, g, U, KL, dt)
+    gas = gas.at[:, 4:start].set(KL).at[:, work+1].add(lost)
     return gas, (lost-jnp.diff(H[:, 0]))/heat, H.sum(axis=1)
 
 
 _powers = jax.jit(cascade.powers, static_argnames=("model",))
+_relaxed = jax.jit(flux_memory.powers, static_argnames=("model",))
 
 
 def snapshot(state, q, model, drive, gravity, geometry):
@@ -89,10 +101,13 @@ def snapshot(state, q, model, drive, gravity, geometry):
     pressure = (GAMMA-1)*q[:, 0]*k
     gas = q.copy()
     gas[:, 2] -= pressure
-    work = 4+model.width
+    start = 4+model.width
+    work = start+model.flux_width
     wakes, dropout = (0., 0.) if U.shape[1] == work+3 else U[:, -3:-1].sum(axis=0)
     extra = {}
-    if model.mixing:
+    if model.flux_memory:
+        extra = jax.device_get(_relaxed(model, grid(state.x, gravity, geometry), U, KL, U[:, start:work]))
+    elif model.mixing:
         extra = jax.device_get(_powers(model, grid(state.x, gravity, geometry), U, KL))
     if model.separate_wakes:
         for i, name in enumerate(("stellar", "wake")):

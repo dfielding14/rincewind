@@ -312,6 +312,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         parameters = vars(model).copy()
         if not model.separate_wakes:
             parameters.pop("separate_wakes")
+        if not model.flux_memory:
+            parameters.pop("flux_memory")
         result.update(turbulence_parameters=np.array(list(parameters.values())),
                       turbulence_names=np.array(list(parameters)), shell_cells=shell_cells,
                       turbulent_residual=balance-balance[0])

@@ -171,6 +171,7 @@ class Components(NamedTuple):
     cloud_out: jax.Array
     surface: jax.Array      # cloud surface times density^(2/3) / (36π)^(1/3)
     dust_budget: jax.Array  # [transfer, diffuse or cloud, graphite or silicate], g
+    J: jax.Array            # signed turbulent flux moments, zero columns if disabled
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
 
 
@@ -287,10 +288,11 @@ def initial(p, model, U, populations, T, cloud, eddies):
     surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
     bands = len(net.photon)
     entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
+    J = jnp.zeros((n, 0 if model.turbulence is None else model.turbulence.flux_width))
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
-                       surface, jnp.zeros((entries, 2, 2)), Kcloud)
+                       surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
     if Kcloud is not None:
         extra = record(extra, internal_seed=Kcloud)
     if setup.grains is not None:

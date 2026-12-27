@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import budgets as moving_budgets, cold_flow, stirred
+from . import budgets as moving_budgets, cold_flow, flux_memory, stirred
 from .advance import State, THERMAL_LIMIT, THERMAL_TARGET, _split_step, face_budgets, valid, wave_limits
 from .cascade import Cascade
 from .clouds import Clouds, Sizes, sphere_measure
@@ -90,8 +90,11 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
     if not resolved:
         tally = jax.tree.map(lambda a: a.sum(0), tally)
     if KL is not None:
+        J = U[:, 4+turbulence.width:-5]
+        if turbulence.flux_memory:
+            J = flux_memory.exchange(J, U[:, 0], gas[:, 0], G, L)
         # Work, drag heat, wake injection, dropout and limiter heat.
-        gas = jnp.column_stack((gas, ledger.KL, U[:, -5:-3],
+        gas = jnp.column_stack((gas, ledger.KL, J, U[:, -5:-3],
                                 U[:, -3]+_sum_classes(ledger.wake_energy),
                                 U[:, -2]+_sum_classes(ledger.dropout), U[:, -1]))
     elif U.shape[1] > 4:
@@ -117,7 +120,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
         probes = None if s.moving is None else s.moving.faces
         q = primitives(s.U, s.x, gravity, geometry)
         w, horizon, move = motion(s.t, s.x, q, **stirred.shell_options(s.U, s.x, turbulence, geometry))
-        limits = jnp.minimum(wave_limits(q, s.x, w, cfl), s.caps)
+        limits = jnp.minimum(wave_limits(q, s.x, w, cfl, turbulence), s.caps)
         if vmax:
             limits = limits.at[0].min(cfl*(s.x[1]-s.x[0])/vmax)
         if model.mdot:

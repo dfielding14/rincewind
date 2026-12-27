@@ -5,7 +5,7 @@ from collections import namedtuple
 import jax
 import jax.numpy as jnp
 
-from . import budgets, material_shell, stirred
+from . import budgets, flux_memory, material_shell, stirred
 from .cascade import Cascade
 from .history import record
 from .mesh import shell_bounds
@@ -198,10 +198,13 @@ def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probe
     return (*result, measured, *edges)
 
 
-def wave_limits(q, x, w, cfl):
-    """Sound crossing time including gas motion relative to both faces."""
+def wave_limits(q, x, w, cfl, turbulence=None):
+    """Wave crossing time including gas motion relative to both faces."""
     rho, v, p, _ = q.T
-    signal = jnp.sqrt(GAMMA*p/rho) + jnp.maximum(abs(v-w[1:]), abs(v-w[:-1]))
+    sound = jnp.sqrt(GAMMA*p/rho)
+    if isinstance(turbulence, Cascade) and turbulence.flux_memory:
+        sound *= flux_memory.SIGNAL
+    signal = sound + jnp.maximum(abs(v-w[1:]), abs(v-w[:-1]))
     return cfl*jnp.diff(x)/signal
 
 
@@ -250,7 +253,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         q = primitives(U, x, gravity, geometry)
         w, horizon, move, *pair = motion(t, x, q, **stirred.shell_options(U, x, turbulence, geometry))
         can_subcycle = fits and not pair
-        limits = jnp.minimum(wave_limits(q, x, w, cfl), state.caps)
+        limits = jnp.minimum(wave_limits(q, x, w, cfl, turbulence), state.caps)
         if vmax:
             limits = limits.at[0].min(cfl*(x[1]-x[0])/vmax)
         short = limits.min()
