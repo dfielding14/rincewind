@@ -79,7 +79,7 @@ def photo(net, flux):
     return (flux @ (net.sigma-net.double).T, flux @ net.double.T)
 
 
-def advance(net, x, ne, at, light, dt, extra=None):
+def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False):
     ion, auger = light
     up = ne[:, None]*linear(net.impact, at) + ion
     down = ne[:, None]*linear(net.alpha, at)
@@ -87,6 +87,11 @@ def advance(net, x, ne, at, light, dt, extra=None):
         up = up+extra[0]
         down = down+extra[1]
     result = solve(x, up, down, auger, dt)
+    if depleted:
+        # Preserve the number of nuclei still in the gas phase.
+        total = result @ net.members
+        ratio = (x @ net.members) / jnp.where(total > 0., total, 1.)
+        return result * ratio[:, net.element]
     return result / (result @ net.members)[:, net.element]
 
 
@@ -117,13 +122,13 @@ def equilibrium(net, temperature, nH, flux):
     return fractions(.5*(lo+hi))
 
 
-def at_pressure(net, density, pressure, x, light, extra=None):
+def at_pressure(net, density, pressure, x, light, extra=None, *, depleted=False):
     """Equilibrium at the hydro pressure, with an ion-dependent particle count.
 
     Use fixed-point steps near the root. Bisect when the estimate crosses a
     bracket or iteration is slow, e.g. at the H recombination temperature.
     """
-    n = density*net.nuclei.sum()
+    n = density*((x @ net.weight) if depleted else net.nuclei.sum())
     first = density*(x @ net.electrons)
     zero = jnp.zeros_like(n)
     maximum = density*net.electrons.sum()
@@ -132,7 +137,8 @@ def at_pressure(net, density, pressure, x, light, extra=None):
         i, lo, hi, ne, _, _ = y
         T = pressure/(K_B*(ne+n))
         at = interval(net.logT, T)
-        new = advance(net, x, jnp.maximum(ne, n*1.e-30), at, light, STEADY, extra)
+        new = advance(net, x, jnp.maximum(ne, n*1.e-30), at, light, STEADY, extra,
+                      depleted=depleted)
         guess = density*(new @ net.electrons)
         # Resolve the relative electron count even in mostly neutral gas.
         scale = jnp.clip(jnp.maximum(guess, ne), 1.e-12*n, n)
