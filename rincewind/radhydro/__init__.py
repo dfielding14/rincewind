@@ -11,3 +11,4 @@ from .support import cloud_checks
 from .stripped import StrippedGas
 from .ratios import MixingRatios
 from .occupied import Displacement
+from .stress import WakeStress

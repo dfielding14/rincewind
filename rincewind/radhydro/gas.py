@@ -9,7 +9,7 @@ from .. import radial
 from ..geometry import Flared, Fluted, Tabulated
 from ..physics import GAMMA
 from ..riemann import primitive
-from . import occupied
+from . import occupied, stress
 
 
 class Grid(NamedTuple):
@@ -79,7 +79,8 @@ def sink_state(g, q, face):
     # a small sink. Limit the first log slope with the next, and keep the
     # same kinetic energy bound as the interior reconstruction.
     x = q[:3, :3]
-    sound = jnp.sqrt(GAMMA*x[:, 2]/x[:, 0])
+    index = q[:3, 5] if q.shape[1] > 4 else GAMMA
+    sound = jnp.sqrt(index*x[:, 2]/x[:, 0])
     fast = jnp.all(x[:2, 1] < -sound[:2]) & (x[2, 1] < 0.)
     y = jnp.where(fast, abs(x), 1.)
     r = g.center[:3]
@@ -94,10 +95,16 @@ def sink_state(g, q, face):
     return jnp.where(fast, sink, face)
 
 
-def reconstruct(g, U, reservoir=None, H=None):
+def reconstruct(g, U, reservoir=None, H=None, tensor=None):
     """Face states and integrated pressure force in a cell."""
     q = primitive_gas(g, U)
+    if tensor is not None:
+        pressure, ratio, index = tensor
+        q = q.at[:, 2].set(pressure)
     offset, dphi, balanced = radial.halo_offsets(q, g.phi, g.face_phi)
+    if tensor is not None:
+        q = jnp.column_stack((q, ratio, index))
+        offset = jnp.pad(offset, ((0, 0), (0, 0), (0, 2)))
     if H is None:
         left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
     else:
@@ -117,11 +124,16 @@ def reconstruct(g, U, reservoir=None, H=None):
              - g.area[:-1]*(q[:, 2]+offset[0, :, 2]))
     moment = 2*g.volume-g.center*jnp.diff(g.area) if g.moment is None else g.moment
     force += dp*moment
-    return left, right, force, q, dphi, balanced
+    if tensor is not None:
+        # The wall feels the transverse stress P_t = (3 P_trace - P_x)/2.
+        dr = (right[:, 4]-left[:, 4])/jnp.diff(g.edge)
+        force += 1.5*((ratio-1.)*(pressure*jnp.diff(g.area)+dp*moment)
+                      +pressure*dr*moment)
+    return left, right, force, q[:, :4], dphi, balanced
 
 
-def fluxes(g, U, reservoir=None, H=None):
-    left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir, H)
+def fluxes(g, U, reservoir=None, H=None, tensor=None):
+    left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir, H, tensor)
     F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
                            g.face_phi, reservoir)
     gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)
@@ -129,7 +141,8 @@ def fluxes(g, U, reservoir=None, H=None):
     # all the heat. Use the actual flux of potential energy where both
     # faces pass gas in the direction of the supersonic cell velocity.
     v = q[:, 1]
-    fast = ((q[:, 0]*v*v > GAMMA*q[:, 2])
+    index = GAMMA if tensor is None else tensor[2]
+    fast = ((q[:, 0]*v*v > index*q[:, 2])
             & (F[:-1, 0]*v > 0.) & (F[1:, 0]*v > 0.))
     work = F[:-1, 0]*dphi[0] - F[1:, 0]*dphi[1]
     gravity = jnp.where(fast, work/jnp.where(fast, v, 1.), gravity)
@@ -164,7 +177,7 @@ def advect(g, net, ions, mass, flow, dt, reservoir=None, *, normalize=None):
 
 
 def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None,
-         reservoir=None, *, carriers=None, stages=False, tally=None, streams=None):
+         reservoir=None, *, carriers=None, stages=False, tally=None, streams=None, wake=None):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
     Ions hold shell mass times fraction within each element. The fifth
@@ -175,19 +188,34 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
     flux and injection fractions of ions plus grains. Return the intermediate
     grid, gas and both mass fluxes when advecting additional invariants.
     If supplied, append the RK integral of tally(source, flux) for passives.
+    With wake=(KL, axial_fraction), use directional pressures in both
+    stages and append the new wake state and eddy exports to stages.
     """
-    def stage(g, u, populations, original=None):
-        H, proxy = None, u
+    initial = None if wake is None else stress.tensor(grid, U, *wake)
+
+    def stage(g, u, populations, original=None, previous=None):
+        kw = {}
+        if wake is not None:
+            kl, axial = wake if original is None else previous[:2]
+            kw["tensor"] = initial if original is None else stress.tensor(g, u, kl, axial)
+        proxy = u
         if streams is not None:
             H = streams[0] if original is None else streams[1](g)
             proxy = u.at[:, 2].add(H)
+            kw["H"] = H
         if move is None:
             h, valid = g, True
-            F, force = fluxes(g, proxy, reservoir, H)
-        elif H is not None:
-            h, F, force, valid = move(g, proxy, dt, original, H=H)
+            F, force = fluxes(g, proxy, reservoir, **kw)
         else:
-            h, F, force, valid = move(g, u, dt, original)
+            h, F, force, valid = move(g, proxy, dt, original, **kw)
+        eddies = None
+        if wake is not None:
+            ref, start = initial[0], None
+            if original is not None:
+                ref = previous[3]
+                start = grid, U[:, 0]+dt*mass_rate*g.source, *wake, initial[0]
+            F, eddies = stress.advect(g, u[:, 0], kl, axial, ref, h, F, dt, start,
+                                      reservoir=reservoir is not None)
         source = g.source[:, None] * jnp.array([mass_rate, 0., power, mass_rate])
         source = source.at[:, 2].add(source[:, 0]*g.phi)
         if carriers is None:
@@ -214,12 +242,13 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
                                  jnp.append(F[-1], exported[-1] @ net.binding)))
         rates = None if tally is None else tally(j, J)
         return (h, valid, u + dt*(F[:-1]-F[1:]+s),
-                populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost, F[:, 0], rates)
+                populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost, F[:, 0], rates, eddies)
 
-    g, first, a, x, src, out, boost, f, rates = stage(grid, U, ions)
-    h, second, b, y, src2, out2, boost2, f2, rates2 = stage(g, a, x, grid)
+    g, first, a, x, src, out, boost, f, rates, s1 = stage(grid, U, ions)
+    h, second, b, y, src2, out2, boost2, f2, rates2, s2 = stage(g, a, x, grid, s1)
     result = (h, first & second, .5*(U+b), .5*(ions+y),
               .5*dt*(src+src2), .5*dt*(out+out2), .5*dt*(boost+boost2))
     if stages:
-        result += ((g, a, f, f2),)
+        extra = () if wake is None else (s2[0], s2[1], .5*(s1[2]+s2[2]))
+        result += ((g, a, f, f2, *extra),)
     return result if tally is None else (*result, .5*dt*(rates+rates2))

@@ -14,12 +14,13 @@ from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import buoyancy, capture, charge, coupling, grain_budget, matter, occupied, response, trapping
+from .stress import WakeStress
 from .stripped import Budget, StrippedGas
 
 
 @dataclass(frozen=True)
 class Medium:
-    """Pressure-confined clouds, isotropic eddies and comoving grains.
+    """Pressure-confined clouds, turbulent eddies and comoving grains.
 
     Layers gives the count or relative cloud mass fractions, center first.
     For integer counts, thin outer layers resolve the illuminated skin.
@@ -37,6 +38,7 @@ class Medium:
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
     displacement gives gas and clouds complementary volumes at common
     pressure and requires an effective viscosity in cm²/s.
+    stress splits diffuse wake energy into axial and transverse motions.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -64,8 +66,12 @@ class Medium:
     stripped: StrippedGas | None = None
     line_width: float | None = None
     displacement: occupied.Displacement | None = None
+    stress: WakeStress | None = None
 
     def __post_init__(self):
+        if self.stress is not None:
+            if self.turbulence is None or not self.turbulence.separate_wakes:
+                raise ValueError("Wake stress requires separate_wakes=True")
         if self.response is not None:
             if not 0. < self.response < np.inf:
                 raise ValueError("Choose a positive finite cloud response time in sound crossings")
@@ -78,7 +84,7 @@ class Medium:
                 raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
             if self.clouds is None or self.exchange_depth != 1.:
                 raise ValueError("Displacement requires whole clouds")
-            if getattr(self, "stress", None) is not None:
+            if self.stress is not None:
                 raise ValueError("Displacement requires isotropic pressure support")
             if self.turbulence is not None and self.turbulence.flux_memory:
                 raise ValueError("Flux memory is unstable with displacement. Use diffusive mixing")
@@ -219,6 +225,7 @@ class Components(NamedTuple):
     stripped: jax.Array | None = None  # cumulative transfers by parent
     cloud_V: jax.Array | None = None   # actual volume per stream, shell and layer [cm³]
     viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
+    axial: jax.Array | None = None     # axial energy fraction of the diffuse wake
 
 
 def record(medium, **values):
@@ -344,6 +351,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
+    if model.stress is not None and model.stress.return_time:
+        extra = extra._replace(axial=jnp.full(n, 1./3.))
     if Kcloud is not None:
         extra = record(extra, internal_seed=Kcloud)
     if model.response is not None:

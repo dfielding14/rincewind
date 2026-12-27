@@ -317,9 +317,17 @@ class Wind:
             if KL.shape[1] == 4:
                 other["k_stellar"], other["length_stellar"] = cascade.fields(mass, KL[:, :2])
                 other["k_wake"], other["length_wake"] = cascade.fields(mass, KL[:, 2:])
+            if state.medium.axial is not None:
+                f = other["wake_axial_fraction"] = state.medium.axial
+                base = 2.*other["k_stellar"]/3.
+                for direction, coefficient in (("axial", 2.*f), ("transverse", 1.-f)):
+                    variance = base+coefficient*other["k_wake"]
+                    other["sigma_"+direction] = variance**.5
+                    other["pressure_"+direction] = p+rho*variance
             if state.medium.J.shape[1]:
                 model = self.options.medium.turbulence
-                other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J))
+                other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J,
+                                                axial=state.medium.axial))
         ne, T = charge.thermal(net, rho, p, x, depleted=state.medium is not None)
         return jax.device_get(dict(radius=g.center, density=rho, velocity=v, pressure=p,
                                    temperature=T, wind=tracer, ne=ne, nH=rho*net.nuclei[0],
@@ -458,6 +466,7 @@ class Wind:
                 model = self.options.medium
                 optional = dict(cloud_K=model.internal, stripped=model.stripped,
                                 cloud_V=model.response, viscous_heat=model.displacement)
+                optional["axial"] = model.stress if model.stress and model.stress.return_time else None
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)
