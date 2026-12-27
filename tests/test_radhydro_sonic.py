@@ -1,6 +1,7 @@
 """Check the cgs inflow against the steady Euler equations and an independent H balance."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -96,3 +97,14 @@ class SonicInflow(unittest.TestCase):
     def test_short_halo(self):
         with self.assertRaisesRegex(ValueError, "Bernoulli|sonic point"):
             cooling_flow(INNER, OUTER, VC, .99*OUTER, hydrogen(), solar_cooling())
+
+    def test_unresolved_cooling_peak(self):
+        # A cubic interpolant can go negative despite positive inputs.
+        def narrow_peak(net, T):
+            loss = np.ones_like(T)
+            loss[3] = 100.
+            return K_B*T/M_H, loss
+
+        with patch("rincewind.radhydro.inflow._cie", narrow_peak):
+            with self.assertRaisesRegex(ValueError, "between temperature samples"):
+                cooling_flow(INNER, OUTER, VC, 20*PC, hydrogen())
