@@ -12,7 +12,7 @@ from numpy.testing import assert_allclose
 from dust_inputs import plasma
 from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
-from rincewind.radhydro import CloudSeed, Medium, Wind, capture, hydrogen, interface
+from rincewind.radhydro import CloudSeed, Medium, StrippedGas, Wind, capture, hydrogen, interface
 from rincewind.radiation.atoms import K_B
 
 
@@ -92,6 +92,26 @@ class PromptSpectra(unittest.TestCase):
         self.assertGreater(w.transfers(s._replace(medium=m))["partial_loss"], 0.)
         assert_allclose(dt*m.interface.sum(0)*net.photon/loss, [.3, .1], rtol=1.e-12)
 
+    def test_emission_follows_rebinned_material(self):
+        net = hydrogen([13.6, 54.4, 500.])
+        sizes = Sizes((1.e28, 2.e28), (1., 0.)).resolve_velocity([0.])
+        clouds = Clouds(0., 0., sizes, 8.e11, law=CloudTail(), population="sectional")
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net,
+                 medium=Medium(clouds=clouds, slip_heat=1., interface_light="path"))
+        step = jax.jit(interface.exchange, static_argnames="opt")
+        counts = []
+        for row in (0, 1):
+            # Positive speed belongs to row 1. Both seeds must emit there.
+            rho = np.zeros((4, 1))
+            rho[row] = 1.e-25
+            seed = CloudSeed(rho, velocity=1.e7, temperature=2.e4)
+            s = w.initial(1., 1.e6, 5.e7, ions=[0., 1.], clouds=seed)
+            _, _, m, *_ = step(w.inputs, w.options, w.grid(s), s.U, s.ions, s.medium, 0., 1.e7)
+            self.assertGreater(m.cold[1, 0, 0], 0.)
+            counts.append(m.interface)
+        self.assertTrue(np.all(counts[1] > 0.))
+        assert_allclose(*counts, rtol=1.e-13)
+
     def test_coupled_emission_and_absorption_converge(self):
         net = hydrogen([13.6, 54.4, 500.])
         law = CloudTail(cooling_fraction=.98)
@@ -119,5 +139,8 @@ class PromptSpectra(unittest.TestCase):
         for law in ("fb22", MixingParcel()):
             with self.assertRaisesRegex(ValueError, "cooling path"):
                 Medium(clouds=replace(clouds, law=law), interface_light="path")
+        streams = replace(clouds, mass=Sizes((1.e28, 1.e27), (1., 0.)))
+        with self.assertRaisesRegex(ValueError, "cooling path"):
+            Medium(clouds=streams, stripped=StrippedGas(capture=.5), interface_light="path")
         with self.assertRaisesRegex(ValueError, "per-ion"):
             capture.table(hydrogen(), curve=([4., 5.], [1., 2.]), spectrum=True)
