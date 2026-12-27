@@ -4,7 +4,7 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cloud_skin, cloud_sources
+from .. import cascade, cloud_skin, cloud_sources
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import capture, charge, coupling, gas, matter, medium
@@ -79,7 +79,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     light = jnp.zeros_like(extra.interface)
     # Keep the last spectrum for sightlines even when feedback is off.
     if model.interface_light and p.curve is None:
-        thermal = U.at[:, 2].add(-extra.KL[:, 0])
+        thermal = U.at[:, 2].add(-cascade.energy(extra.KL))
         rho, _, P, _ = gas.primitive_gas(g, thermal).T
         hot0 = passive/U[:, :1]
         cold0 = C[..., 5:]/jnp.where(C[..., :1] > 0., C[..., :1], 1.)

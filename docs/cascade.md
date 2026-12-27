@@ -56,6 +56,7 @@ Drag represents the transfer of energy through an unresolved cascade into heat. 
 | `decay` | 1.25 | $C_D$ in the loss per mass $C_D u^3/L$ |
 | `growth` | 0 | $C_L$ for free growth of $L$ in addition to isotropic expansion |
 | `mixing` | 0 | Coefficient in the nominal radial diffusivity $D=C_{\rm mix}uL$ |
+| `separate_wakes` | `False` | Evolve separate stellar and wake energies and lengths |
 
 `length` has the same units as radius. There is no grid-dependent eddy floor or ceiling. Check $L$ against the thickness of the flow and the source size before interpreting it as an isotropic scale. With no stirring, zero initial energy remains zero. No Rayleigh–Taylor, viscous shear or shock production is assumed.
 
@@ -98,7 +99,28 @@ This is a hypothesis about the turbulent velocity difference across a cloud. Oth
 
 Faster mixing can reduce the rate of net condensation. In an [example with three cooling strengths](cascade-tests.md#can-wake-stirring-change-the-sign-of-cloud-growth), stirring changed the escaping cold mass rate by −13.75% to +6.26%.
 
-**Multiple driving scales are a limitation.** The state stores $K$ and $KL$. New or transported eddies therefore mix with an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the mean length and *reduces* the estimated velocity variance on scales below $L$ by 36%. [Changing from one mean scale to two independent populations](cascade-tests.md#when-stars-and-wakes-drive-different-scales) reverses the predicted sign of net cloud growth in a test near marginal cooling.
+### If stellar eddies are larger than wakes
+
+The default state stores $K$ and $KL$. Mixing two sources then gives an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the length and **reduces** the estimated velocity variance on scales below $L$ by 36%.
+
+To test the importance of the two scales, give either wind solver the option
+
+```python
+model = Cascade(fraction=.3, length=.1*R, decay=.5, growth=1./3.,
+                separate_wakes=True)
+```
+
+Use your stellar source radius `R` in the units of the wind. In `simulate`, pass `turbulence=model, wake=Wake()` together with the clouds. In the radiating wind, give these options to [`Medium`](../rincewind/radhydro/medium.py). Initial eddies supplied to that wind join the stellar population.
+
+Each source $j$ now has its own energy $K_j=M k_j$ and length $L_j$. Sources receive exactly the same shares of the available stellar and slip power as before. Condensation removes the same fraction of both populations. Both contribute to pressure, $P_k=2\rho\sum_j k_j/3$. Three assumptions determine the response of the clouds.
+
+1. The two velocities are uncorrelated. At each cloud radius the wake prescription uses $u_c^2=\sum_j 2k_j\min[1,(R_c/L_j)^{2/3}]$. A custom cloud law receives the full rms speed and a `driving_length` chosen to reproduce $u_c$ at **that** radius. A law using only the full rms speed continues to sample both populations at full strength.
+2. Each population grows and dissipates at its own turnover rate. The heating rate per mass is $C_D\sum_j(2k_j)^{3/2}/L_j$. Even at equal sizes this differs from damping the combined energy.
+3. All clouds still feed one wake population. The model omits interactions between the two cascades and the distribution of lengths within each. Check sensitivity to these assumptions, especially for a wide range of cloud masses.
+
+The [wind comparison](cascade-tests.md#when-stars-and-wakes-drive-different-scales) shows a 6.4% gain in cold mass with one length and a 5.5% loss with separate wakes at $8.75R$ under the same forcing. Close to the cooling transition, using two scales delays recovery of the injected cold mass rate.
+
+In `simulate`, inspect `stellar_turbulent_energy`, `stellar_turbulent_length`, `wake_turbulent_energy` and `wake_turbulent_length`. In a radiating wind, `Wind.profile(state)` gives `k_stellar`, `length_stellar`, `k_wake`, `length_wake` and the combined one-dimensional `sigma` in cgs. Both solvers still report the combined energy and the arithmetic, energy-weighted mean length. **Use the separate lengths** to estimate mixing speeds and heating.
 
 ## Read the budgets
 
@@ -139,7 +161,7 @@ With mixing enabled, inspect `turbulent_blocked`, `turbulent_power` (heat), `tur
 
 ### Using the kernels in another gas solver
 
-The [cascade routines](../rincewind/cascade.py) take cell inventories $U=(M,Mv,E,M_{\rm wind})$ and pairs `KL` of $(K,KL)$. In cgs the pair has units erg and erg cm. The grid supplies `edge`, `center`, `volume`, `area` and `phi` in consistent units. A cell's gas energy $E$ includes $K$ and $M\Phi$. See the [wind adapter](../rincewind/stirred.py) for two stages using the actual gas mass transfers. Use `reservoir=True` in `advect` if incoming boundary material has no eddy energy. Call `pressure_limit` once after both stages, before cooling. The local `step` returns updated gas and eddies, the signed **integrated** transfers of heat and $K$ at every face, and the energy dissipated in each cell. Both end faces are insulated in this transport step. The gas update already includes the transfers. Decay redistributes energy internally.
+The [cascade routines](../rincewind/cascade.py) take cell inventories $U=(M,Mv,E,M_{\rm wind})$ and pairs `KL` of $(K,KL)$. In cgs the pair has units erg and erg cm. With separate wakes, use columns for the stellar pair followed by the wake pair. The grid supplies `edge`, `center`, `volume`, `area` and `phi` in consistent units. A cell's gas energy $E$ includes $K$ and $M\Phi$. See the [wind adapter](../rincewind/stirred.py) for two stages using the actual gas mass transfers. Use `reservoir=True` in `advect` if incoming boundary material has no eddy energy. Call `pressure_limit` once after both stages, before cooling. The local `step` returns updated gas and eddies, the signed **integrated** transfers of heat and $K$ at every face, and the energy dissipated in each cell. Both end faces are insulated in this transport step. The gas update already includes the transfers. Decay redistributes energy internally.
 
 ### Why the face limits hold
 
@@ -156,5 +178,13 @@ w_f\left(|y_{l,j}-y_{r,j}|+C_{f-1,j}/M_l+C_{f+1,j}/M_r\right)\leq C_{f,j}
 $$
 
 for every component $j$. The right side of the transfer equation then maps all admissible transfers into the same bounds. It is a contraction since $w_f(1/M_l+1/M_r)<1$. Solve the tridiagonal system for all components with that one weight. The reduced weight corresponds to a nonnegative conductance in the cell equations. It can be restrictive when neighboring caps are very different. No separate clipping of $K$ or $KL$ is needed after the solve.
+
+### Transport with separate wakes
+
+During hydro write $p_j=K_j/K$. Advect $Q_j=p_j Q$ and $B_j=Q_j\rho^{1/3}L_j$. Recover the combined $K$ from $Q=\sum_j Q_j$, then assign $K_j=K Q_j/Q$. Apply the pressure limit to the sum, reducing both moments of each population by the same fraction. Where the origin of eddies changes at uniform pressure and density, mixing two separately computed $(K_j/V)^{3/5}$ would cause an artificial loss of turbulent pressure.
+
+With diffusion enabled, transfer heat and total turbulent energy with one conductance. This preserves a uniform $e+k$ during mixing. To keep wakes out of a wind that has only stellar eddies, use the share of each population common to the neighboring cells, $a_j=\min(p_{j,l},p_{j,r})$. Multiply the nominal diffusivity and speed bound by $a=\sum_j a_j$. If $a=0$, insulate the face. Otherwise let population $j$ carry $h_j=a_j/a$ of the total $K$ transfer. Each face can drain at most one quarter of either population from a cell containing both. Thus a wake can start inside a stirred wind without stopping the transport of stellar energy. This rule omits opposing fluxes of different eddies at constant total $k$.
+
+To move the lengths, take the **updated** $K_j$ and form auxiliary masses $M_j=M K_j/K$ where the population is present. Then $K_j/M_j=k$. Using $M_j$ and $h_j$ times the reduced conductance in the same implicit equation would reproduce the prescribed transfer $h_j H_K$ exactly. Apply that equation to the moment $K_j L_j$. Each new length stays in the range of lengths already present in its population. The speed bound applies to heat and combined turbulent energy. The length moments are conserved and can mix even at zero net energy transfer.
 
 [Check the pressure bound, convergence and upstream transport](cascade-tests.md)

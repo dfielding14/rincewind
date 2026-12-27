@@ -202,6 +202,7 @@ class Wind:
 
         The default charges balance the optically thin external background.
         The initial gas has zero wind tracer. Injection starts on advance().
+        With separate wakes, initial eddies (rms cm/s, length cm) join stellar eddies.
         """
         net, g = self.inputs.plasma, self.inputs.grid
         n = len(g.center)
@@ -280,15 +281,24 @@ class Wind:
         return material.grid(mesh, state.contact_radius, state.layer_edges, geometry=self.geometry)
 
     def profile(self, state):
-        """Cell averages and the photon field from the last accepted source step."""
+        """Cell averages and the photon field from the last accepted source step.
+
+        With separate wakes, k [erg/g] and energy-weighted length [cm]
+        also appear with _stellar and _wake suffixes.
+        """
         net, g = self.inputs.plasma, self.grid(state)
         rho, v, p, tracer = gas.primitive_gas(g, state.U).T
         x = state.ions/state.U[:, :1]
         other = {}
         if state.medium is not None:
+            mass, KL = state.U[:, 0], state.medium.KL
             other["total_pressure"] = p
-            p = p-(GAMMA-1.)*state.medium.KL[:, 0]/g.volume
-            other["k"], other["length"] = cascade.fields(state.U[:, 0], state.medium.KL)
+            p = p-(GAMMA-1.)*cascade.energy(KL)/g.volume
+            other["k"], other["length"] = cascade.fields(mass, KL)
+            other["sigma"] = (2.*other["k"]/3.)**.5
+            if KL.shape[1] == 4:
+                other["k_stellar"], other["length_stellar"] = cascade.fields(mass, KL[:, :2])
+                other["k_wake"], other["length_wake"] = cascade.fields(mass, KL[:, 2:])
         ne, T = charge.thermal(net, rho, p, x, depleted=state.medium is not None)
         return jax.device_get(dict(radius=g.center, density=rho, velocity=v, pressure=p,
                                    temperature=T, wind=tracer, ne=ne, nH=rho*net.nuclei[0],
@@ -339,7 +349,7 @@ class Wind:
         if state.medium is not None:
             gain = sum(losses[k] for k in ("initial_K", "stellar_K", "eddy_work", "wake"))
             sink = sum(losses[k] for k in ("eddy_export", "eddy_limited", "dissipated", "dropout"))
-            result["turbulent_energy"] = state.medium.KL[:, 0].sum()-gain+sink
+            result["turbulent_energy"] = cascade.energy(state.medium.KL).sum()-gain+sink
         return jax.device_get(result)
 
     @cached_property

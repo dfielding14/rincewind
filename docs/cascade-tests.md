@@ -86,22 +86,40 @@ With `mixing=0.33`, the escaping rate changes by less than 0.001% at 1,024 cells
 
 ## When stars and wakes drive different scales
 
-The pressure and line dispersion depend on the sum of turbulent energies. The dissipation and mixing at a cloud surface depend on how those energies are distributed in scale. To test the single-length approximation, consider two independent populations of eddies indexed by $j$. The stellar source drives one and the wakes drive the other. Let both expand and dissipate independently, and let clouds remove the condensing share of each. The alternative speed and decay at a cloud radius $R_c$ are then
+**The choice of eddy sizes can reverse the sign of the net cloud mass change.** This example deliberately probes the transition between growth and loss. Use the [executable comparison](../tests/test_dual_stirred.py) with the spherical wind and cloud geometry above. Set $\eta=0.3$, $L_d/R=0.1$, $C_D=0.5$, $C_L=1/3$, $A=0.00085$ and turn off radial diffusion. Change only `separate_wakes` in `Cascade`.
+
+![Cold mass gain or loss and diffuse gas dispersion in a wind with stars and wakes](figures/cascade-scales.png)
+
+At $8.75R$ the wind with one length carries **6.41% more** cold mass than the cold source supplies. The wind with separate wakes carries **5.52% less**. An independent steady integration gives a 6.49% gain and a 5.36% loss. Use the two steady moment equations above for each population, depositing all wake power into the second. Both winds lose mass in the inner flow, then recover some farther out as the cooling time becomes shorter relative to the mixing time. The steady flows first recover the launch rate at $7.81R$ with one length and $9.70R$ with two. The effect here is a delay in recovery.
+
+Lines show the steady solution and symbols show the wind after 20 crossing times at 2,048 cells. The table gives escaping cold mass rates from the last two crossing times, divided by the stellar mass rate. The injected cold rate is 0.20. In both winds the Mach number beyond $2R$ exceeds 3 and the cold volume fraction stays below 0.54%.
+
+| Cells | One length | Separate wakes |
+|---:|---:|---:|
+| 256 | 0.21114 | 0.18611 |
+| 512 | 0.21225 | 0.18789 |
+| 1,024 | 0.21265 | 0.18863 |
+| 2,048 | 0.21281 | 0.18897 |
+| Steady | 0.21297 | 0.18927 |
+
+The dotted curve adjusts the single length to preserve velocity variance on scales smaller than both driving lengths. In this steady calculation the second moment from the cloud launch radius onward is $K L^{-2/3}$. The escaping rate is $0.1800\dot M_\star$. This prescription still damps all eddies at one rate and erases long-lived stellar turbulence particularly rapidly.
+
+### Why the length matters
+
+The pressure and velocity dispersion depend on $k=\sum_j k_j$. With [two independent populations](cascade.md#if-stellar-eddies-are-larger-than-wakes), the rms speed at cloud radius $R_c$ and the decay rate per hot mass are
 
 $$
 u_c^2 = \sum_j 2 k_j \min[1,(R_c/L_j)^{2/3}],\qquad
 \epsilon=\sum_j C_D(2k_j)^{3/2}/L_j .
 $$
 
-Compare this to the current solver with $k=\sum_j k_j$ and $L=\sum_j k_j L_j/k$. For $R_c$ below *both* scales, the single-length model always gives a smaller or equal $u_c$ for the same energies and lengths. This follows from convexity of $L^{-2/3}$. Even at equal lengths the independent and combined decay rates can also differ because $(2k)^{3/2}$ is nonlinear.
+For $R_c$ below both scales, replacing the two lengths by $L=\sum_j k_j L_j/k$ gives a smaller or equal $u_c$ at fixed energies. This follows from convexity of $L^{-2/3}$. Even at equal lengths, independent and combined decay differ because $(2k)^{3/2}$ is nonlinear. If the lengths differ by a factor of 100, just $1/(1+100^{2/3})=4.44\%$ of the energy in short eddies supplies half of the combined dissipation of the two independent cascades.
 
-Keep the wind and cloud geometry above. Set $\eta=0.3$, $L_d/R=0.1$, $C_D=0.5$, $C_L=1/3$, $A=0.00085$ and turn off radial diffusion. In the steady calculation with two populations, at $2.25R$ the two specific energies in units of $v_*^2$ are 0.012 and 0.014. Their lengths are $0.399R$ and $0.00885R$. Collapsing that state to one energy-weighted length gives only **48% of the cloud-scale speed** and **12% of the local decay rate**.
+![Turbulent energy and cloud-scale velocity through the cloud launch region](figures/cascade-launch.png)
 
-After evolving the flow separately under each assumption, the escaping cold rate is $0.2130\dot M_\star$ with one length and $0.1893\dot M_\star$ with two. The two answers straddle the injection rate of $0.2000\dot M_\star$. As resolution doubles from 256 to 2,048 cells the single-length wind gives 0.21114, 0.21225, 0.21265 and 0.21281, within 0.075% of the first result at the finest resolution. The cooling strength was chosen near the transition to expose the sensitivity. The independent populations omit interactions between cascades. They constitute a sensitivity test with the steady equations. Only the single-length model is available in `simulate`.
+Near the launch zone, the flow with separate eddies has **less turbulent energy but faster mixing**. At $2.25R$ the two steady specific energies in units of $v_*^2$ are 0.012 and 0.014. Their lengths are $0.399R$ and $0.00885R$. Collapsing that state to one energy-weighted length gives only **48% of the cloud-scale speed** (dotted curve) and **12% of the decay rate**. Evolving the wind with one length changes the state itself.
 
-![A comparison of cold mass gained or lost and turbulent speed in winds with stars and wakes](figures/cascade-scales.png)
-
-The third curve adjusts the single length to preserve velocity variance on scales smaller than both driving lengths. Its second moment from the cloud launch radius onward is $K L^{-2/3}$. The escaping rate is $0.1800\dot M_\star$. Like the arithmetic mean model, this prescription still damps all eddies at one rate. It erases the longer-lived stellar turbulence particularly rapidly. If two independent lengths differ by a factor of 100 and share the same drag coefficient, just $1/(1+100^{2/3})=4.44\%$ of the energy in short eddies supplies half of the dissipation.
+With 2,048 cells the mean absolute relative errors over $2.25R$ to $8.75R$ in the two energies, two lengths and $u_c$ are 0.14%, 0.15%, 0.19%, 0.36% and 0.04%, respectively. With only one source of eddies active, both prescriptions agree to within $3\times10^{-13}$ of the peak value of each field on a 512-cell grid. The two populations omit interactions between cascades. Agreement with their steady equations tests the numerical treatment of this assumption.
 
 ## A stirred upstream wind
 
@@ -111,7 +129,11 @@ Compare winds with and without clouds at the same stellar stirring, radial diffu
 
 ![Changes in pressure and dispersion ahead of the cloud injection boundary, with radial transport enabled and disabled](figures/cascade-upstream.png)
 
-With $C_{\rm mix}=0.33$, the nominal $D/v$ at $2R$ is $0.126R$. At $r<1.75R$ the largest thermal pressure change caused by adding clouds is 0.072%, 0.085%, 0.095% and 0.102% at 256, 512, 1,024 and 2,048 cells. Nearly halving the Courant number gives 0.096% at 1,024 cells. Without radial transport the corresponding change falls from 0.053% at 256 cells to 0.003% at 1,024 cells. Both diffusive energy fluxes at the cloud launch edge still point outward. Adding clouds **reduces** these outward fluxes. The changes are 0.04% and 0.10% of the stellar power for heat and turbulent energy, respectively. The length approaches the local radius in this test, straining the assumption of isotropic local mixing. Keep radial mixing off when strict upstream isolation matters.
+With one length and $C_{\rm mix}=0.33$, the nominal $D/v$ at $2R$ is $0.126R$. At $r<1.75R$ the largest thermal pressure change caused by adding clouds is 0.072%, 0.085%, 0.095% and 0.102% at 256, 512, 1,024 and 2,048 cells. Nearly halving the Courant number gives 0.096% at 1,024 cells. Without radial transport the corresponding change falls from 0.053% at 256 cells to 0.003% at 1,024 cells. Both diffusive energy fluxes at the cloud launch edge still point outward. Adding clouds **reduces** these outward fluxes. The changes are 0.04% and 0.10% of the stellar power for heat and turbulent energy, respectively. The length approaches the local radius in this test, straining the assumption of isotropic local mixing. Keep radial mixing off when strict upstream isolation matters.
+
+With `separate_wakes=True`, the wake energy is exactly zero at $r<2R$. The stellar heat and energy fluxes still cross that boundary. At $r<1.75R$ the largest thermal pressure change is 0.064%, 0.074% and 0.080% at 512, 1,024 and 2,048 cells. In the last upstream cell of the finest grid it reaches 0.69%, compared to 0.55% with one scale. Separating the sources protects the wake inventory. It cannot prevent an upstream response of the stellar eddies.
+
+The marginal cooling case with $\eta=0.3$ above is also sensitive to radial transport. At 1,024 cells with $C_{\rm mix}=0.33$, the escaping rates become 0.19882 and 0.17809. Both lie below the injection rate. Compare the two-scale wind to an otherwise identical cloud-bearing wind that stores no new wake power. In the last upstream cell $\sigma$ increases by 1.73% and $T$ drops by 0.24%. The dispersion disturbance falls approximately as an exponential with length $0.012R$, close to $D/v$ at the launch edge. The turbulent energy flux there now points **inward** with 0.028% of the stellar power. The heat flux points outward with 0.069%. Both carried energies can respond upstream even though the stored wake energy there remains zero.
 
 ## What happens at a shock?
 

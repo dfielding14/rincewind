@@ -76,7 +76,7 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
              resolved=False, turbulence=None, wake=None, confinement=False):
     """Local exchange. With resolved=True, keep one tally per cell."""
     volume, r = cold_flow._metrics(x, geometry)
-    KL = U[:, 4:6] if isinstance(turbulence, Cascade) else None
+    KL = stirred.eddies(U, turbulence)
     gas, cold, ledger, peak = exchange_cells(
         U[:, :4], C[..., :5], volume, potential(r, *gravity), dt, model, cooling,
         position=r, time=time, KL=KL, wake=wake, confinement=confinement,
@@ -90,9 +90,10 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
     if not resolved:
         tally = jax.tree.map(lambda a: a.sum(0), tally)
     if KL is not None:
-        gas = jnp.column_stack((gas, ledger.KL, U[:, 6:8],
-                                U[:, 8]+_sum_classes(ledger.wake_energy),
-                                U[:, 9]+_sum_classes(ledger.dropout), U[:, 10]))
+        # Work, drag heat, wake injection, dropout and limiter heat.
+        gas = jnp.column_stack((gas, ledger.KL, U[:, -5:-3],
+                                U[:, -3]+_sum_classes(ledger.wake_energy),
+                                U[:, -2]+_sum_classes(ledger.dropout), U[:, -1]))
     elif U.shape[1] > 4:
         # Legacy specific turbulent moments are dilute on stripping and
         # drop out with the condensing gas. They store no extra energy.
@@ -125,7 +126,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
         r = centers(s.x, geometry)
         freq = frequency_cells(s.U[:, :4], s.C[..., :5], volumes(s.x, geometry), potential(r, *gravity),
                                model, cooling, position=r, time=s.t, wake=wake,
-                               KL=s.U[:, 4:6] if cascade else None, confinement=confinement,
+                               KL=stirred.eddies(s.U, turbulence), confinement=confinement,
                                surface=s.C[..., 5] if model.stretching else None)
         short = jnp.minimum(jnp.minimum(limits.min(), cold_dt), 1.8*model.step_fraction/freq)
         dt = s.fraction*jnp.minimum(jnp.minimum(stop-s.t, horizon), short)
@@ -145,7 +146,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
         ok &= (peak <= model.step_fraction) & valid(primitives(stirred.thermal(U, turbulence), xn,
                                                                gravity, geometry))
         if cascade:
-            ok &= jnp.all(U[:, 4:6] >= 0.) & jnp.all(jnp.isfinite(U[:, 4:]))
+            ok &= jnp.all(stirred.eddies(U, turbulence) >= 0.) & jnp.all(jnp.isfinite(U[:, 4:]))
         ok &= jnp.all((left.mix_radiated >= 0.) & (right.mix_radiated >= 0.))
         ok &= jnp.all(jnp.isfinite(C)) & jnp.all(C[..., 0] >= 0.)
         ok &= jnp.all(C[..., 4] >= 0.) & jnp.all((C[..., 4] > 0.) | (C[..., 0] == 0.))

@@ -134,3 +134,79 @@ class Cascade(unittest.TestCase):
         np.testing.assert_allclose(k, [.25, .025, .25, .25, .25, .25])
         np.testing.assert_allclose(k+heat, KL[:, 0])
         np.testing.assert_allclose(L, 3.)
+
+    def test_transport_preserves_pressure_across_a_change_of_eddy_origin(self):
+        g = planar(32)
+        mass = jnp.ones(32)
+        U = jnp.column_stack((mass, mass, 3*mass, mass))
+        share = jnp.clip(g.center/13.-.6, 0., 1.)
+        KL = jnp.column_stack((c.inject(1.-share, 2.), c.inject(share, .01*g.center)))
+        flow = jnp.ones(33)
+        a, _, _ = advect(g, U, KL, flow, .35, g.volume)
+        b, flux, work = advect(g, U, a, flow, .35, g.volume, (g, U, KL))
+        np.testing.assert_allclose(c.energy(b), 1., rtol=2.e-15)
+        np.testing.assert_allclose(work, 0., atol=2.e-15)
+        np.testing.assert_allclose(flux[0], 0., atol=2.e-15)
+        self.assertGreater(b[16, 0], KL[16, 0])
+        self.assertTrue(np.all(b[:, 2] >= 0.))
+
+    def test_two_scales_decay_independently_and_supply_cloud_variance(self):
+        model = c.Cascade(separate_wakes=True)
+        mass = jnp.ones(5)*1.e31
+        lengths = 1.e18*jnp.array([1., .01])
+        K = 2.e13*mass
+        KL = jnp.column_stack((c.inject(K, lengths[0]), c.inject(K, lengths[1])))
+        radius = jnp.array([.001, .01, .1, 1., 3.])*1.e18
+        eff = c.cloud_length(KL, radius)
+        speed = c.speed(2.*K/mass, eff, radius)
+        expected = sum(c.speed(K/mass, L, radius)**2 for L in lengths)
+        np.testing.assert_allclose(speed**2, expected, rtol=2.e-14)
+        dt = 1.e16/jnp.sqrt(2.*K/mass)
+        final, heat = c.decay(model, mass, KL, dt)
+        np.testing.assert_allclose(final[:, 0]/K, (1.+.0125)**-2.)
+        np.testing.assert_allclose(final[:, 2]/K, 2.25**-2.)
+        np.testing.assert_allclose(c.energy(final)+heat, c.energy(KL), rtol=3.e-15)
+
+    def test_both_populations_share_one_pressure_limit(self):
+        g = planar(4)
+        U = jnp.tile(jnp.array([1., 2., 3., 0.]), (4, 1))
+        KL = jnp.tile(jnp.array([.3, .6, .1, .001]), (4, 1))
+        after = U.at[1, 2].set(2.1)
+        limited, heat = c.pressure_limit((g, U, KL), (g, after, KL))
+        np.testing.assert_allclose(limited[1], .1*KL[1])
+        np.testing.assert_allclose(c.energy(limited)+heat, .4)
+
+    def test_two_transport_channels_share_the_available_flux(self):
+        g = planar(16)
+        x = g.center
+        k = .1+.01*x
+        wake = jnp.clip(.2*(x-4.), 0., .95)
+        KL = jnp.column_stack((c.inject(k*(1.-wake), x), c.inject(k*wake, .01*x)))
+        U = jnp.column_stack((jnp.ones(16), jnp.zeros(16), 1.+x+k, jnp.ones(16)))
+        model = c.Cascade(decay=0., mixing=1.e6, separate_wakes=True)
+        dt = .7
+        gas, eddies, H, _ = step(model, g, U, KL, dt)
+        _, _, cap = c.links(model, g, U, c.total(KL))
+        self.assertTrue(np.all(abs(H[1:-1]) <= dt*cap[:, :2]*(1.+1.e-14)))
+        self.assertTrue(np.all(gas[:, 2] > c.energy(eddies)))
+        self.assertTrue(np.all(eddies >= 0.))
+        np.testing.assert_allclose(eddies.sum(axis=0), KL.sum(axis=0), rtol=2.e-15)
+        np.testing.assert_allclose(gas[:, 2], U[:, 2]-jnp.diff(H.sum(axis=1)))
+        np.testing.assert_array_equal(eddies[:4, 2:], 0.)
+        self.assertLess(H[4, 0], 0.)
+
+    def test_mixing_preserves_uniform_pressure_where_stars_and_wakes_meet(self):
+        g = planar(16)
+        x = g.center
+        k = .3+.1*jnp.sin(x)
+        f = jnp.where(x < 8., 0., .8)
+        KL = jnp.column_stack((c.inject(k*(1.-f), .25), c.inject(k*f, .002)))
+        U = jnp.tile(jnp.array([1., 0., 1., 0.]), (len(x), 1))
+        model = c.Cascade(decay=0., mixing=10., separate_wakes=True)
+        gas, eddies, H, _ = step(model, g, U, KL, 1.)
+        np.testing.assert_allclose(gas, U, rtol=1.e-15)
+        self.assertGreater(abs(H[8, 0]), 0.)
+        np.testing.assert_allclose(H[:, 0], -H[:, 1], atol=1.e-16)
+        np.testing.assert_array_equal(eddies[:8, 2:], 0.)
+        np.testing.assert_allclose(eddies[:, 1], .25*eddies[:, 0], rtol=1.e-14)
+        np.testing.assert_allclose(eddies[:, 3], .002*eddies[:, 2], rtol=1.e-14)

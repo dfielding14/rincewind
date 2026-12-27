@@ -28,14 +28,21 @@ def _stirring(run, frame, mass):
     params = {f.name: float(run["wake_"+f.name]) for f in fields(Wake)
               if "wake_"+f.name in run}
     wake = Wake(**params) if params else None
-    k, KL = 0., None
-    if "turbulent_energy" in run:
-        K = np.asarray(run["turbulent_energy"][frame], float)
-        length = np.asarray(run["turbulent_length"][frame], float)
+
+    def inventory(prefix):
+        K = np.asarray(run[prefix+"turbulent_energy"][frame], float)
+        length = np.asarray(run[prefix+"turbulent_length"][frame], float)
         if any(a.shape != mass.shape or not np.all(np.isfinite(a) & (a >= 0.))
                for a in (K, length)):
             raise ValueError("Expected nonnegative turbulent energy and length per shell")
-        k, KL = K/mass, cascade.inject(K, length)
+        return cascade.inject(K, length)
+
+    KL = None
+    if "stellar_turbulent_energy" in run or "wake_turbulent_energy" in run:
+        KL = jnp.column_stack((inventory("stellar_"), inventory("wake_")))
+    elif "turbulent_energy" in run:
+        KL = inventory("")
+    k = 0. if KL is None else np.asarray(cascade.energy(KL))/mass
     return k, cloud_sources._fields(None, mass, KL, wake)
 
 

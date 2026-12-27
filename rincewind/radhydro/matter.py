@@ -10,7 +10,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .. import cold_flow, dust
+from .. import cascade, cold_flow, dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import gas
@@ -108,7 +108,7 @@ def phases(g, U, ions, medium, weights):
     C = medium.cold
     record = layers(C[..., 5:], weights)
     rho, v, P, _ = gas.primitive_gas(g, U).T
-    energy = P*g.volume/(GAMMA-1.)-medium.KL[:, 0]
+    energy = P*g.volume/(GAMMA-1.)-cascade.energy(medium.KL)
     thermal = (GAMMA-1.)*energy/g.volume
     m = C[..., 0, None]*jnp.asarray(weights)
     H = record[..., -1]

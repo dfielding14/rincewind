@@ -28,9 +28,10 @@ def pressure(g, U, at=None):
 
 
 def eddies(g, before, after, KL):
-    """Share reversible work at fixed turbulent fraction and fixed L sqrt(k)."""
+    """Hold each population's pressure fraction and L sqrt(k) fixed during work."""
     ratio = pressure(g, after)/pressure(g, before)
-    return KL*jnp.stack((ratio, jnp.sqrt(ratio)), axis=-1)
+    factors = jnp.stack((ratio, jnp.sqrt(ratio)), axis=-1)
+    return KL*jnp.tile(factors, KL.shape[1]//2)
 
 
 def _cloud(g, C):
