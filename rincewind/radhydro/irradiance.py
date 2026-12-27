@@ -80,7 +80,7 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
         own = own.at[:, 1:].set(local)
     k = (eta*extinction).sum(1)/g.volume[:, None]
     opacity = k if p.screen is None else k+p.screen
-    wind = (eta*emitted).sum(1)+extra.interface
+    wind = (eta*emitted).sum(1) + (extra.interface if opt.self_light else 0.)
     return Sources(lost, emitted, area, eta, own, opacity, wind)
 
 
@@ -107,7 +107,9 @@ def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, i
     if budget is not None:
         force += (scatter*impulse).sum(-1)
         power += budget.work
-    emitted = source.intrinsic.sum((0, 1))+extra.interface.sum(0)
+    emitted = source.intrinsic.sum((0, 1))
+    if opt.self_light:
+        emitted += extra.interface.sum(0)
     ledger = jnp.stack((stars+outer, emitted, counts.sum((0, 1)), light.escaped))
     shielded = 0. if p.screen is None else (p.screen*light.path).sum(0)
     dust_power = grains*radiant*net.photon

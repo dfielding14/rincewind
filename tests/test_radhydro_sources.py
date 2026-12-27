@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose
 
 from rincewind.clouds import Clouds, Sizes
 from rincewind.population import Sectional
-from rincewind.radhydro import CloudSeed, Medium, Wind, hydrogen
+from rincewind.radhydro import CloudSeed, Medium, Wind, hydrogen, intensity
 from rincewind.radhydro.rays import C
 from rincewind.radiation.atoms import K_B
 
@@ -33,6 +33,20 @@ class CoupledSources(unittest.TestCase):
         self.assertLess(p.sum(), s.energy[1]/C)
         assert_allclose(p.sum(), s.energy[2], rtol=1.e-8)
         assert_allclose(.5*np.sum(p*p/mass), s.energy[3], rtol=1.e-8)
+
+    def test_prompt_light_is_visible_without_feedback(self):
+        net = hydrogen([13.61, 80.])
+        medium = Medium(clouds=Clouds(0., 0., 1.e28, 8.e11))
+        wind = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=medium, self_light=False)
+        s = wind.advance(wind.initial(.1, 1.e6, 5.e7, clouds=CloudSeed(1.e-25)), 1.e4)
+        prompt = s.medium.interface
+        self.assertGreater(prompt.sum(), 0.)
+        self.assertLessEqual(prompt.sum(0) @ net.photon, wind.transfers(s)["mixing_loss"]/s.time)
+        assert_allclose(s.photons, 0.)
+        assert_allclose(s.flux, 0.)
+        quiet = s._replace(medium=s.medium._replace(interface=0.*prompt))
+        self.assertGreater(intensity(wind, s, [1.e18])["wind"].sum(),
+                           intensity(wind, quiet, [1.e18])["wind"].sum())
 
     def test_cloud_floor_survives_injection_and_pressure_work(self):
         net = hydrogen()

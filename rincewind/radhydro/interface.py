@@ -77,7 +77,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     light = jnp.zeros_like(extra.interface)
-    if opt.self_light and model.interface_light:
+    # Keep the last spectrum for sightlines even when feedback is off.
+    if model.interface_light and p.curve is None:
         thermal = U.at[:, 2].add(-extra.KL[:, 0])
         rho, _, P, _ = gas.primitive_gas(g, thermal).T
         hot0 = passive/U[:, :1]

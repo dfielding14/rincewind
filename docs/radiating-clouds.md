@@ -52,6 +52,8 @@ By default the cloud shares incoming material and supplies stripped gas across a
 
 `wind.profile(state)` returns diffuse gas properties. The Euler flux uses total pressure. `pressure` excludes turbulent pressure, and `temperature` uses gas particles after depletion. `wind.phases(state)["flux"]` gives the scalar group flux in each phase. For background sightlines `radhydro.columns(..., by_phase=True)` returns `[sightline, phase, ion]`. Columns are ensemble means. The transmitted intensity also depends on how many optically thick clouds cover an individual sightline.
 
+With per-ion emission tables, `state.medium.interface` gives the prompt photon rate by shell and band, averaged over the last accepted step. `radhydro.intensity` includes it in the wind spectrum even with `self_light=False`. In that case the evolution omits wind photons from both the radiation field and `state.photons`. Set `Medium(interface_light=False)` to omit the prompt spectrum from the evolution and sightlines. Both switches leave the bolometric interface loss in the gas energy budget.
+
 ## Close the budgets
 
 The diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**, which pays for the volume it displaces on expansion. Binding energy is tallied from the ions separately. The calculations assume a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes.
