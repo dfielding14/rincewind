@@ -115,7 +115,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
     def step(s, stop, rows, used):
         probes = None if s.moving is None else s.moving.faces
         q = primitives(s.U, s.x, gravity, geometry)
-        w, horizon, move = motion(s.t, s.x, q)
+        w, horizon, move = motion(s.t, s.x, q, **stirred.shell_options(s.U, s.x, turbulence, geometry))
         limits = jnp.minimum(wave_limits(q, s.x, w, cfl), s.caps)
         if vmax:
             limits = limits.at[0].min(cfl*(s.x[1]-s.x[0])/vmax)
@@ -165,7 +165,8 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
             inside = (i >= start) & (i < probes[:, None])
             interior += inside @ hot
             moving = moving_budgets.advance(moving, xn, U[:, :4], loss, measured, start,
-                                            gravity, cooling, reference, geometry=geometry)
+                                            gravity, cooling, reference, geometry=geometry,
+                                            **stirred.shell_options(U, xn, turbulence, geometry))
         take = s._replace(
             t=s.t+dt, x=xn, U=U, C=C, steps=s.steps+1, fraction=1.,
             rad=s.rad+loss, out=s.out+(flux[-1]-flux[0]), force=s.force+impulse.sum(),

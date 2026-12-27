@@ -22,7 +22,7 @@ def tracer_contact(x, fraction, xp=np, *, geometry=None):
     return xp.where(i >= 0, r[i]+(r[i+1]-r[i])*(fraction[i]-.5)/jump, xp.nan)
 
 
-def stationary(t, x, q):
+def stationary(t, x, q, *, pturb=0.):
     return jnp.zeros_like(x), jnp.inf, lambda dt: x
 
 
@@ -154,7 +154,7 @@ def inflow_focus(profile, rin, rout, cooling, cells):
     return rc, focus
 
 
-def shell_bounds(q, rho0, cutoff, start=0, xp=jnp):
+def shell_bounds(q, rho0, cutoff, start=0, xp=jnp, *, pturb=0.):
     """Swept gas, cold interval [a, b) around peak compression, and shock face."""
     rho, _, pressure, wind = q.T
     index = xp.arange(len(q))
@@ -162,7 +162,7 @@ def shell_bounds(q, rho0, cutoff, start=0, xp=jnp):
     shock = xp.where(swept, index+1, 0).max()
     # Locate the shell in swept gas, then include its contiguous cold wind side.
     # The material contact can lie inside the shell, far from its temperature drop.
-    cold = (index >= start) & (rho > 4.1*rho0) & (pressure/rho < COLD*cutoff)
+    cold = (index >= start) & (rho > 4.1*rho0) & ((pressure-pturb)/rho < COLD*cutoff)
     seed = cold & swept
     peak = xp.where(seed, rho/rho0, 0.).argmax()
     a = xp.where((index < peak) & ~cold, index+1, 0).max()
@@ -333,11 +333,12 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
                           or transport is not None or focus is not None):
         raise ValueError("outer_contact needs the cooling shell mesh and the hydro gravity parameters")
 
-    def motion(t, x, q, *, fitted_face=False):
+    def motion(t, x, q, *, fitted_face=False, pturb=0.):
         c = x[k]
         bulk, speed, tau = follow_contact(x, q, start, geometry=geometry)
         if field_cells or shell_target:
-            bulk, speed, tau, desired, second, formed, focus_start, precursor = shell_motion(t, x, q, bulk, speed)
+            bulk, speed, tau, desired, second, formed, focus_start, precursor = shell_motion(
+                t, x, q, bulk, speed, pturb)
         else:
             desired = graded(x[:ns+1], c, rout, n)
             second, formed, focus_start = 0., False, k
@@ -345,11 +346,13 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             desired = focus(desired, focus_start)
         if outer_contact:
             ref = ambient(centers(x, geometry)) if callable(ambient) else ambient
-            _, a, b, shock = shell_bounds(q, ref, cooling.cutoff, ns)
+            _, a, b, shock = shell_bounds(q, ref, cooling.cutoff, ns, pturb=pturb)
             options = dict(by_radius=True) if inner_contact else {}
-            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity, geometry=geometry, **options)
+            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity,
+                              geometry=geometry, pturb=pturb, **options)
             if inner_contact:
-                inside_fit = fit_inner(x, q, desired, fit, a, cooling.cutoff, gravity, outer=b, shocked=shock)
+                inside_fit = fit_inner(x, q, desired, fit, a, cooling.cutoff, gravity,
+                                       outer=b, shocked=shock, pturb=pturb)
                 contacts = jnp.stack((inside_fit.selected(), fit.selected()))
             if fitted_face:
                 return contacts if inner_contact else jnp.where(fit.weight[fit.face] > 0., fit.face, -1)
@@ -379,9 +382,10 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             w = inside_fit.velocity(w)
         if material_shell:
             ref = ambient(centers(x)) if callable(ambient) else ambient
-            _, _, _, shock = shell_bounds(q, ref, cooling.cutoff, ns)
+            _, _, _, shock = shell_bounds(q, ref, cooling.cutoff, ns, pturb=pturb)
             tracer = w[k]
-            w, contacts = material_motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, start=start, tau=tau)
+            w, contacts = material_motion(t, x, q, w, rsrc, ref, cooling, gravity, shock,
+                                          start=start, tau=tau, pturb=pturb)
             w, contacts = recover_spacing(x, q, tracer, w, contacts, ns, cooling.cutoff)
             if fitted_face:
                 return contacts == 1.
@@ -429,12 +433,12 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         y += (rout-second_face-y[-1])*wing[gap:]
         return second_face+y
 
-    def shell_motion(t, x, q, tracer_speed, signal):
+    def shell_motion(t, x, q, tracer_speed, signal, pturb):
         rho, v, p, _ = q.T
-        T = p/rho
+        T = (p-pturb)/rho
         r = centers(x, geometry=geometry)
         ref = ambient(r) if callable(ambient) else ambient
-        swept, cold_in, cold_out, shock = shell_bounds(q, ref, cut, ns)
+        swept, cold_in, cold_out, shock = shell_bounds(q, ref, cut, ns, pturb=pturb)
         # Lead the collapse at the density peak, then follow the inner temperature drop.
         compression = rho/ref
         peak = jnp.where(swept & (index < shock-2), compression, 0.).argmax()
@@ -474,7 +478,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             focus_start = jnp.where(formed, jnp.maximum(k, cold_out), k)
             return tracer_speed, signal, 2*(x[k+1]-c)/signal, desired, 0., False, focus_start, None
 
-        field = field_length(i, formed, target, r, p, v, T, cooling, transport)
+        field = field_length(i, formed, target, r, p-pturb, v, T, cooling, transport)
         h = field_spacing(coarse, field, field_cells, active, approach)
 
         local = length/cooling_cells

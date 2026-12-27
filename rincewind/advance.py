@@ -247,7 +247,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         t, x, U = state.t, state.x, state.U
         probes = state.moving.faces if state.moving is not None else None
         q = primitives(U, x, gravity, geometry)
-        w, horizon, move, *pair = motion(t, x, q)
+        w, horizon, move, *pair = motion(t, x, q, **stirred.shell_options(U, x, turbulence, geometry))
         can_subcycle = fits and not pair
         limits = jnp.minimum(wave_limits(q, x, w, cfl), state.caps)
         if vmax:
@@ -394,7 +394,8 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl, 
         moving = None
         if probes is not None:
             moving = budgets.advance(state.moving, xn, result.U[:, :4], result.loss, result.probes,
-                                     source_end, gravity, cooling, reference, geometry=geometry)
+                                     source_end, gravity, cooling, reference, geometry=geometry,
+                                     **stirred.shell_options(result.U, xn, turbulence, geometry))
         take = State(t=t+dt, x=xn, U=result.U, rad=state.rad+result.loss, out=state.out+result.outward,
                      force=state.force+result.impulse, steps=state.steps+1, substeps=state.substeps+result.substeps,
                      retries=state.retries+result.retries, peaks=jnp.maximum(state.peaks, result.peaks),

@@ -56,7 +56,8 @@ def _fit(x, target, base, face, speed, weight, valid):
                jnp.where(valid, weight, 0.))
 
 
-def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10., *, geometry=None, by_radius=False):
+def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10., *,
+            geometry=None, by_radius=False, pturb=0.):
     """Fit a target grid and contact velocity. An invalid fit is the identity.
 
     Look for a dense band in swept-up gas with hot compressed gas outside
@@ -68,13 +69,13 @@ def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10., *, 
     b = jnp.clip(outer, 2, n-3)
     rho, v, p, wind = q.T
     cold, hot = b-2, b+1
-    Th = p[hot]/rho[hot]
+    T = (p-pturb)/rho
     same = ((wind[k-1] >= .5) & (wind[k] < .5) & (wind[cold] < .5)
             & (wind[b-1] < .5) & (wind[b] < .5) & (wind[hot] < .5))
     valid = (outer == b) & (outer-inner >= 4) & (outer >= k+4) & (outer+5 < shocked) & same
-    valid &= (rho[cold] > ratio*rho[hot]) & (Th > ratio*cutoff) & (p[b]/rho[b] >= COLD*cutoff)
+    valid &= (rho[cold] > ratio*rho[hot]) & (T[hot] > ratio*cutoff) & (T[b] >= COLD*cutoff)
     valid &= (p[cold] > .5*p[hot]) & (p[cold] < 2*p[hot])
-    valid &= abs(v[cold]-v[hot]) < .25*jnp.sqrt(GAMMA*Th)
+    valid &= abs(v[cold]-v[hot]) < .25*jnp.sqrt(GAMMA*(p[hot]/rho[hot]))
 
     # The first warm cell can still lie on the dense side of the contact.
     # Follow the larger density drop in log space across b or b+1.
@@ -91,7 +92,7 @@ def propose(x, q, target, inner, outer, shocked, cutoff, gravity, ratio=10., *, 
     return _fit(x, target, target, b, speed, weight, valid & resolved)
 
 
-def propose_inner(x, q, target, outer_fit, inner, cutoff, gravity, *, outer, shocked, ratio=10.):
+def propose_inner(x, q, target, outer_fit, inner, cutoff, gravity, *, outer, shocked, ratio=10., pturb=0.):
     """Follow the wind side of a detached shell, even if the far side cools.
 
     The two contacts share the same tracer and shell. Test the hot gas
@@ -102,12 +103,12 @@ def propose_inner(x, q, target, outer_fit, inner, cutoff, gravity, *, outer, sho
     b = outer_fit.face
     rho, v, p, wind = q.T
     hot, cold = a-2, a+1
-    Th = p[hot]/rho[hot]
+    T = (p-pturb)/rho
     same = (wind[k-1] >= .5) & (wind[k] < .5) & (wind[cold] < .5)
     valid = (inner == a) & (outer-inner >= 4) & (outer+5 < shocked) & same
-    valid &= (rho[cold] > ratio*rho[hot]) & (Th > ratio*cutoff) & (p[a-1]/rho[a-1] >= COLD*cutoff)
+    valid &= (rho[cold] > ratio*rho[hot]) & (T[hot] > ratio*cutoff) & (T[a-1] >= COLD*cutoff)
     valid &= (p[cold] > .5*p[hot]) & (p[cold] < 2*p[hot])
-    valid &= abs(v[cold]-v[hot]) < .25*jnp.sqrt(GAMMA*Th)
+    valid &= abs(v[cold]-v[hot]) < .25*jnp.sqrt(GAMMA*(p[hot]/rho[hot]))
 
     # Follow the larger log-density rise on the wind side of the band.
     a = a - (rho[a-1]**2 > rho[a-2]*rho[a])
