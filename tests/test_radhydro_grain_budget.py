@@ -57,8 +57,10 @@ class SolidBudget(unittest.TestCase):
         assert_allclose(w.residuals(end)["dust_mass"]/t["dust_initial"], 0., atol=2.e-12)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"grains.npz"
-            w.save(end, path)
-            assert_array_equal(w.resume(path).medium.dust_budget, end.medium.dust_budget)
+            # The custom cycle callback cannot be verified in a fresh process.
+            with self.assertRaisesRegex(ValueError, "custom cloud law"):
+                w.save(end, path)
+            self.assertFalse(path.exists())
 
     def test_return_of_homogeneous_remnants(self):
         w, s = self.wind, self.start

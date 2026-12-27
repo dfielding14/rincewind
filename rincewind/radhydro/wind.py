@@ -366,6 +366,10 @@ class Wind:
     @cached_property
     def _signature(self):
         """Identify the exact source, plasma, geometry, solver and options."""
+        model = self.options.medium
+        if model is not None and model.clouds is not None:
+            # As in the bubble solver, reject unverifiable Python callbacks.
+            model.clouds.metadata(checkpoint=True)
         h = sha256(repr((jax.__version__, self.options, checkpoint.code_digest())).encode())
         root = Path(__file__).parent.parent
         for package in ("radhydro", "radiation", "dust"):

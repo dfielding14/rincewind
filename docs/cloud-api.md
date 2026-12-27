@@ -77,6 +77,15 @@ print(r.grow.sum(), counts.fragment.sum())
 
 For built-in models, use `Clouds.from_run(run)` and [checkpoint as usual](multiphase.md#command-line-and-checkpoints). Archives record `cloud_law`, `cloud_population` and their JSON parameters. Older archives without these names use FB22 and fixed number. User callbacks leave only a label in the archive. Keep their code and parameter values and pass the original callbacks to `from_run`. Checkpoints refuse user callbacks because their code and captured state cannot be verified at restart.
 
+For a long run with your own law, put its frozen dataclass in
+[`cloud_laws.py`](../rincewind/cloud_laws.py) and register the class under
+a unique name in `LAWS` at the bottom of that file. Keep its parameters
+as dataclass fields and keep the implementation inside the package, where
+the checkpoint records a digest of the source. Then use
+`model.metadata(checkpoint=True)` to check the registration. The same
+rules apply to `radhydro.Wind.save`. Test a restart in a fresh process
+before a long run.
+
 ## Use local exchange on another grid
 
 [exchange_cells](../rincewind/cloud_sources.py) takes cell volumes, positions and potentials directly. Use this interface for cgs arrays, a non-spherical tube or a plasma cooling function. Use [transport_grid](cold-grid.md) for motion across faces. Neither kernel advances the other.

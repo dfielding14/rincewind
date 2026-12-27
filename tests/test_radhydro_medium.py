@@ -116,6 +116,10 @@ class MediumTests(unittest.TestCase):
         for name in ("wake", "shedding", "infrared", "dust_absorbed", "stellar_K", "scattering_work"):
             self.assertGreater(t[name], 0.)
         self.assertTrue(np.all(t["dust_received"][0] > 0.))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"grains.npz"
+            wind.save(state, path)
+            assert_array_equal(wind.resume(path).medium.dust_budget, state.medium.dust_budget)
         self.assertTrue(np.all(state.medium.KL[:, ::2].sum(0) > 0.))
         assert_allclose(wind.phases(state)["temperature"][:, 0], wind.profile(state)["temperature"])
         self.assertGreater(state.ions[:, 1].sum(), 0.)
