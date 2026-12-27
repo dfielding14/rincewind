@@ -65,8 +65,8 @@ def change_number(C, dt, counts, model):
     add, remove = dt*counts.fragment, dt*counts.coagulate
     if hasattr(model.population, "limit_fragment"):
         # Mergers in the same update make room for breakup at the mass cutoff.
-        remaining = jnp.maximum(C[:, 4] - remove, 0.)
-        limited = model.population.limit_fragment(add, C[:, 0], remaining, model)
+        remaining = jnp.maximum(C[..., 4] - remove, 0.)
+        limited = model.population.limit_fragment(add, C[..., 0], remaining, model)
         add = jnp.where((0. <= limited) & (limited <= add), limited, jnp.nan)
     return C.at[..., 4].add(add-remove), add, remove
 

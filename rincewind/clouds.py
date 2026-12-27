@@ -356,7 +356,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     if isinstance(model.mass, Sizes):
         if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
             raise ValueError("Supply cold_classes with shape (class, shell, 5) for a size spectrum")
-    elif C.shape[:-1] != (len(q),) or C.shape[-1] < 5:
+    elif C.shape[:-1] not in ((len(q),), (1, len(q))) or C.shape[-1] < 5:
         raise ValueError("Supply one (shell, 5) state per scalar cloud mass")
     rho, v, pressure = q[:, :3].T
     if confining is None:
@@ -429,6 +429,8 @@ def fb22(s, model, cooling):
 def _checked(value, mask, slip=None):
     """Flag invalid active rates with NaN so a compiled trial cannot commit them."""
     value = jnp.asarray(value)
+    if mask.ndim == 2 and mask.shape[0] == 1 and value.shape == mask.shape[1:]:
+        value = value[None, :]
     if jnp.iscomplexobj(value) or value.shape not in ((), mask.shape):
         raise ValueError("Cloud rates must be real scalars or arrays with one entry per shell")
     valid = value >= 0 if slip is None else (value == 0) | (jnp.sign(value) == jnp.sign(slip))
