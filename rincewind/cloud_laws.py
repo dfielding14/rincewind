@@ -40,7 +40,7 @@ class TurbulentInterface:
         """Effective crushing speed including any ambient Mach floor."""
         sigma = s.sigma
         if self.mach:
-            floor = self.mach*jnp.sqrt(GAMMA*s.temperature*s.chi)
+            floor = self.mach*jnp.sqrt(GAMMA*s.temperature*s.temperature_ratio)
             sigma = jnp.where(sigma >= 0., jnp.maximum(sigma, floor), jnp.nan)
         return crushing_speed(s.slip, sigma, self.efficiency)
 
@@ -58,7 +58,7 @@ class MixingParcel(TurbulentInterface):
     """Competing cooling and escape of gas mixed at the geometric mean T.
 
     residence is the mean escape time in eddy times. Equal f_mix and
-    f_cool imply sqrt(chi) of cold mass entrained per unit hot mass.
+    f_cool imply sqrt(T_hot/T_cold) of cold mass per unit hot mass.
     Only material changing reservoirs contributes to the gross transfers.
     See docs/interface-law.md for the assumptions and empirical tests.
     """
@@ -78,8 +78,11 @@ class MixingParcel(TurbulentInterface):
         # mix * max(1, (cool/mix)^.25), regular at zero shear and cooling.
         root = jnp.sqrt(mix)
         rate = jnp.maximum(mix, root*jnp.sqrt(root*jnp.sqrt(cool)))
-        hot = 3*model.f_cool*s.M/s.chi * rate
-        cold = 3*model.f_mix*s.M/jnp.sqrt(s.chi) * rate
+        # Hot supply uses area times ambient density. Parcel enthalpy
+        # fixes the mass ratio even when density and temperature contrasts differ.
+        supply = 3*s.M/s.chi * rate
+        hot = model.f_cool*supply
+        cold = model.f_mix*supply*jnp.sqrt(s.temperature_ratio)
         return Exchange(hot*(cool/total), cold*(escape/total), s.drag)
 
 
@@ -114,7 +117,7 @@ class Dutta25:
         # but the layer immediately above Tc can still radiate.
         Tc = s.temperature
         if s.inv_cold is None:
-            inv_cold = (GAMMA-1)/factor * (s.pressure/Tc) * cooling.rate_at(Tc)/Tc
+            inv_cold = (GAMMA-1)/factor * (s.confining/Tc) * cooling.rate_at(Tc)/Tc
             inv_cold = jnp.where(Tc >= cooling.cutoff*(1.-TEMPERATURE_RTOL), inv_cold, 0.)
         else:
             inv_cold = s.inv_cold/factor
@@ -142,7 +145,7 @@ class NG24Loss:
 
     def __call__(self, s, model, cooling):
         base = fb22(s, model, cooling)
-        mach = jnp.abs(s.slip)/jnp.sqrt(GAMMA*s.temperature*s.chi)
+        mach = jnp.abs(s.slip)/jnp.sqrt(GAMMA*s.temperature*s.temperature_ratio)
         loss = s.M/s.tcc/(self.a*jnp.sqrt(1.+mach))
         return Exchange(base.grow, loss, base.drag)
 

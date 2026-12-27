@@ -74,7 +74,7 @@ def _radiative_weight(s, speed, cooling):
     # energy per mass to what could radiate before either shock breaks out.
     jump = piston / mach
     heat = T*(jump + .5*GAMMA*piston**2)
-    density = (s.pressure/T) / (1. - jump)
+    density = (s.confining/T) / (1. - jump)
     capacity = duration*density*cooling.rate_at(T + (GAMMA-1)*heat)
     valid = s.present & (T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)) & (heat > 0.)
     weight = jnp.where(valid, capacity, 0.) / jnp.where(valid, capacity+heat, 1.)

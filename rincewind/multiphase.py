@@ -45,6 +45,7 @@ def source(x, gravity, rsrc, model, *, geometry=None):
 
     if isinstance(model.mass, Sizes) and model.mass.annuli is not None:
         share = jax.vmap(fraction)(*jnp.asarray(model.mass.annuli).T)
+        share = jnp.where(jnp.asarray(model.mass.weights)[:, None] > 0., share, 0.)
     else:
         share = fraction(model.launch_inner, model.launch_outer)
     # population applies the class mass fractions to these spatial weights.
