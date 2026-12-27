@@ -151,9 +151,20 @@ for cold_rate in (.015, 1.5):
 
 The mixed cooling time is 1 for both tables. With the weaker cold-side cooling the cloud loses mass ($G/L=0.65$). With the stronger cooling it grows ($G/L=3.03$). The default calculation gives $G/L=2.5$ for both.
 
+A similar sign change is possible with solar cooling. Take a 1 pc cloud at $10^4$ K in a $10^6$ K wind, with $P_h/k_B=10^6$ K cm⁻³ and slip 600 km/s. Use the dust-free Cloudy C17.03 solar table from `radhydro.solar_cooling("cloudy")`, zero turbulence and fixed particle mass $0.597m_p$. Convert the cooling coefficient per $n_H^2$ to one per $\rho^2$ by multiplying by $(0.741/m_p)^2$. The mixed cooling time is 714 yr and the path time is 12,300 yr. With the same parcel coefficients, $G/L$ falls from 11.4 to 0.66. Here the table cools very slowly near its lower endpoint. Changes in the particle mass and ionization along the path can be important.
+
+This parcel spends 92% of its time between $2T_c$ and $T_c$, where it emits the last $1/9$ of the energy. Compare the **mean time of energy release** with the time of arrival at $T_c$. For monotonically falling specific enthalpy $h$,
+
+$$
+\bar t_E = \frac{\int_0^{t_{\rm path}} t\,(-\dot h)\, dt}{h_m-h_c}
+= \int_0^{t_{\rm path}} \frac{h(t)-h_c}{h_m-h_c}\,dt .
+$$
+
+It is only 633 yr here. Supplying its reciprocal as `inv_capture` would give $G/L=12.9$. An experimental capture criterion based on energy loss can thus differ sharply from one that requires cooling all the way to the floor. The two-phase model omits radiation from parcels that cool partly and escape.
+
 ### Does the extra temperature range improve the predictions?
 
-Use the [evolving area](cloud-area.md) with `stretch=1.` and $f_{\rm mix}=f_{\rm cool}=1$. Keep every other parameter fixed. For the four broken power laws, $t_{\rm cool}/t_{\rm cool,m}=\max(1/\eta,(T/T_m)^2)$ on the cooling path, with $\eta=1,2,6,60$. For the other winds estimate the integral from the authors' cooling curves. Use the same [measurements and error definitions](cloud-area.md#comparison-with-resolved-simulations) as for the area comparison.
+Use the [evolving area](cloud-area.md) with `stretch=1.` and $f_{\rm mix}=f_{\rm cool}=1$. Keep every other parameter fixed. For the four broken power laws, $t_{\rm cool}/t_{\rm cool,m}=\max(1/\eta,(T/T_m)^2)$ on the cooling path, with $\eta=1,2,6,60$. For the 2022 fast-cooling winds, integrate the temperature curves in Fig. 14 assuming constant molecular weight below the mixed state. For the 2024 winds, integrate in specific internal energy along the [isobar in Abruzzo et al. 2023, Fig. 1](https://arxiv.org/pdf/2307.03228v1#page=2). Use the same [measurements and error definitions](cloud-area.md#comparison-with-resolved-simulations) as for the area comparison.
 
 | Sample | Measurements | Mass error, mixed | Mass error, path | Slip error, mixed | Slip error, path |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -164,4 +175,4 @@ Use the [evolving area](cloud-area.md) with `stretch=1.` and $f_{\rm mix}=f_{\rm
 
 The path option improves the ordering of clouds with identical mixed-gas cooling times. The predicted masses in the four runs are $1.08,1.44,1.73,1.82M_0$ at eight crushing times. **The first two should have less mass than at launch.** The independent adaptive ODE and the local exchange kernel give the same mass to within $1.3\times10^{-7}$ dex in these comparisons. Time integration error is small compared with uncertainty about the cloud model.
 
-The data guided this option. For the 22 winds, it reduces aggregate mass error but increases velocity error. Using the deterministic probability instead gives errors of 0.116 dex in mass and 0.084 in slip for the plotted snapshots. The [tracer constraint](cloud-area.md#can-a-closed-reservoir-return-enough-stripped-gas) holds for all three choices.
+The data guided this option. For the 22 winds, it reduces aggregate mass error but increases velocity error. Omit the smallest cloud and the mass error at the three fixed times changes only from 0.159 to 0.155 dex. Using the deterministic probability instead gives errors of 0.116 dex in mass and 0.084 in slip for the plotted snapshots. The [tracer constraint](cloud-area.md#can-a-closed-reservoir-return-enough-stripped-gas) holds for all three choices.

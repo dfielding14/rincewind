@@ -21,7 +21,7 @@ $$
 V=\sqrt{\frac{2L_h}{\dot M_h}},\qquad y=\frac{v}{V}.
 $$
 
-Use the kinetic and enthalpy flux **at the location of the cloud**. Potential energy and photons are excluded. Nonnegative pressure and $v^2\ge 5P/(3\rho)$ give $1/2\le y\le 1$. Thus
+Use the kinetic and enthalpy flux **at the location of the cloud**. Potential energy and photons are excluded. The same bounds apply to the sum of thermal and isotropic turbulent pressures if both energies are advected with the same adiabatic index and the sonic condition uses that total pressure. Nonnegative pressure and $v^2\ge 5P/(3\rho)$ give $1/2\le y\le 1$. Thus
 
 $$
 P=\frac{\sqrt{2L_h\dot M_h}}{A}\frac{1-y^2}{5y}
