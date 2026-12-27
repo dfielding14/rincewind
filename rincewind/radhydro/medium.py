@@ -335,7 +335,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
     elif cloud is not None and cloud.pressure_ratio is not None:
         raise ValueError("Initial cloud pressures require a finite pressure response")
     if model.stripped is not None:
-        extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), len(classes)//2)))
+        count = len(classes) - model.stripped.ratios.parents(len(classes))
+        extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), count)))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
     a = matter.phases(g, U, ions, extra, model.layers)

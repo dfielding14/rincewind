@@ -44,6 +44,35 @@ Here $C$ comes from the parent and $H$ from diffuse gas. `f_turb` times the slip
 
 New gas enters at $(C u_c + H u_h)/(C+H)$. The power lost from bulk motion at birth is $C H (u_h-u_c)^2/[2(C+H)]$. `support` puts part of this power into the turbulent enthalpy of the new objects. `stirring` goes to diffuse turbulence at the parent radius. The rest heats the gas. If the wind has two eddy populations, stirring feeds the wake. Preexisting turbulent enthalpy carried out of the wind becomes internal support if available, otherwise heat. Thermalization upon joining a stream with another velocity conserves total energy.
 
+## Can two pieces of the same cloud have different fates?
+
+Weakly mixed gas might cool and fall back into the parent while a more strongly heated piece escapes. Try dividing the two donor rates among independently evolving streams. Start with the imports and radius in the first example.
+
+~~~python
+ratio = rh.MixingRatios(cold=(.5, .5), hot=(.05, .95))
+size = Sizes((1.e30, 3.e29, 3.e29), (1., 0., 0.))
+clouds = Clouds(0., 0., size, 8.e10, f_mix=.6, f_cool=.45)
+gas = rh.Medium(clouds=clouds, implicit=True, stripped=rh.StrippedGas(ratios=ratio))
+wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(), medium=gas)
+seed = rh.CloudSeed([[1.e-25], [0.], [0.]], velocity=5.e6, temperature=1.e3)
+start = wind.initial(.1, 1.e6, 2.e7, ions=[0., 1.], clouds=seed)
+print(wind.transfers(wind.advance(start, 1.e9))["parcel_entrained"])
+~~~
+
+The second mixture receives 19 times as much hot gas per gram stripped as the first. Their masses, enthalpies, ions, grains and velocities evolve independently after birth. With two parents use the order `[parent 1, parent 2, mixture A1, mixture A2, mixture B1, mixture B2]`. The `parcel_*` budgets follow this same order starting at A1. Diffuse capture by ram drag is accounted separately. Extra streams cost more chemistry and radiation solves. Start with two mixtures.
+
+Let $C_i$ and $H_i$ be the donor mass rates in mixture $i$, $u_i$ its birth velocity and $\bar u$ the mean velocity of all newly mixed gas. The kinetic energy budget requires
+
+$$
+\frac{CH}{2(C+H)}(u_h-u_c)^2 =
+\sum_i \frac{C_i H_i}{2(C_i+H_i)}(u_h-u_c)^2 +
+\frac12\sum_i (C_i+H_i)(u_i-\bar u)^2 .
+$$
+
+Only the first sum can heat or stir the gas at birth. The second remains in relative motion between the streams. When two streams return at different speeds, include the kinetic energy they lose in joining the parent. This matters even when their impulses cancel.
+
+For more groups, `rh.MixingRatios.lognormal(sigma=1.3, groups=4)` samples a continuous hot-to-stripped mass ratio $(H/C)\exp(\sigma z-\sigma^2/2)$. Per gram of stripped material, $z$ is standard normal. Between two cuts the fractions drawn from the donors are $\Delta\Phi(z)$ and $\Delta\Phi(z-\sigma)$ respectively, where $\Phi$ is the normal cumulative distribution. The cuts are quantiles of a normal centered halfway between 0 and $\sigma$. This gives exact donor mass fractions at any group count. Vary the width and double the group count to test sensitivity. Neither the distribution nor its width has been established for actual interfaces.
+
 ## Will the gas come back?
 
 Use subscript $s$ for stripped gas. The proposed return law tolerates some excess enthalpy and velocity offset. Define $e = [h_s + (u_s-u_c)^2/2]/h_c$. Take $a=1$ for $e\le 1$, falling linearly to zero at `contrast`. In a cell without parents, $a=0$. Material can
@@ -52,6 +81,8 @@ Use subscript $s$ for stripped gas. The proposed return law tolerates some exces
 - disperse into the wind at `dispersal` times $(1-a)M_s |u_s-u_h|/(R_s\sqrt{\chi_s})$.
 
 Thus cooling alone cannot guarantee return. Co-moving gas with no parent can remain detached indefinitely. Gas can interact again wherever both streams occupy the same radial cell. Actual overlap in angle and parent identity are unresolved.
+
+With several mixtures use the sum of their masses for $M_s$ in the return rate. Apportion $\min(M,M_s)$ by the individual mass fractions, then apply each mixture's own $a$. This bounds total return per crossing independently of the number of mixtures. All gas of the same class in a radial cell shares one velocity and one thermal history per layer. Increasing the number of ratios still leaves the distribution of stripping times unresolved.
 
 ## Optional direct capture and breakup
 

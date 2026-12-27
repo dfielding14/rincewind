@@ -139,9 +139,10 @@ def deposit_heat(heating, C, model):
     heat = matter.streams(heating[:, 1:], model.layers)
     gone = C[..., :1] == 0.
     if model.stripped is not None:
-        n = len(C)//2
+        ratios = model.stripped.ratios
+        n = ratios.parents(len(C))
         moved = jnp.where(gone[:n], heat[:n], 0.)
-        heat = jnp.concatenate((heat[:n]-moved, heat[n:]+moved))
+        heat = jnp.concatenate((heat[:n]-moved, heat[n:]+ratios.share(moved)))
     returned = jnp.where(gone, heat, 0.)
     diffuse = heating[:, 0]+returned.sum((0, 2))
     return jnp.column_stack((diffuse, matter.flatten(heat-returned)))
