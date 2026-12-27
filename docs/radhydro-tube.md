@@ -40,6 +40,8 @@ For a cooling control with `mode="cie"`, supply just `geometry`. To use measured
 
 [Nguyen & Thompson (2021), Sections 3.1 and 4.2](https://arxiv.org/pdf/2108.07343) discuss how the area affects galactic winds and infer separate area profiles for the two sides of M82. The radiation model here is an additional assumption. For axial distance, `omega` sets $A(R)/R^2$. A circular cone with this normalization has half-angle $\arctan\sqrt{\Omega/\pi}$. Even `omega=4*np.pi` describes a lobe when you select `tube`. Omit both options for spherical gas and light.
 
+For gas supplied by a surrounding halo, choose between [steady accretion through the tube and a spherical inflow projected onto it](halo-accretion.md#choose-how-the-halo-feeds-a-lobe). The choice changes the wind-off evolution.
+
 ## Look through the lobe
 
 An area law alone cannot specify a sightline. Supply an inclination and positions on the sky in cm. Positive $y$ follows the projected axis and $x$ runs across it. Measure inclination from the direction to the observer. Use `side=-1` to reflect the lobe through the origin.
@@ -91,3 +93,22 @@ The [transport tests](../tests/test_radhydro_tube.py) compare the light crossing
 The effect can be much larger for wind light. In a transparent cylinder of constant radius, place a thin emitting layer five radii downstream of the mark. At an open end another twenty radii beyond the layer, the sweep gives 3.6 times the correct illumination. Marking the far edge of the layer reduces the error below 0.1% at 128 angles. A source moving through a fixed set of marks can therefore have a time-dependent error.
 
 For a uniform conical source of height and base radius $R$ feeding a transparent cylinder, integrate the scalar flux $F$ over pairs of source and receiver points. Each source element of luminosity $dQ$ contributes $dQ/(4\pi d^2)$ at separation $d$. Average $F$ over a thin layer just below the open end. For cylinder lengths from $0.5R$ to $20R$, the largest overestimate was 28% with one mark, 4.5% with the three heights in the example and 0.96% with eight evenly spaced marks. This check used 64 angles and 32 source cells. These synthetic problems test specific geometries and optical depths. A swept, partly opaque layer needs its own resolution check.
+
+## Where to mark wind emission
+
+Use an earlier run to locate gas that illuminates a distant part of the wind. For emission from the evolving ions, calculate photons per second in each cell and band.
+
+```python
+from rincewind.radhydro import charge, tube
+
+net = wind.inputs.plasma
+p = wind.profile(end)
+at = charge.interval(net.logT, p["temperature"])
+rates = charge.spectrum(net, at, end.ions*net.weight*p["ne"][:, None])
+extra = tube.emission_faces(wind.grid(end).edge, rates, R)
+marks = np.r_[.5*R, .75*R, extra]
+```
+
+Give `tube_faces=marks` to a fresh run. To target specific energy bands or other emitters, supply their rates. With `count=1`, the helper marks the height enclosing 95% of the exterior light. By default it splits the emission into two regions, minimizing the rate-weighted variance of height within them, and marks each in the same way. A cell counts at its upper face. The outer boundary cannot add another ray family and is excluded.
+
+This rule favors outward propagation from thin layers. It reduces the error in the thin-layer example above to less than 1% with 32 angles. For a moving source, sample several times and check that the marks span its trajectory. A broad source, or a faint source seen through much less opacity, can still require additional marks. Recheck the local field and ion fractions with the new heights.

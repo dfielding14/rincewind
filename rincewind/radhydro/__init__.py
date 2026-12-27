@@ -5,5 +5,5 @@ from .gas import Reservoir
 from .inflow import cooling_flow
 from .wind import AdvanceError, Wind
 from .observing import columns, intensity
-from .projection import CircularLobe
+from .projection import CircularLobe, project_halo
 from .medium import CloudSeed, Medium

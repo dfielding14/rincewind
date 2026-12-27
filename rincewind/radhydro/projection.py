@@ -1,8 +1,44 @@
-"""Parallel sightlines through an explicitly circular, axial flow."""
+"""Spherical halo gas and parallel sightlines in an explicitly circular lobe."""
 
 from dataclasses import dataclass
 
 import numpy as np
+
+from ..physics import GAMMA
+
+
+def project_halo(halo, geometry, *, samples=32, thermalize=False):
+    """Map spherical (rho, v_r, P) to initial gas in one circular lobe.
+
+    The returned profile(z) averages density, axial momentum and thermal
+    pressure across the disk A(z). Unresolved kinetic energy is dropped
+    by default. Set thermalize=True to add it to the internal energy.
+    The halo must cover the whole disk, including its rim. Once the side
+    wall is closed to gas, this initial condition need not be steady.
+    """
+    x, w = np.polynomial.legendre.leggauss(samples)
+    # Include both limits so that a truncated halo cannot miss the rim.
+    t, w = np.r_[0., (1+x)/2, 1.], np.r_[0., w, 0.]
+
+    def profile(z):
+        z = np.asarray(z, float)[..., None]
+        if not np.all((z > 0.) & np.isfinite(z)):
+            raise ValueError("Need positive heights inside the spherical halo")
+        edge = z/np.hypot(z, np.sqrt(geometry.area(z)/np.pi))
+        mu = edge*(1-t)+t
+        rho, v, p = np.moveaxis(halo(z/mu), -1, 0)
+        # dA = 2 pi z² |dmu| / mu³. The axial mass integrand is
+        # constant in mu for a steady spherical flow with rho v ∝ 1/r².
+        area = w*(edge/mu)**2/((1+edge)*mu)
+        density = np.sum(area*rho, axis=-1)
+        speed = np.sum(area*rho*v*mu, axis=-1)/density
+        pressure = np.sum(area*p, axis=-1)
+        if thermalize:
+            variance = (v*mu-speed[..., None])**2 + v*v*(1-mu)*(1+mu)
+            pressure += .5*(GAMMA-1)*np.sum(area*rho*variance, axis=-1)
+        return np.stack((density, speed, pressure), axis=-1)
+
+    return profile
 
 
 def _volume(width, a, b):

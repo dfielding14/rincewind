@@ -373,6 +373,8 @@ class Wind:
             mesh = self.inputs.mesh
             if mesh is not None and mesh.layer is not None and "layer_edges" not in data:
                 raise ValueError("Checkpoint lacks the moving layer positions")
+            if self.inputs.reservoir is not None and "boundary" not in data:
+                raise ValueError("Checkpoint lacks the gas boundary budget")
             if self.geometry is not None and self.options.mode != "cie" and "light_boundary" not in data:
                 raise ValueError("Checkpoint lacks the radiation boundary budget")
             values = {k: data[k] for k in State._fields if k in data}

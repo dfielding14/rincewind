@@ -27,6 +27,45 @@ class Paths(NamedTuple):
     faces: np.ndarray | None = None
 
 
+def emission_faces(edge, emitted, radius, count=2):
+    """Suggest up to two extra tube_faces [cm] for a new run.
+
+    Give wind photon rates [1/s] per gas cell, optionally by group.
+    Consider cells whose upper face lies strictly between the stellar
+    surface and outer boundary. For two marks, split this distribution
+    to minimize the rate-weighted height variance within the two regions.
+    Mark the first face enclosing 95% of the rate in each region.
+    This heuristic favors outward light from narrow emitting layers.
+    """
+    z, q = np.asarray(edge, float), np.asarray(emitted, float)
+    if (z.ndim != 1 or len(z) < 2 or not np.all(np.isfinite(z))
+            or np.any(np.diff(z) <= 0.) or not z[0] <= radius <= z[-1]):
+        raise ValueError("Need increasing gas edges containing the stellar surface")
+    if count not in (1, 2):
+        raise ValueError("Choose one or two marks")
+    if (q.ndim not in (1, 2) or len(q) != len(z)-1
+            or np.any(q < 0.) or not np.all(np.isfinite(q))):
+        raise ValueError("Give nonnegative photon rates by cell or by cell and group")
+    q = q.sum(axis=1) if q.ndim == 2 else q
+    use = (z[1:-1] > radius) & (q[:-1] > 0.)
+    z, q = z[1:-1][use], q[:-1][use]
+    if len(z) <= count:
+        return z
+
+    cuts = []
+    if count == 2:
+        # Test each cut using the separation of the two weighted means.
+        def sums(a):
+            return a.cumsum()[:-1], a[::-1].cumsum()[-2::-1]
+        left, right = sums(q)
+        a, b = sums(q*(z-z[0]))
+        gain = (left/q.sum())*(right/q.sum())*(b/right-a/left)**2
+        cuts.append(gain.argmax()+1)
+
+    return np.array([h[np.searchsorted(w.cumsum(), .95*w.sum())]
+                     for h, w in zip(np.split(z, cuts), np.split(q, cuts))])
+
+
 def overlap(a, b, d, xp):
     """Area shared by disks of radii a, b with centers d apart."""
     x = .5*(d + (a-b)*(a+b)/xp.where(d > 0., d, 1.))
