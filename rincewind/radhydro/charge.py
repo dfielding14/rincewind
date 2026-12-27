@@ -80,19 +80,25 @@ def photo(net, flux):
     return (flux @ (net.sigma-net.double).T, flux @ net.double.T)
 
 
-def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False):
+def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False, survive=None):
     ion, auger = light
     up = ne[:, None]*linear(net.impact, at) + ion
     down = ne[:, None]*linear(net.alpha, at)
     if extra is not None:
         up = up+extra[0]
         down = down+extra[1]
+    if survive is not None:
+        # For a diagonal grain sink S, solve for N* = (1 + dt S) N_end.
+        # Outgoing gas rates act on N_end = survive N*. The sum of N*
+        # still counts every nucleus, including those deposited on solids.
+        up, down, auger = up*survive, down*survive, auger*survive
     result = solve(x, up, down, auger, dt)
-    if depleted:
+    if depleted or survive is not None:
         # Preserve the number of nuclei still in the gas phase.
         total = result @ net.members
         ratio = (x @ net.members) / jnp.where(total > 0., total, 1.)
-        return result * ratio[:, net.element]
+        result = result * ratio[:, net.element]
+        return result if survive is None else result*survive
     return result / (result @ net.members)[:, net.element]
 
 
