@@ -134,7 +134,7 @@ python -m examples.stellar_precursor --cells 1024 --figure stellar-relaxation
 
 ![Response of stellar dispersion and thermal temperature ahead of a cloud source to added power in cloud wakes](figures/stellar-relaxation.png)
 
-The two-scale figure and table here use an earlier centered population flux. The example has a cold source of $0.20\dot M_\star$ between $2R_\star$ and $2.25R_\star$. In each pair the control uses `Wake(fraction=0)`. The figure shows individual cells at $t=20R_\star/v_\star$ on a 1,024-cell mesh. Both transport laws leave the upstream **wake** inventory exactly zero. The difference arises in the heat and the stellar eddies.
+The two-scale example has a cold source of $0.20\dot M_\star$ between $2R_\star$ and $2.25R_\star$. In each pair the control uses `Wake(fraction=0)`. The figure shows individual cells at $t=20R_\star/v_\star$ on a 1,024-cell mesh. Both transport laws leave the upstream **wake** inventory exactly zero. The difference arises in the heat and the stellar eddies.
 
 The table gives percentage changes in dispersion and temperature relative to the control in the last upstream cell, which approaches the launch surface as the resolution increases. The escaping cold rates are in units of $\dot M_\star$, averaged over the last two crossing times. The diffusion reference in both tables comes from the [upstream wind study](cascade-tests.md#a-stirred-upstream-wind), repeated here at 1,024 cells.
 
@@ -142,12 +142,12 @@ The table gives percentage changes in dispersion and temperature relative to the
 |---|---:|---:|---:|---:|---:|
 | Diffusion | 1,024 | +1.73% | −0.240% | 0.17809 | 0.22574 |
 | Diffusion | 2,048 | +1.89% | −0.265% | 0.17797 | 0.22550 |
-| Relaxation | 256 | +0.282% | +0.0583% | 0.18281 | 0.23118 |
-| Relaxation | 512 | +0.100% | +0.0087% | 0.18446 | 0.23264 |
-| Relaxation | 1,024 | +0.0348% | +0.0027% | 0.18516 | 0.23316 |
-| Relaxation | 2,048 | +0.0111% | +0.00034% | 0.18548 | 0.23338 |
+| Relaxation | 256 | +0.281% | +0.0993% | 0.18282 | 0.23118 |
+| Relaxation | 512 | +0.0999% | +0.0202% | 0.18447 | 0.23264 |
+| Relaxation | 1,024 | +0.0347% | +0.0030% | 0.18517 | 0.23316 |
+| Relaxation | 2,048 | +0.0111% | −0.00046% | 0.18548 | 0.23338 |
 
-At 2,048 cells, relaxation suppresses the near-edge dispersion response by a factor of 170 while allowing 0.079% of the stellar power through the launch surface as heat and 0.0080% as eddy energy, both outward. **Some leakage remains.** At $r<1.75R_\star$ the peak dispersion error at 1,024 cells is 0.00011% with relaxation, larger than the 0.000036% from diffusion. Averaging the signed changes with weights $(1/4,1/2,1/4)$ before taking the peak reduces them to $5.4\times10^{-7}$% and $2.7\times10^{-5}$%, respectively. The residual with relaxation largely alternates in sign between cells.
+At 2,048 cells, relaxation suppresses the near-edge dispersion response by a factor of 170 while allowing 0.079% of the stellar power through the launch surface as heat and 0.0080% as eddy energy, both outward. The temperature response in the last upstream cell changes sign as it shrinks. **Some leakage remains.** At $r<1.75R_\star$ the peak dispersion error at 1,024 cells is 0.00011% with relaxation, larger than the 0.000036% from diffusion. Averaging the signed changes with weights $(1/4,1/2,1/4)$ before taking the peak reduces them to $5.4\times10^{-7}$% and $2.7\times10^{-5}$%, respectively. The residual with relaxation largely alternates in sign between cells.
 
 ### Strong stellar driving
 

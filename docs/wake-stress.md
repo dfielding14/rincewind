@@ -84,7 +84,11 @@ where $f_d$ is the injection fraction. The same axial stress can result from ver
 
 In three-dimensional single-cloud tests with initial density contrast 100 and wind Mach 1.5, averaging hot gas over cubes of one cloud radius gives axial fluctuation stress 2.24 and 2.10 times the isotropic estimate in the adiabatic and rapidly cooling cases. This pools times $1$–$3\,t_{\rm cc}$ at 16 cells per initial cloud radius. The crushing time $t_{\rm cc}$ is the initial radius times the square root of the density contrast divided by the wind speed.
 
-One test supplies the **measured** hot velocity, strain and variance along trajectories and infers the required stirring history. With the initial cloud radius for $L_w$ and $C_D=1.25$, training on the coarse adiabatic run gives $f_d=0.841$, $T=4.62$. Shortening $T$ to 1 and raising $f_d$ to 0.949 costs only 0.0011 in relative rms stress error. With $C_D=0.08$ the fit prefers no return.
+Both [Athena++](https://doi.org/10.3847/1538-4365/ab929b) experiments start from the same perturbed cloud in pressure equilibrium with the wind. The idealized cooling curve leaves the unperturbed wind hot and gives an isochoric cooling time of $0.1\,t_{\rm cc}$ at the geometric mean of the initial phase temperatures and densities. There is no magnetic field or explicit conduction or viscosity.
+
+One test supplies the **measured** hot velocity, strain and variance along trajectories. After straining and dissipating the eddies in each substep, match the measured variance. Deposit any deficit at $f_d$ and the initial cloud radius. Remove any excess proportionally. This signed correction can absorb unresolved transport or organized bulk motion.
+
+Use the adiabatic run at eight cells per cloud radius to fit the parameters. Trajectories that entered from the quiet inlet during $1$–$3\,t_{\rm cc}$ account for 77% of the summed squared axial stress in that interval. Fitting these trajectories with $C_D=1.25$ gives $f_d=0.841$, $T=4.62$. Shortening $T$ to 1 and raising $f_d$ to 0.949 costs only 0.0011 in relative rms stress error. With $C_D=0.08$ the fit prefers no return.
 
 ![Errors in the hot axial fluctuation stress and total axial pressure in a single-cloud wind, with and without rapid cooling](figures/wake-stress-transfer.png)
 
@@ -95,6 +99,22 @@ From $1$ to $3\,t_{\rm cc}$, the directional model reduces the total axial press
 These conditional tests supply the total variance. At $1$–$3\,t_{\rm cc}$, subtracting organized motions in cylindrical annuli leaves only 13.0% and 12.5% of that variance in the two fine runs. Even with perfectly axial fluctuations, those remainders are too small to explain the whole slab stress if the rest is taken as isotropic. Late in both runs, downstream of the slab containing the most cold mass, the remaining motions have nearly the same axial share, 0.54. The organized motions have shares of 0.79 and 0.38 respectively. The model predicts 0.80 and 0.81 for the full variance.
 
 The measurements motivate an axial bias and a range of return times. They do not establish that the coupled wind predicts the measured wake energy or that all the organized flow should dissipate as turbulence.
+
+## What changes in a declining wind?
+
+Start a [Chevalier–Clegg wind](cascade.md#start-with-a-steady-wind) with $7\,M_\odot$/yr and $4\times10^{42}$ erg/s inside 200 pc. Reduce the power linearly to one quarter between 0.15 and 0.30 Myr. Use a 1.6 kpc spherical domain, a solar collisional-equilibrium cooling curve, an 8,000 K temperature floor and no gravity or direct stellar stirring.
+
+Launch a pulse of clouds at 220–380 pc with mass density $0.2\rho\cos^2[\pi(r-300\,{\rm pc})/(160\,{\rm pc})]$. Put 80% of the mass in $10^4\,M_\odot$ clouds moving at 300 km/s. The remaining $10^3\,M_\odot$ clouds move with the local wind. Use the [FB22 exchange rates](feedback.md) with equal mixing and cooling factors of 0.448. Store half the available slip losses in wakes at one cloud radius. Set the mixing coefficient to 0.3 and enable flux memory. Compare $f_d=0.841$, $T=4.62$ with immediate return.
+
+![Local dispersions and stored wake energy in a declining spherical wind for two decay coefficients](figures/wake-stress-wind.png)
+
+The upper panels show local dispersions at 0.30 Myr on a 1,024-cell grid. The lower panels sum wake energy over the volume. The small decay coefficient in the right column tests sensitivity while holding the directional model fixed.
+
+For $C_D=1.25$, sample each profile where its specific wake energy peaks. The isotropic dispersion is 17.0 km/s. The directional result has axial and transverse dispersions 28.8 and 8.3 km/s. Random motions do less work against transverse expansion. Over 1 Myr the share of injected wake energy spent on the flow falls from 40.7% to 23.0%, while the share returned as heat by decay rises from 50.9% to 65.6%.
+
+At $C_D=1.25$ and 0.08 respectively, the peak wake energy increases by 24.6% and 57.2%. The increase in final cold mass including outflow is only 0.071% and 0.258%. Halving the resolution changes the two peak energy increases by less than 0.4 percentage points. The runs supply floor heat totaling less than 4% of the wake input. These differences in cold mass are too small to establish a general effect on cloud survival.
+
+Isotropic stellar motions can dilute the angular dependence. At 499 pc and 0.30 Myr, with $C_D=0.08$, the axial and transverse dispersions are 36.3 and 10.4 km/s without direct stellar stirring. Putting 15% of the stellar power into eddies at a scale of 20 pc gives 63.6 and 52.6 km/s. The isotropic model gives 55.6 km/s there. These are local velocities before sightline projection or emission weighting.
 
 ## Finite-speed energy transport
 
