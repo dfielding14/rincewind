@@ -12,7 +12,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, coupling, matter
+from . import capture, charge, coupling, matter
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,7 @@ class Medium:
     implicit: bool = False
     cloud_trace: float = 0.
     scattering: bool = False
+    slip_heat: float = 0.     # fraction of shear energy in the cooling path
 
     def __post_init__(self):
         weights = self.layers
@@ -58,6 +59,10 @@ class Medium:
             raise ValueError("Need a nonnegative cloud temperature floor in kelvin")
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
+        law = None if self.clouds is None else self.clouds.law
+        if (not 0. <= self.slip_heat <= 1. or
+                (self.slip_heat and not capture.enabled(law))):
+            raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")
         if not all(0. <= f <= 1. for f in (self.ambient_dust, self.wind_dust, self.cloud_dust)):
             raise ValueError("Seed dust fractions must be between zero and one")
 
@@ -96,6 +101,7 @@ class Setup(NamedTuple):
     collisional: jax.Array | None
     collisions: ShockLoss | None
     cloud_scale: jax.Array | None = None
+    capture: tuple | None = None
 
 
 # Integrated over the domain and time. Entries are energies in erg except
@@ -104,7 +110,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "projection_loss", "stream_loss", "gravity_error", "wake", "dropout",
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
-          "scattering_work", "escaped_light", "shielded_light")
+          "scattering_work", "escaped_light", "shielded_light", "partial_loss")
 
 
 class Components(NamedTuple):
@@ -163,7 +169,11 @@ def setup(model, net, radius, g, curve):
             if not np.all(np.diff(theta) > 0.):
                 raise ValueError("Cloud collisions need increasing equilibrium P/rho")
             collisions = ShockLoss(jnp.log10(theta), power)
-    return replace(model, dust=None), Setup(radius, grains, material, cie, collisions)
+    path = None
+    if clouds is not None and capture.enabled(clouds.law):
+        path = capture.table(net, curve)
+    return replace(model, dust=None), Setup(radius, grains, material, cie, collisions,
+                                          capture=path)
 
 
 def ambient(net, model, setup):

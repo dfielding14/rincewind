@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from .. import cloud_sources
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, coupling, gas, matter, medium
+from . import capture, charge, coupling, gas, matter, medium
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives):
@@ -48,11 +48,14 @@ def _cooling(p, T, pressure, reference, *, spectrum=False):
     return ((GAMMA-1.)*loss/P).reshape(T.shape)
 
 
-def cooling_times(p, weights, s):
-    T, x, Tc, y = _mixed(p.plasma, weights, s.pressure/s.rho, s.temperature,
+def cooling_times(p, opt, s):
+    T, x, Tc, y = _mixed(p.plasma, opt.medium.layers, s.pressure/s.rho, s.temperature,
                           s.passive_hot, s.passive_cold)
-    return dict(inv_cool=_cooling(p, T, s.pressure, x),
-                inv_cold=_cooling(p, Tc, s.confining, y))
+    rates = dict(inv_cool=_cooling(p, T, s.pressure, x),
+                 inv_cold=_cooling(p, Tc, s.confining, y))
+    if p.medium.capture is not None:
+        rates.update(capture.fields(p, opt, s))
+    return rates
 
 
 def exchange(p, opt, g, U, ions, extra, time, dt):
@@ -69,7 +72,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     after, cold, book, peak = cloud_sources.exchange_cells(
         hot, C, g.volume, g.phi, dt, model.clouds, cooling=p.medium.collisions,
         position=g.center, time=time,
-        temperature=Tc, fields=partial(cooling_times, p, weights),
+        temperature=Tc, fields=partial(cooling_times, p, opt),
         KL=KL, wake=model.wake, confinement=True, surface=surface)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     light = jnp.zeros_like(extra.interface)
@@ -83,7 +86,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
         light = (photons*(book.radiation/dt)[..., None]).sum(axis=0)
     extra = medium.record(extra, growth=book.grow, shedding=book.loss,
                           splits=book.fragment, mergers=book.coagulate,
-                          mixing_loss=book.radiation, collision_loss=book.collision_loss,
+                          mixing_loss=book.radiation, partial_loss=book.partial,
+                          collision_loss=book.collision_loss,
                           projection_loss=book.projection_loss, wake=book.wake_energy,
                           dropout=book.dropout)
     ni = len(net.weight)
