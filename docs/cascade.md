@@ -94,11 +94,11 @@ t_{\rm eddy}^{-1}
    = C_{\rm ent}\,\frac{u}{R_c}\min\!\left[1,(R_c/L)^{1/3}\right].
 $$
 
-This is a hypothesis about the turbulent velocity difference across a cloud. Other exchange laws can use their own speed or timescale. Set `entrainment=0` to keep the original shear rate. With `confinement=True`, the clouds adjust their density to the full confining pressure $P$. The default uses only $P_{\rm th}$. Both options use the thermal temperature for hot gas cooling. Archived emission estimates include stirring, condensation of $K$ and any evolved interface area. Absorption and continuum transfer still use equal-volume spherical silhouettes and path lengths.
+This is a hypothesis about the turbulent velocity difference across a cloud. Other exchange laws can use their own speed or timescale. Set `entrainment=0` to keep the original shear rate. With `confinement=True`, the clouds adjust their density to the full confining pressure $P$. The default uses only $P_{\rm th}$. Both options use the thermal temperature for hot gas cooling. Archived emission estimates include stirring, condensation of $K$ and any evolved interface area. Absorption and continuum transfer still use equal-volume spherical silhouettes and path lengths. If using the snapshot reader, access fields by name. Its tuple now includes `cloud_pressure`.
 
 Faster mixing can reduce the rate of net condensation. In an [example with three cooling strengths](cascade-tests.md#can-wake-stirring-change-the-sign-of-cloud-growth), stirring changed the escaping cold mass rate by −13.75% to +6.26%.
 
-**Multiple driving scales are a limitation.** The state stores $K$ and $KL$. New or transported eddies therefore mix with an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the mean length and *reduces* the estimated velocity variance on scales below $L$ by 36%. Check the sensitivity to the assumed driving sizes when stellar and wake stirring coexist.
+**Multiple driving scales are a limitation.** The state stores $K$ and $KL$. New or transported eddies therefore mix with an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the mean length and *reduces* the estimated velocity variance on scales below $L$ by 36%. [Changing from one mean scale to two independent populations](cascade-tests.md#when-stars-and-wakes-drive-different-scales) reverses the predicted sign of net cloud growth in a test near marginal cooling.
 
 ## Read the budgets
 
@@ -133,7 +133,7 @@ $$
 
 The [implicit solve](../rincewind/bounded.py) reduces one common face conductance before solving for the transfers. In cell variables this gives nonnegative averaging weights shared by all three quantities. It preserves constants, nonnegative energies and the range of eddy sizes. Adding the divergences of both energy transfers to the gas update conserves total energy. The solve is first order in time. It does not mix mass, radial momentum or species in `simulate`.
 
-Two restrictions protect pristine upstream gas. Both neighboring cells must already have $K>0$. The [local shock guard](../rincewind/turbulence.py) vetoes cells around a compressive jump. The transport needs no pair of bounding shocks, so it can act in a free wind stirred by stars or clouds. The guard can miss weak or broad shocks and can suppress real transport in smooth compressions. The speed bound limits the flux. **It does not make diffusion causal.** Even very small nonzero upstream turbulence can permit transfer.
+Two restrictions protect pristine upstream gas. Both neighboring cells must already have $K>0$. The [local shock guard](../rincewind/turbulence.py) vetoes cells around a compressive jump. The transport needs no pair of bounding shocks, so it can act in a free wind stirred by stars or clouds. The guard can miss weak or broad shocks and can suppress real transport in smooth compressions. The speed bound limits the flux. **It does not make diffusion causal.** The [supersonic wind test](cascade-tests.md#a-stirred-upstream-wind) shows an upstream response when both sides of a cloud source have stellar turbulence.
 
 With mixing enabled, inspect `turbulent_blocked`, `turbulent_power` (heat), `turbulent_k_power` and their bounds `turbulent_heat_cap`, `turbulent_k_cap`. These are instantaneous face powers in the small-step limit. The actual finite-step transfers also depend on neighboring faces and the timestep.
 
