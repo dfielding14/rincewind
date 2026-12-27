@@ -26,15 +26,23 @@ class Cascade:
     growth: float = 0.
     mixing: float = 0.
     separate_wakes: bool = False
+    flux_memory: bool = False
 
     @property
     def width(self):
         """Number of inventory columns for the chosen eddy populations."""
         return 4 if self.separate_wakes else 2
 
+    @property
+    def flux_width(self):
+        """Signed heat, total K and population length fluxes for finite-speed mixing."""
+        return 2+self.width//2 if self.flux_memory else 0
+
     def __post_init__(self):
         if self.separate_wakes not in (False, True):
             raise ValueError("Use separate_wakes=True or False")
+        if self.flux_memory not in (False, True) or (self.flux_memory and not self.mixing):
+            raise ValueError("Use flux_memory=True only with positive radial mixing")
         if not all(isfinite(x) and x >= 0. for x in vars(self).values()):
             raise ValueError("Use finite, nonnegative cascade parameters")
         if self.fraction >= 1. or (self.fraction > 0. and self.length == 0.):
@@ -260,6 +268,8 @@ def links(model, g, U, KL, allowed=None):
 
 def powers(model, g, U, KL, allowed=None):
     """Instantaneous signed powers and caps on all faces in the dt → 0 limit."""
+    if model.flux_memory:
+        raise ValueError("Use flux_memory.powers with the stored flux J")
     y, link, cap = links(model, g, U, KL, allowed)
     jump = -jnp.diff(y, axis=0)
     bound = jnp.where(jump != 0., cap/jnp.where(jump != 0., abs(jump), 1.), jnp.inf)
@@ -274,6 +284,8 @@ def powers(model, g, U, KL, allowed=None):
 
 def step(model, g, U, KL, dt, allowed=None):
     """Return U, KL, integrated face transfers of heat and K, and K dissipated."""
+    if model.flux_memory:
+        raise ValueError("Use flux_memory.step with the stored flux J")
     mass = U[:, 0]
     if model.mixing == 0.:
         KL, heat = decay(model, mass, KL, dt)

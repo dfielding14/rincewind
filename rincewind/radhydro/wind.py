@@ -7,7 +7,7 @@ from pathlib import Path
 import jax
 import numpy as np
 
-from .. import cascade, checkpoint
+from .. import cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, gas, grain_budget, rays, material, matter, medium as components
@@ -287,6 +287,8 @@ class Wind:
 
         With separate wakes, k [erg/g] and energy-weighted length [cm]
         also appear with _stellar and _wake suffixes.
+        Flux memory adds instantaneous signed face powers and caps [erg/s],
+        a per-cell flux ratio and a flag for clipping at the current state.
         """
         net, g = self.inputs.plasma, self.grid(state)
         rho, v, p, tracer = gas.primitive_gas(g, state.U).T
@@ -301,6 +303,9 @@ class Wind:
             if KL.shape[1] == 4:
                 other["k_stellar"], other["length_stellar"] = cascade.fields(mass, KL[:, :2])
                 other["k_wake"], other["length_wake"] = cascade.fields(mass, KL[:, 2:])
+            if state.medium.J.shape[1]:
+                model = self.options.medium.turbulence
+                other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J))
         ne, T = charge.thermal(net, rho, p, x, depleted=state.medium is not None)
         return jax.device_get(dict(radius=g.center, density=rho, velocity=v, pressure=p,
                                    temperature=T, wind=tracer, ne=ne, nH=rho*net.nuclei[0],

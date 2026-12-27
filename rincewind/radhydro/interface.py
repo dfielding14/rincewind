@@ -4,7 +4,7 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cascade, cloud_skin, cloud_sources
+from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import capture, charge, coupling, gas, grain_budget, matter, medium
@@ -78,6 +78,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
+    if KL is not None and model.turbulence.flux_memory:
+        J = flux_memory.exchange(extra.J, U[:, 0], after[:, 0],
+                                 book.grow.sum(0), book.loss.sum(0))
+        extra = extra._replace(J=J)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     light = jnp.zeros_like(extra.interface)
     # Keep the last spectrum for sightlines even when feedback is off.

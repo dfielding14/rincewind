@@ -159,6 +159,8 @@ Two restrictions protect pristine upstream gas. Both neighboring cells must alre
 
 With mixing enabled, inspect `turbulent_blocked`, `turbulent_power` (heat), `turbulent_k_power` and their bounds `turbulent_heat_cap`, `turbulent_k_cap`. These are instantaneous face powers in the small-step limit. The actual finite-step transfers also depend on neighboring faces and the timestep.
 
+To give turbulent signals a finite speed in either wind solver, set `flux_memory=True` with positive `mixing`. This replaces the implicit radial diffusion step with [flux relaxation](flux-memory.md). It retains both restrictions above and works with separate wakes. The transport proofs below describe the default diffusion law.
+
 ### Using the kernels in another gas solver
 
 The [cascade routines](../rincewind/cascade.py) take cell inventories $U=(M,Mv,E,M_{\rm wind})$ and pairs `KL` of $(K,KL)$. In cgs the pair has units erg and erg cm. With separate wakes, use columns for the stellar pair followed by the wake pair. The grid supplies `edge`, `center`, `volume`, `area` and `phi` in consistent units. A cell's gas energy $E$ includes $K$ and $M\Phi$. See the [wind adapter](../rincewind/stirred.py) for two stages using the actual gas mass transfers. Use `reservoir=True` in `advect` if incoming boundary material has no eddy energy. Call `pressure_limit` once after both stages, before cooling. The local `step` returns updated gas and eddies, the signed **integrated** transfers of heat and $K$ at every face, and the energy dissipated in each cell. Both end faces are insulated in this transport step. The gas update already includes the transfers. Decay redistributes energy internally.

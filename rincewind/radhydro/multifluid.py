@@ -4,7 +4,7 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cascade, cold_flow, dust
+from .. import cascade, cold_flow, dust, flux_memory
 from ..clouds import sphere_measure
 from . import buoyancy, gas, grain_budget, interface, matter, medium
 
@@ -49,7 +49,14 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
     kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
     fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
     kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
-    new, kl, _, heat = cascade.step(model, h, new, kl, dt)
+    if model.flux_memory:
+        added = .5*dt*mass*(g.source+mid.source)
+        J = flux_memory.advect(extra.J, U[:, 0], u[:, 0], dt*flow, dt*flow2, added)
+        J = flux_memory.pressure_limit(J, kl, limited)
+        new, kl, J, _, heat = flux_memory.step(model, h, new, kl, J, dt)
+        extra = extra._replace(J=J)
+    else:
+        new, kl, _, heat = cascade.step(model, h, new, kl, dt)
     extra = medium.record(extra, dissipated=heat, stellar_K=2*source, eddy_limited=limited,
                           eddy_work=.5*(w1+w2), eddy_export=.5*(e1[0]+e2[0]))
     return new, extra._replace(KL=kl)
@@ -60,6 +67,11 @@ def _pressure(g, before, U, C, extra, model):
         KL = buoyancy.eddies(g, before, U, extra.KL)
         extra = medium.record(extra, eddy_work=cascade.energy(KL-extra.KL))
         extra = extra._replace(KL=KL)
+        if model.turbulence.flux_memory:
+            # At fixed density, sigma*(e, k, kL) scales as (P^1.5, P^1.5, P).
+            ratio = (buoyancy.pressure(g, U)/buoyancy.pressure(g, before))[:, None]
+            J = (extra.J*ratio).at[:, :2].multiply(jnp.sqrt(ratio))
+            extra = extra._replace(J=J)
     return U, extra._replace(cold=matter.partition(g, C, model.layers))
 
 

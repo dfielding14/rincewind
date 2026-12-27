@@ -64,6 +64,7 @@ def compare(wind, control):
         raise ValueError("compare requires single-fluid runs. Use the multiphase budgets for clouds")
     keys = ("sonic", "cooling", "conductivity", "diffusivity", "spitzer", "saturation", "t")
     if (np.any(control["injection"]) or from_run(wind) != from_run(control)
+            or not np.array_equal(wind.get("turbulence_names"), control.get("turbulence_names"))
             or not np.array_equal(wind.get("turbulence_parameters"), control.get("turbulence_parameters"))
             or any(not np.array_equal(wind[k], control[k]) for k in keys)):
         raise ValueError("Use a wind-off run with matching inflow, transport, geometry and output times")
