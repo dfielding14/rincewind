@@ -1,4 +1,4 @@
-"""Split steps for spherical radiation hydrodynamics. All quantities are cgs."""
+"""Split steps for one-dimensional radiation hydrodynamics in cgs."""
 
 from dataclasses import dataclass
 from functools import partial
@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from ..physics import GAMMA
-from . import coupling, gas, material, rays
+from . import coupling, gas, material, rays, tube
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Options:
     light_travel: bool = False
     max_step: float = float("inf")
     temperature_floor: float = 0.
+    geometry: object | None = None
 
 
 class State(NamedTuple):
@@ -44,12 +45,13 @@ class State(NamedTuple):
     floor_heat: float = 0.
     contact_radius: float = 0.
     layer_edges: jax.Array | None = None
+    light_boundary: jax.Array | None = None
 
 
 class Inputs(NamedTuple):
     grid: gas.Grid
     plasma: tuple
-    chords: tuple
+    chords: tuple | None
     history: tuple
     background: jax.Array
     injected: jax.Array | None
@@ -75,7 +77,8 @@ def trial(p, opt, s, dt):
     mass, power, stars = forcing(p.history, s.time+.5*dt)
     move = None
     if p.mesh is not None:
-        move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass)
+        move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass,
+                       geometry=opt.geometry)
     g, good, U, ions, added, out, boost = gas.step(
         g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move)
     radius = s.contact_radius if p.mesh is None else g.edge[len(p.mesh.hot)]
@@ -93,7 +96,9 @@ def trial(p, opt, s, dt):
     else:
         chords = p.chords
         stored = s.stored
-        if p.mesh is not None:
+        if p.mesh is not None and opt.geometry is not None:
+            chords = tube.paths(g, opt.geometry, len(chords.mu))
+        elif p.mesh is not None:
             source = rays.split(g, p.mesh.source)
             chords = rays.geometry(source.edge, p.mesh.annuli), source
             if stored is not None:
@@ -115,7 +120,11 @@ def trial(p, opt, s, dt):
     # doubling the step and rejecting it. Dampen the response in log dt.
     ratio = .85*opt.change/jnp.maximum(change, 1.e-30)
     cap = dt*jnp.minimum(2., jnp.sqrt(ratio))
+    boundary = s.light_boundary
+    if boundary is not None:
+        boundary += dt*field.light_boundary
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
+                     light_boundary=boundary,
                      contact_radius=radius, layer_edges=layer,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
@@ -130,7 +139,8 @@ def integrate(p, opt, start, stop, limit):
     """Advance to stop or return the last accepted state upon failure."""
     def step(current):
         s, retries = current
-        g = p.grid if p.mesh is None else material.grid(p.mesh, s.contact_radius, s.layer_edges)
+        g = p.grid if p.mesh is None else material.grid(
+            p.mesh, s.contact_radius, s.layer_edges, geometry=opt.geometry)
         width = jnp.diff(g.edge)
         shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
         rho, velocity, pressure, _ = gas.primitive_gas(g, s.U).T

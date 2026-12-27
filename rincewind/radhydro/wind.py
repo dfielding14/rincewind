@@ -1,4 +1,4 @@
-"""Set up, advance and inspect a single-phase spherical wind in cgs units."""
+"""Set up, advance and inspect a spherical or confined wind in cgs units."""
 
 from functools import cached_property
 from hashlib import sha256
@@ -13,6 +13,7 @@ from ..radiation.atoms import K_B
 from . import charge, gas, rays, material
 from .advance import Inputs, Options, State, integrate
 from .tables import checked
+from .tube import paths as tube_paths
 
 
 def fractions(net, value, n):
@@ -51,6 +52,8 @@ class Wind:
     Use radius and cell edges in cm, ages in s, mass injection in g/s and
     mechanical power in erg/s. photons gives the stars' group rates [1/s].
     background is an isotropic incident intensity [1/cm²/s/sr] per group.
+    For a variable area, give a geometry and set tube to the number of
+    polar angles per hemisphere for an open circular lobe.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
     """
 
@@ -59,7 +62,7 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, material_cells=0, focus=None):
+                 material_face=None, material_cells=0, focus=None, geometry=None, tube=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -71,12 +74,24 @@ class Wind:
             raise ValueError("The temperature floor must be finite and nonnegative")
         if not max_step > 0.:
             raise ValueError("max_step is a positive time in seconds")
-        g = gas.grid(edges, radius, potential)
-        if annuli is None:
-            annuli = np.unique(np.r_[0., g.edge])
-        elif isinstance(annuli, (int, np.integer)):
-            annuli = rays.source_annuli(g.edge[0], radius, g.edge[-1], annuli)
-        chords = rays.chords(g.edge, annuli)
+        g = gas.grid(edges, radius, potential, geometry=geometry)
+        if geometry is None:
+            if tube is not None:
+                raise ValueError("Choose an area geometry for tube transport")
+            if annuli is None:
+                annuli = np.unique(np.r_[0., g.edge])
+            elif isinstance(annuli, (int, np.integer)):
+                annuli = rays.source_annuli(g.edge[0], radius, g.edge[-1], annuli)
+            chords = rays.chords(g.edge, annuli)
+        else:
+            if annuli is not None or light_travel:
+                raise ValueError("annuli and light_travel require spherical shells")
+            if tube is None and mode != "cie":
+                raise ValueError("Set tube=16 to choose transport in an open circular lobe")
+            if tube is not None and (not isinstance(tube, (int, np.integer)) or tube < 3):
+                raise ValueError("tube must be an integer of at least 3 angles per hemisphere")
+            annuli = []
+            chords = None if mode == "cie" else tube_paths(g, geometry, int(tube))
         mesh = None
         if material_face is not None:
             if screen is not None:
@@ -109,7 +124,13 @@ class Wind:
         self.inputs = jax.device_put(
             Inputs(g, plasma, chords, source, background, injected, curve, screen, mesh))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
-                               light_travel, float(max_step), float(temperature_floor))
+                               light_travel, float(max_step), float(temperature_floor),
+                               geometry=geometry)
+
+    @property
+    def geometry(self):
+        """Stationary area model, or None for spherical shells."""
+        return self.options.geometry
 
     def _background_light(self):
         paths, mesh = self.inputs.chords, self.inputs.mesh
@@ -143,7 +164,11 @@ class Wind:
         mesh = self.inputs.mesh
         radius = 0. if mesh is None else g.edge[len(mesh.hot)]
         stored = self._background_light() if self.options.light_travel else None
+        boundary = None
+        if self.geometry is not None and self.options.mode != "cie":
+            boundary = np.zeros((5, len(net.photon)))
         return jax.device_put(State(
+            light_boundary=boundary,
             contact_radius=np.float64(radius),
             layer_edges=None if mesh is None else mesh.layer,
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
@@ -168,7 +193,7 @@ class Wind:
         mesh = self.inputs.mesh
         if mesh is None:
             return self.inputs.grid
-        return material.grid(mesh, state.contact_radius, state.layer_edges)
+        return material.grid(mesh, state.contact_radius, state.layer_edges, geometry=self.geometry)
 
     def profile(self, state):
         """Cell averages and the photon field from the last accepted source step."""
@@ -191,9 +216,12 @@ class Wind:
         if state.stored is not None:
             change = rays.inventory(state.stored)-rays.inventory(self._background_light())
         light = change+escaped+intercepted+state.shielded-external-emitted
-        return jax.device_get(dict(mass=mass, momentum=momentum-impulse, wind=wind,
-                                   energy=energy+stored+radiated-absorbed-assigned-state.floor_heat,
-                                   photons=light))
+        result = dict(mass=mass, momentum=momentum-impulse, wind=wind,
+                      energy=energy+stored+radiated-absorbed-assigned-state.floor_heat,
+                      photons=light)
+        if state.light_boundary is not None:
+            result["light_momentum"] = state.light_boundary[3:].sum(0)*(net.photon/rays.C)
+        return jax.device_get(result)
 
     @cached_property
     def _signature(self):
@@ -210,10 +238,9 @@ class Wind:
     def save(self, state, path):
         """Atomically replace a checkpoint. Use one path per wind."""
         data = state._asdict()
-        if data["layer_edges"] is None:
-            del data["layer_edges"]
         if data.pop("stored") is not None:
             data.update(zip(("inward", "outward", "cavity"), state.stored))
+        data = {k: v for k, v in data.items() if v is not None}
         with checkpoint.atomic(Path(path)) as out:
             np.savez(out, signature=self._signature, **data)
 
@@ -222,10 +249,7 @@ class Wind:
         with np.load(path) as data:
             if data["signature"] != self._signature:
                 raise ValueError("Checkpoint needs the same solver, JAX version and wind setup")
-            values = {k: data[k] for k in State._fields if k not in ("stored", "layer_edges")}
-            mesh = self.inputs.mesh
-            if mesh is not None and mesh.layer is not None:
-                values["layer_edges"] = data["layer_edges"]
+            values = {k: data[k] for k in State._fields if k in data}
             if self.options.light_travel:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
             return jax.device_put(State(**values))

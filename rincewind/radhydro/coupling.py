@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import charge, exchange, rays
+from . import charge, exchange, rays, tube
 from .gas import primitive_gas
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -19,6 +19,20 @@ class Field(NamedTuple):
     photons: jax.Array     # external, wind, absorbed, escaping rates per group
     stored: tuple | None = None
     shielded: jax.Array | float = 0.
+    light_boundary: jax.Array | None = None
+
+
+def transport(grid, chords, opacity, stars, wind, background, stored=None, dt=None):
+    """Sweep all emitting and absorbing carriers. Return light and incident rates."""
+    if isinstance(chords, tube.Paths):
+        return tube.stellar_transport(chords, opacity, stars, wind, background)
+    if isinstance(chords, rays.Chords):
+        sources = grid.source[:, None]*stars + wind
+        light = rays.transport(chords, opacity, sources, background, stored, dt)
+    else:
+        paths, source = chords
+        light = rays.stellar_transport(paths, source, opacity, stars, wind, background, stored, dt)
+    return light, jnp.pi*grid.area[-1]*background
 
 
 def neutral_loss(net, at, number):
@@ -40,19 +54,13 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
     loss += grid.volume*neutral_loss(net, at, number)
     wind = charge.spectrum(net, at, pairs) if self_light else jnp.zeros_like(k)
     opacity = k if screen is None else k+screen
-    if isinstance(chords, rays.Chords):
-        sources = grid.source[:, None]*stars + wind
-        light = rays.transport(chords, opacity, sources, background, stored, dt)
-    else:
-        paths, source = chords
-        light = rays.stellar_transport(paths, source, opacity, stars, wind, background, stored, dt)
+    light, outer = transport(grid, chords, opacity, stars, wind, background, stored, dt)
     shielded = 0. if screen is None else (screen*light.path).sum(axis=0)
     absorbed = k*light.path
     force = (k*light.radial) @ (net.photon/rays.C)
-    outer = jnp.pi*grid.area[-1]*background
     budget = jnp.stack((stars+outer, wind.sum(0), absorbed.sum(0), light.escaped))
     return Field(light.path/grid.volume[:, None], loss, absorbed @ net.photon,
-                 force, budget, light.stored, shielded)
+                 force, budget, light.stored, shielded, light.boundary)
 
 
 def dark(grid, net, rho, pressure, x, curve):

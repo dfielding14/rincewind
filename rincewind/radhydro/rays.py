@@ -88,13 +88,13 @@ class SourceGrid(NamedTuple):
     stars: jax.Array       # share of the total stellar emission
 
 
-def split(grid, radius):
+def split(grid, radius, *, geometry=None):
     """Insert a virtual face at the source radius without moving the gas."""
     k = jnp.searchsorted(grid.edge, radius)
     i = jnp.arange(len(grid.edge))
     parent = i - (i >= k)
     x = jnp.concatenate((grid.edge[parent], grid.edge[-1:])).at[k].set(radius)
-    volume = radial.volumes(x)
+    volume = radial.volumes(x, geometry)
     stars = jnp.where(x[1:] <= radius, volume, 0.)
     return SourceGrid(x, parent, volume/grid.volume[parent], stars/stars.sum())
 
@@ -187,6 +187,7 @@ class Light(NamedTuple):
     radial: jax.Array      # signed first angular moment [cm/s]
     escaped: jax.Array     # outgoing photons/s, including transmitted background
     stored: tuple | None   # photons on each half chord, if evolving in time
+    boundary: jax.Array | None = None  # exit faces and momentum for an open lobe
 
 
 @jax.jit
