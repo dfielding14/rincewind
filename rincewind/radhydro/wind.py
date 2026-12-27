@@ -159,11 +159,11 @@ class Wind:
                     or not np.isfinite(T).all() or T[0] <= 0 or not np.all(np.diff(T) > 0)):
                 raise ValueError("A cooling curve requires cie and increasing temperatures [K]")
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
-        if reservoir is not None:
-            reservoir = boundary(plasma, g.edge, reservoir)
         model = setup = None
         if medium is not None:
             model, setup = components.setup(medium, plasma, radius, g, curve)
+        if reservoir is not None:
+            reservoir = boundary(components.ambient(plasma, model, setup), g.edge, reservoir)
         self.inputs = jax.device_put(
             Inputs(g, plasma, chords, source, background, injected, curve, screen,
                    mesh, reservoir, setup))
@@ -200,7 +200,8 @@ class Wind:
         if np.any(T < self.options.temperature_floor):
             raise ValueError("Initial gas is colder than the temperature floor")
         field = np.broadcast_to(4*np.pi*self.inputs.background, (n, len(net.photon)))
-        x = charge.equilibrium(net, T, nH, field) if ions is None else fractions(net, ions, n)
+        free = components.ambient(net, self.options.medium, self.inputs.medium)
+        x = charge.equilibrium(free, T, nH, field) if ions is None else fractions(net, ions, n)
         M = (nH/net.nuclei[0])*g.volume
         internal = K_B*T*(x @ net.electrons + net.nuclei.sum())/(GAMMA-1)
         U = np.column_stack((M, M*v, M*(internal+.5*v*v+g.phi), np.zeros(n)))
@@ -240,7 +241,8 @@ class Wind:
         """
         net, r = self.inputs.plasma, np.asarray(self.inputs.grid.center)
         q = flow_states(profile(r), len(r))
-        T, ions = collisional(net, q)
+        free = components.ambient(net, self.options.medium, self.inputs.medium)
+        T, ions = collisional(free, q)
         floor = self.options.temperature_floor
         T = np.where(np.isclose(T, floor, atol=0., rtol=1.e-8), floor, T)
         return self.initial(q[:, 0]*net.nuclei[0], T, q[:, 1], ions=ions, time=time,

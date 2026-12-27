@@ -79,6 +79,28 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     return Sources(lost, emitted, area, eta, own, opacity, wind)
 
 
+def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, incident=None):
+    """Transfer stellar and cooling photons for trial charge populations."""
+    net, grains = p.plasma, fixed[0]
+    k = len(net.photon)
+    source = sources(p, opt, g, a, extra, fixed, y, ne, at)
+    light, outer = coupling.transport(g, chords, source.opacity, stars,
+                                      source.wind, p.background, stored, dt)
+    field = source.eta*(light.path/g.volume[:, None])[:, None]+source.own
+    radial = source.eta*(light.radial/g.volume[:, None])[:, None]
+    energy = source.area*field
+    impulse = radial*(net.photon/rays.C)
+    emitted = source.intrinsic.sum((0, 1))+extra.interface.sum(0)
+    ledger = jnp.stack((stars+outer, emitted, energy.sum((0, 1)), light.escaped))
+    shielded = 0. if p.screen is None else (p.screen*light.path).sum(0)
+    dust_power = grains*field*net.photon
+    return coupling.Field(field.reshape(-1, k), source.lost,
+                          (energy @ net.photon).ravel(),
+                          (source.area*impulse).sum(-1).ravel(), ledger,
+                          light.stored, shielded, light.boundary,
+                          dust_power, (grains*impulse).sum(-1))
+
+
 def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     """Iterate charge states and self-light for diffuse and cold gas together."""
     net, weights = p.plasma, opt.medium.layers
@@ -98,22 +120,8 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     steady = grains.reshape(-1, k)/jnp.where(volume > 0., volume, 1.)[:, None]
 
     def sweep(y, ne, at):
-        source = sources(p, opt, g, a, extra, fixed, y, ne, at)
-        light, outer = coupling.transport(g, chords, source.opacity, stars,
-                                          source.wind, p.background, stored, dt)
-        field = source.eta*(light.path/g.volume[:, None])[:, None]+source.own
-        radial = source.eta*(light.radial/g.volume[:, None])[:, None]
-        energy = source.area*field
-        impulse = radial*(net.photon/rays.C)
-        emitted = source.intrinsic.sum((0, 1))+extra.interface.sum(0)
-        ledger = jnp.stack((stars+outer, emitted, energy.sum((0, 1)), light.escaped))
-        shielded = 0. if p.screen is None else (p.screen*light.path).sum(0)
-        dust_power = grains*field*net.photon
-        return coupling.Field(field.reshape(-1, k), source.lost,
-                              (energy @ net.photon).ravel(),
-                              (source.area*impulse).sum(-1).ravel(), ledger,
-                              light.stored, shielded, light.boundary,
-                              dust_power, (grains*impulse).sum(-1))
+        return field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at,
+                     incident=incident)
 
     return coupling.illuminated(g, net, chords, opt, rho, pressure, x,
                                 incident, dt, stars, p.background, stored,

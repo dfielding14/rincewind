@@ -61,6 +61,16 @@ def _deposit(U, extra, weights, material, ni, flux, impulse, energy, heat):
     return U, material[:, 0, :ni], extra
 
 
+def _supply(U, extra, weights, cost):
+    """Supply external heat if reversible pressure work crossed a floor."""
+    U = U.at[:, 2].add(cost[:, 0])
+    addition = matter.streams(cost[:, 1:], weights)
+    C = extra.cold.at[..., 2].add(addition.sum(-1))
+    layers = matter.layers(C[..., 5:], weights).at[..., -1].add(addition)
+    C = C.at[..., 5:].set(layers.reshape(C[..., 5:].shape))
+    return U, extra._replace(cold=C)
+
+
 def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     net, weights = p.plasma, opt.medium.layers
     previous = buoyancy.pressure(g, U)
@@ -91,8 +101,10 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     cost = jnp.where(floors > 0., jnp.maximum(minimum-heat, 0.), 0.)
     heat += cost
     energy += cost
-    extra = medium.record(extra, cloud_floor=cost[:, 1:])
-    change = abs(heat-a.heat)/jnp.where(a.heat > 0., a.heat, 1.)
+    # Sub-floor injection or an equilibrium ion assignment can require
+    # a finite floor boost even in the limit dt -> 0.
+    reference = jnp.maximum(a.heat, minimum)
+    change = abs(heat-reference)/jnp.where(reference > 0., reference, 1.)
     if transient:
         electrons = abs((number-old) @ net.electrons)/net.nuclei.sum()
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
@@ -102,6 +114,12 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     U, ions, extra = _deposit(U, extra, weights, material, ni, light, impulse, energy, heat)
     U, extra = multifluid.compress(g, U, extra, previous, opt.medium)
     final = matter.phases(g, U, ions, extra, weights)
+    if opt.medium.clouds is not None and (opt.medium.cloud_floor or opt.temperature_floor):
+        missing = jnp.where(floors > 0., jnp.maximum(minimum-final.heat, 0.), 0.)
+        U, extra = _supply(U, extra, weights, missing)
+        cost += missing
+        final = matter.phases(g, U, ions, extra, weights)
+    extra = medium.record(extra, cloud_floor=cost[:, 1:])
     volume = (final.mass[:, 1:]/final.density[:, 1:]).sum(1)
     peak = jnp.maximum(extra.peak_filling, jnp.max(volume/g.volume))
     extra = extra._replace(peak_filling=peak)

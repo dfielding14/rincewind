@@ -15,6 +15,7 @@ from rincewind.cloud_laws import MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.feedback import Wake
 from rincewind.geometry import Flared
+from rincewind.radhydro.rays import C
 from rincewind.radhydro import CloudSeed, Medium, Wind, columns, hydrogen, intensity
 
 R = 3.e18
@@ -93,16 +94,26 @@ class MediumTests(unittest.TestCase):
         optics = dust.Optics(np.array([1.e-5]), k, k, .1*k)
         clouds = Clouds(1.e18, 2.e6, Sizes((1.e29, 2.e30), (.5, .5)), 7.e11)
         model = Medium(clouds=clouds, layers=2, turbulence=Cascade(.1, R/10),
-                       wake=Wake(), dust=dust.mixture(net, sizes=2, optics=optics),
+                       wake=Wake(), dust=dust.mixture(net, sizes=2, optics=optics, mixing=True),
                        ambient_dust=.5)
         wind = Wind(edges, R, net, medium=model, mass=1.e19, power=1.e34,
-                    photons=1.e42, geometry=Flared(R, 2*R, 1.), tube=4)
+                    photons=1.e42, geometry=Flared(R, 2*R, 1.), tube=4,
+                    material_face=5, material_cells=1, potential=lambda r: -8.e12/(1.+r/R))
         start = wind.initial(.2, 2.e6, 1.e7, clouds=CloudSeed(1.e-26),
                              eddies=(1.e6, R/20))
         state = wind.advance(start, 2.e10)
+        self.assertGreater(state.contact_radius, start.contact_radius)
+        scale = state.photons.sum(axis=0)*net.photon/C
+        assert_allclose(wind.residuals(state)["light_momentum"]/scale, 0., atol=2.e-12)
         self.check(wind, start, state)
         for name in ("wake", "shedding", "infrared", "dust_absorbed", "stellar_K"):
             self.assertGreater(wind.transfers(state)[name], 0.)
         self.assertGreater(state.ions[:, 1].sum(), 0.)
         self.assertGreater(state.medium.peak_filling, 0.)
+
+        def flow(r):
+            return np.tile([1.e-24, -1.e5, 1.e-10], (len(r), 1))
+
+        static = wind.initial_flow(flow)
+        assert_allclose(wind.profile(static)["pressure"], 1.e-10, rtol=2.e-12)
 

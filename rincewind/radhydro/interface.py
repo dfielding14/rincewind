@@ -66,7 +66,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     KL = None if model.turbulence is None else extra.KL
     surface = extra.surface if model.clouds.stretching else None
     after, cold, book, peak = cloud_sources.exchange_cells(
-        hot, C, g.volume, g.phi, dt, model.clouds, position=g.center, time=time,
+        hot, C, g.volume, g.phi, dt, model.clouds, cooling=p.medium.collisions,
+        position=g.center, time=time,
         temperature=Tc, fields=partial(cooling_times, p, weights),
         KL=KL, wake=model.wake, confinement=True, surface=surface)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)

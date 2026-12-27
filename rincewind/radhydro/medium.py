@@ -12,7 +12,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, matter
+from . import charge, coupling, matter
 
 
 @dataclass(frozen=True)
@@ -70,11 +70,26 @@ class CloudSeed:
     temperature: object = None
 
 
+class ShockLoss(NamedTuple):
+    """Reference-composition CIE loss per density squared for cloud collisions."""
+
+    log_theta: jax.Array
+    loss: jax.Array
+
+    @property
+    def cutoff(self):
+        return 10.**self.log_theta[0]
+
+    def rate_at(self, specific_pressure):
+        return jnp.interp(jnp.log10(specific_pressure), *self, left=0.)
+
+
 class Setup(NamedTuple):
     radius: float
     grains: tuple | None
     composition: jax.Array
     collisional: jax.Array | None
+    collisions: ShockLoss | None
 
 
 # Integrated over the domain and time. Entries are energies in erg except
@@ -120,14 +135,38 @@ def setup(model, net, radius, g, curve):
                 or not np.allclose(x @ net.members, 1., rtol=0., atol=1.e-12)):
             raise ValueError("Supply cloud ion fractions summing to one per element")
     material = matter.seed(net, grains, x, model.cloud_dust)
-    cie = None
+    cie = collisions = None
     if clouds is not None:
         for c in clouds.classes():
             if c.mdot and (radius*c.launch_inner >= g.edge[-1] or radius*c.launch_outer <= g.edge[0]):
                 raise ValueError("Each active cloud source must overlap the wind grid")
         T = 10.**net.logT
         cie = charge.equilibrium(net, T, np.ones_like(T), np.zeros((len(T), len(net.photon))))
-    return replace(model, dust=None), Setup(radius, grains, material, cie)
+        if getattr(clouds.population, "radiative_sticking", False):
+            # The pair law uses P/rho and cooling per rho squared.
+            N = cie*net.weight
+            ne = cie @ net.electrons
+            theta = K_B*T*(N.sum(1)+ne)
+            power = ne*(N*net.power).sum(1)
+            power += coupling.neutral_loss(net, charge.interval(net.logT, T), N)
+            if curve is not None:
+                power = net.nuclei[0]**2*jnp.interp(net.logT, *curve, left=0.)
+            if not np.all(np.diff(theta) > 0.):
+                raise ValueError("Cloud collisions need increasing equilibrium P/rho")
+            collisions = ShockLoss(jnp.log10(theta), power)
+    return replace(model, dust=None), Setup(radius, grains, material, cie, collisions)
+
+
+def ambient(net, model, setup):
+    """Count only gas-phase particles when solving for the initial charges."""
+    if model is None or setup.grains is None or not model.ambient_dust:
+        return net
+    neutral = (net.electrons == 0.).astype(float)
+    carriers = matter.seed(net, setup.grains, neutral, model.ambient_dust)
+    available = carriers[:len(net.weight)] @ net.members
+    scale = available[net.element]
+    return net._replace(nuclei=net.nuclei*available, weight=net.weight*scale,
+                        electrons=net.electrons*scale)
 
 
 def populate(setup, weights, grid, state):
