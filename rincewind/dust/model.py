@@ -33,6 +33,7 @@ class GrainModel(NamedTuple):
     cooling: float
     ir_kappa: float         # cm²/g of solid at 500 μm
     ir_beta: float
+    edges: np.ndarray | None = None  # fixed radius bins [cm] for mixed populations
 
 
 def grains(model, mass, size=None):
@@ -70,14 +71,17 @@ def _radii(sizes):
     return a, w/w.sum()
 
 
-def mixture(net, *, sizes=4, depletion=(.3, .9), optics=None, pe=1., cooling=1.,
-            sputter=1., sticking=1., ir_kappa=1.8, ir_beta=1.95, atomic_weight=None):
+def mixture(net, *, sizes=4, mixing=False, small_bins=0, depletion=(.3, .9),
+            optics=None, pe=1., cooling=1., sputter=1., sticking=1.,
+            ir_kappa=1.8, ir_beta=1.95, atomic_weight=None):
     """Make a dust model for a radhydro plasma with carbon or Mg, Fe, Si and O.
 
     Graphite and MgFeSiO₄ require every constituent in the network. An
     integer sizes samples an MRN law on 0.005–0.25 μm. A vector in cm
-    specifies equal seed mass at each radius. Depletion is the fraction
-    of the limiting element initially in solids, one value per material.
+    specifies equal seed mass at each radius. Turn on mixing to resolve
+    the spread of radii during continuous injection. Use small_bins to
+    subdivide the interval below the smallest seed. Depletion gives the
+    fraction of the limiting element initially in solids for each material.
     See docs/dust.md for the controls and accuracy limits.
     """
     z = np.bincount(net.element)-1
@@ -96,6 +100,11 @@ def mixture(net, *, sizes=4, depletion=(.3, .9), optics=None, pe=1., cooling=1.,
         raise ValueError("Need positive atomic weights in units of the hydrogen mass")
 
     size, weight = _radii(sizes)
+    if small_bins:
+        if not (mixing and isinstance(small_bins, (int, np.integer)) and small_bins > 0):
+            raise ValueError("Extra size bins need mixing=True and a positive integer")
+        small = size[0]*np.arange(1, small_bins+1)/(small_bins+1)
+        size, weight = np.r_[small, size], np.r_[np.zeros(small_bins), weight]
     material = np.repeat(materials, size.size)
     formula_unit = np.array([[f.get(k, 0) for k in z] for f in formula])[material]
     nuclei = formula_unit/(formula_unit @ atom)[:, None]
@@ -128,4 +137,5 @@ def mixture(net, *, sizes=4, depletion=(.3, .9), optics=None, pe=1., cooling=1.,
     return GrainModel(material, np.tile(size, len(materials)),
                       np.array(DENSITY)[material], seed_weight, nuclei, atom,
                       material+1, sputter, sticking, optics, photon, fuv,
-                      float(pe), float(cooling), float(ir_kappa), float(ir_beta))
+                      float(pe), float(cooling), float(ir_kappa), float(ir_beta),
+                      np.r_[0., size] if mixing else None)

@@ -6,7 +6,7 @@ from jax import lax
 import jax.numpy as jnp
 
 from ..radiation.atoms import EV, K_B, M_H
-from .model import radius
+from .sizes import surface
 from .optics import cohort_opacities
 
 M_E = 9.1093837e-28  # g
@@ -34,8 +34,7 @@ def collisions(model, grains, ne, nH, T, Tdust=0.):
     gas limit follows Dwek (1987). The optional common grain temperature
     gives signed thermal exchange proportional to T − Tdust.
     """
-    a = radius(model, grains)
-    area = grains.number*(pi*a**2)
+    a, area = surface(model, grains)
     T = jnp.asarray(T)
     h_e = _electron_deposition((4./3.)*a*model.density, T[..., None])
     # H deposits min(E, 133 keV × a/μm). Average over Maxwellian impacts.
@@ -112,13 +111,13 @@ def photoelectric(model, grains, absorbed, flux, ne, T):
     E = model.photon[groups]/EV
     flux = jnp.asarray(flux)[..., groups]
     cross = cohort_opacities(model, grains, groups).absorption
-    a = radius(model, grains)
+    a, area = surface(model, grains)
     attempt, high, width = _attempts(a, model.material, E)
     current = cross*attempt*flux[..., None, :]
 
     T = jnp.maximum(T, 1.)
     sticking = -.5*jnp.expm1(-a/1.e-7)
-    capture = (ne*_SPEED*jnp.sqrt(T))[..., None]*grains.number*(pi*a**2)*sticking
+    capture = (ne*_SPEED*jnp.sqrt(T))[..., None]*area*sticking
     u = _potential(current, capture[..., None], (K_B/EV)*T[..., None, None], high, width)
     r = jnp.maximum(high-u, 0.)/width
     # First moment of the escaping part of the parabolic energy distribution.

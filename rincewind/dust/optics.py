@@ -102,6 +102,7 @@ def _index(energy, knots):
 
 def _graphite(energy, size, parallel):
     """Add free carriers and an IR oscillator to the bound-electron response."""
+    # Plasma and resonance energies and bulk damping in eV, surface in eV cm.
     if parallel:
         knots = _PARALLEL
         plasma, bulk, surface = .101, .02196, 2.531e-9
@@ -162,7 +163,9 @@ def default_optics(photon, *, size=None, density=DENSITY):
     Draine's 2003 dielectric functions. See docs/dust-optics.md for limits.
     """
     energy = np.atleast_1d(np.asarray(photon, float))/EV
-    size = np.geomspace(3.e-8, 1.e-4, 81) if size is None else np.atleast_1d(np.asarray(size, float))
+    if size is None:
+        size = np.geomspace(3.e-8, 1.e-4, 81)
+    size = np.atleast_1d(np.asarray(size, float))
     density = np.asarray(density, float)
     if (energy.ndim != 1 or not energy.size or not np.all((energy >= 1.e-4) & (energy <= 1.e4))
             or size.ndim != 1 or not size.size or np.any(np.diff(size) <= 0.)
@@ -192,13 +195,13 @@ def cohort_opacities(model, grains, groups=None):
     """Return areas [..., cohort, group] at the current grain radii and masses.
 
     Optionally select a vector of photon group indices. Interpolate each
-    mass opacity linearly in log radius. Below the grid
-    use the small-sphere powers of radius. Above it hold mass opacity fixed.
+    mass opacity linearly in log radius. Below the grid use the small-sphere
+    powers of radius. Above it hold mass opacity fixed.
     """
-    from .model import radius
+    from .sizes import surface
 
     table = model.optics
-    a = radius(model, grains)
+    a, _ = surface(model, grains)
     grid = jnp.asarray(table.size)
     k = jnp.asarray(model.material)
     if grid.size > 1:

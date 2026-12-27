@@ -60,3 +60,26 @@ Each material uses the smallest scale among its constituents. The cubic has nonn
 The [closed-box test](../tests/test_dust_change.py) starts with equal carbon in gas and grains. With $u=a/a_0$ and $\tau=t\dot a(0)/a_0$, the reference equation is $du/d\tau=2-u^3$. At the time when $u=1.2$ by quadrature, the absolute errors for 8, 16, 32 and 64 steps are $3.20\times10^{-4}$, $8.00\times10^{-5}$, $2.00\times10^{-5}$ and $5.00\times10^{-6}$. A separate test checks that metallic Fe and two silicate sizes can share a finite Fe reservoir.
 
 Second-order accuracy applies with smooth rates and fixed gas conditions. The budget limit ensures nonnegative inventories even for long steps. **Refine in time** to resolve changes in the limiting element, competition between materials, abrupt cooling and passage through the temperature cutoffs. Mixing grains with different histories into one cohort preserves mass and number. Replacing a spread of sizes by its volume-mean radius **overestimates the geometric area** because $\langle a^3\rangle^{2/3}\ge\langle a^2\rangle$ for averages by number.
+
+## Mixing fresh and eroded grains
+
+Use `mixture(net, mixing=True)` for sustained injection into a sputtering phase. Tracking only the mean grain of each **birth** size can give a severe bias. A continuous supply of fresh grains keeps every cohort occupied. Its grain count keeps increasing even as its oldest grains should disappear. Refining the birth sizes or the time step cannot remove this error.
+
+Instead, use fixed intervals of **current** radius for each material, with boundaries at zero and each seed size. The mass and count in an interval $[l,h]$ give the mean $\mu=\langle a^3\rangle$. Reconstruct a number distribution that matches both moments, following the piecewise-linear approach of [McKinnon et al. (2018)](https://arxiv.org/abs/1805.04521). In $x=(a-l)/(h-l)$ take the normalized density $1+s(2x-1)$, with
+
+$$
+s=\frac{\mu-(l+h)(l^2+h^2)/4}
+  {(h-l)[lh/2+3(h-l)^2/20]} .
+$$
+
+To keep the density nonnegative, clip $s$ to $[-1,1]$. If clipping changes the mean, put enough grains at the corresponding endpoint to restore it. A fresh seed at $h$ is then represented exactly. Shift the entire distribution left by $v_i\Delta t$, remove grains reaching zero and integrate number and mass over each receiving bin. Only erosion releases atoms.
+
+Cold accretion shifts the distribution to larger radii. For a shift $d$, the increase in $\langle a^3\rangle$ is $3\langle a^2\rangle d+3\langle a\rangle d^2+d^3$. Use these coefficients in the same cubic budget limit. The largest bin collects any grains that grow past the last seed radius. Once their mean volume exceeds that boundary, approximate the whole bin by a single radius.
+
+The [implementation](../rincewind/dust/sizes.py) uses the second moment to calculate the projected area $\pi N\langle a^2\rangle$ and the area-weighted radius $\langle a^3\rangle/\langle a^2\rangle$ for optical and thermal rates. This preserves the geometric and mass scalings. Rapidly changing optical efficiencies within a bin need finer size resolution.
+
+An [open-box test](../tests/test_dust_sizes.py) continuously supplies grains at $10^7$ K and $n_{\rm H}=0.1$ cm$^{-3}$, with a one Myr escape time. For each seed size, integrate the surviving mass fraction $(1-v_i t/a_i)^3$ up to its destruction age, weighting by the exponential distribution of ages in the box. The mean-grain treatment underestimates late silicate mass by about 39%. With four mixed bins the mass and geometric area of **both** materials agree with the age integral within 2%.
+
+Repeated reconstruction broadens a narrow population. It can leave a small artificial tail after the last seed should have disappeared. Compare 8 and 16 sizes per material and check whether each material survives in absolute mass. For an isolated burst, leave `mixing=False` to translate the individual radii exactly.
+
+If grain counts or subsequent growth matter, add `small_bins=4` to subdivide the interval below the smallest seed into five equal parts. Otherwise the first bin stays at least 5 nm wide even as the seed distribution is refined. Numerical spreading can then erase many small grains early, with little change in the mass. The cost of redistribution grows quadratically with the total bins per material.

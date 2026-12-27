@@ -142,3 +142,23 @@ left. The largest surviving grains are poorly sampled near complete
 destruction. Increase `sizes` and check convergence for the actual
 irradiating spectrum. This test prescribes erosion depth and excludes
 changes in the radiation field, growth, and mixing.
+
+## Comparison with the built-in Mie model
+
+Sampling the [built-in model](dust-optics.md) at the same radii and
+energies gives these ratios of initial pressure area to the Princeton
+result after integration over the size distribution.
+
+| Material | 30 K infrared | 1–13.6 eV | 13.6–100 eV | 0.3–1 keV |
+|---|---:|---:|---:|---:|
+| Graphite | 0.665 | 1.004 | 0.993 | 0.913 |
+| Silicate | 0.989 | 0.999 | 1.030 | 0.977 |
+
+The ionizing pressure fractions after 20 nm of erosion are 13.51%
+and 15.13% with the built-in model. The largest difference in initial
+opacity is in the infrared for graphite. These comparisons include
+changes in the underlying dielectric functions as well as fit and
+interpolation errors. In the X-ray band, splitting the integral at
+every fitted refractive-index knot changes the 256-bin absorption and
+pressure means by less than 0.13%. Individual groups near absorption
+edges can disagree much more strongly.
