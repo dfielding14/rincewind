@@ -52,6 +52,15 @@ A [separate test from launch](../../docs/first-shock.md) follows the half-millio
 
 At 1.595 Myr that one cell supplies **3.961** in the fast blue wing. Four pieces present from launch supply **0.00032**. Other parts of the bubble cool, so the light from all the swept gas actually **increases from 3.964 to 5.533**. The total cold mass increases by only 5%. These are simultaneous snapshots with uniform angular coverage, 0.992″ seeing, no dust and no clumpy wind. The age, aperture and angular distribution matter for the comparison with the galaxy.
 
+Try averaging over time. A short spike can move from one snapshot to the next as we refine the grid. Compare the largest and smallest means for launches that cover the same ages.
+
+Age interval [Myr] | Pieces at launch | Mean swept cold mass | Mean radial Si II column | Mean fast Hα flux
+---|---|---:|---:|---:
+1.585–1.612 | 1, 2, 4, 8 | 2.1% apart | 6.8% apart | factor of 2.26
+1.585–1.595 | 8, 16 | 0.5% apart | 7.6% apart | 2.5% apart
+
+The two finest grids agree quite well on the mean Hα before the spike. Only the first four cover the full comparison. In the figure archive, go to `radiation/jwind` and run `python average_pulse.py` with NumPy 2 or later. Read the column `all_blue_spacing` in `theory/shock_means.csv`. How much does the mean flux change if you omit every other snapshot?
+
 Much closer to the wind an even thinner layer cools earlier as we add cells. At the onset of rapid compression on three grids, its fast Hα contributes only 1.03, 0.53 and 0.013 through the slit. The galaxy gives 17.41 ± 0.78 in the same units. Even a view chosen to maximize this light, free of dust and slit losses, gives less than 4.07 at all three instants. These early layers sample different masses and ages on the three grids. Compare gas over both a fixed mass interval and the observed range of velocities when refining a wind.
 
 ## Did the temperature floor power the fast optical lines?
@@ -67,6 +76,8 @@ A different exposure could be badly affected. During the spike the 1,000 K floor
 Apply the same absorption and emission model to four excited Si II features in both the observed and simulated spectra. For this figure restrict the blueshift of the absorption component to 160–600 km/s. Use full covering, one Gaussian optical depth, and Gaussian emission in each feature. Include uncertainties in the stellar continuum. Thick and thin bars span 68% and 95% of the posterior. The diamond counts the actual ions in front of the simulated stars.
 
 Two mock fits recover only **29% and 18%** of the true excited Si II column. Returning light and saturation make the apparent columns in the real and mock spectra look similar. Allowing slower absorption and stronger emission broadens the inference. A spectrum reaching the weak Si II 1808 Å line could help test the hidden ground-state column.
+
+Even the weak line can saturate. Look along one radius of the 16-piece bubble at 1.545 Myr. Over 240–640 km/s, the 1808 Å equivalent width is 32% of the optically thin estimate with thermal motions alone. Adding a dispersion of 10 km/s in each cell raises it to 77%. For 1526 Å the same two numbers are 2% and 6%. This test excludes the second wind, dust and returning light. Run `python shock_silicon.py` with NumPy and SciPy in the same archive directory. Compare the two widths in `theory/shock_silicon.csv`.
 
 Allowing gaps between cold clouds and adding warm foreground gas can improve the other ions. At the measured nebular abundance and assumed radial depths, the two examples would need more heat than the entire isotropic wind supplies in their directions. Increasing the metal abundance or allowing heat to arrive from the sides weakens this argument. We do not yet have a dynamical model satisfying all the lines.
 
