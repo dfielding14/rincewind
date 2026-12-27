@@ -1,11 +1,13 @@
-"""Optional cold-cloud number sources. See docs/population.md for assumptions."""
+"""Cold-cloud number sources and binary event rates for a mass spectrum."""
 
 from dataclasses import dataclass
 from math import isfinite
 
 import jax.numpy as jnp
 
-from .clouds import Counts
+from .cloud_laws import TurbulentInterface, crushing_speed
+from .clouds import Counts, TEMPERATURE_RTOL
+from .physics import GAMMA
 
 
 @dataclass(frozen=True)
@@ -55,4 +57,76 @@ class BreakupCoagulation:
         return jnp.minimum(added, room)
 
 
-POPULATIONS = {"breakup_coagulation": BreakupCoagulation}
+def _radiative_weight(s, speed, cooling):
+    """Estimate sticking from two planar shocks at a common upstream pressure."""
+    if cooling is None:
+        return jnp.zeros_like(speed)
+    T = jnp.where(s.present, s.temperature, cooling.cutoff)
+    sound = jnp.sqrt(GAMMA*T)
+    # At equal initial pressure both shocks have the same Mach number.
+    piston = speed / (sound[:, None] + sound)
+    b = .25*(GAMMA+1)*piston
+    mach = b + jnp.sqrt(1. + b*b)
+    transit = s.radius / sound
+    duration = 2*jnp.minimum(transit[:, None], transit) / mach
+
+    # Jump conditions on side j of pair (i,j). Compare the excess internal
+    # energy per mass to what could radiate before either shock breaks out.
+    jump = piston / mach
+    heat = T*(jump + .5*GAMMA*piston**2)
+    density = (s.pressure/T) / (1. - jump)
+    capacity = duration*density*cooling.rate_at(T + (GAMMA-1)*heat)
+    valid = s.present & (T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)) & (heat > 0.)
+    weight = jnp.where(valid, capacity, 0.) / jnp.where(valid, capacity+heat, 1.)
+    return jnp.minimum(weight, jnp.swapaxes(weight, 0, 1))
+
+
+@dataclass(frozen=True)
+class Sectional:
+    """Equal-mass binary splits and geometric mergers across cloud mass bins.
+
+    fragment_efficiency is the split rate per effective crushing time.
+    stick_probability bounds the fraction of encounters that merge.
+    turbulent_speed is the unresolved rms relative speed of cloud pairs.
+    radiative_sticking requires cooling of the shocked clouds to merge.
+    See docs/pair-law.md for the assumptions and units.
+    """
+
+    sectional = True
+    fragment_efficiency: float = 0.
+    stick_probability: float = 0.
+    turbulent_speed: float = 0.
+    radiative_sticking: bool = False
+
+    def __post_init__(self):
+        for name in ("fragment_efficiency", "turbulent_speed"):
+            value = getattr(self, name)
+            if not isfinite(value) or value < 0.:
+                raise ValueError(f"{name} must be nonnegative and finite")
+        if not 0. <= self.stick_probability <= 1.:
+            raise ValueError("stick_probability must be in [0, 1]")
+        if not isinstance(self.radiative_sticking, bool):
+            raise ValueError("radiative_sticking must be a boolean")
+
+    def __call__(self, s, model, cooling):
+        """Return split frequency [1/time] and symmetric pair kernel [volume/time]."""
+        split = jnp.zeros_like(s.N)
+        pair = jnp.zeros((len(s.N), *s.N.shape), dtype=s.N.dtype)
+        if self.fragment_efficiency:
+            speed = (model.law.speed(s) if isinstance(model.law, TurbulentInterface)
+                     else crushing_speed(s.slip, s.sigma))
+            cutoff = 2 * model.destroy_fraction * min(model.mass.masses)
+            taper = 1. - cutoff / jnp.maximum(s.mass, cutoff)
+            split = self.fragment_efficiency*taper*speed / (s.radius*jnp.sqrt(s.chi))
+            split = jnp.where(s.active, split, 0.)
+        if self.stick_probability:
+            speed = jnp.hypot(s.vc[:, None] - s.vc, self.turbulent_speed)
+            area = jnp.pi*(s.radius[:, None] + s.radius)**2
+            pair = self.stick_probability*area*speed
+            if self.radiative_sticking:
+                pair *= _radiative_weight(s, speed, cooling)
+            pair = jnp.where(s.present[:, None] & s.present, pair, 0.)
+        return split, pair
+
+
+POPULATIONS = {"breakup_coagulation": BreakupCoagulation, "sectional": Sectional}
