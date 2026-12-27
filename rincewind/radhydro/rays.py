@@ -201,9 +201,9 @@ def transport(rays, opacity, emitted, background, stored=None, dt=None):
     """
     beam = (4*jnp.pi*rays.area[:, None])*background
     # The two sweeps have identical optical depths. Limit the three arrays
-    # to 48 MiB and recompute weights for larger angle or frequency grids.
+    # to 96 MiB in float64 and recompute weights on larger grids.
     coefficients = None
-    if rays.length.size*opacity.shape[1] <= 2**21:
+    if rays.length.size*opacity.shape[1] <= 2**22:
         coefficients = weights(rays.length[..., None]*opacity[:, None, :])
     layers = rays.length, rays.radial, rays.fraction, opacity, emitted, coefficients
 
