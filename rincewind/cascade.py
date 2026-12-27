@@ -73,21 +73,34 @@ def _invariants(mass, volume, KL):
 
 
 def _transfer(g, mass, inventory, moved):
-    """Advect reconstructed densities with the actual integrated gas mass flux."""
+    """Advect Q, its scale moment B, K and K L with the gas mass flux."""
     y = jnp.column_stack((mass, inventory))/g.volume[:, None]
-    gradient = jnp.diff(y, axis=0)/jnp.diff(g.center)[:, None]
+    Q = inventory[:, 0]
+    scale = inventory[:, 1]/jnp.where(Q > 0., Q, 1.)
+    y = y.at[:, 2].set(scale)
+    jump = jnp.diff(y, axis=0)
+    # The scale B/Q = ρ^(1/3) L is undefined in a quiet cell.
+    active = (Q[:-1] > 0.) & (Q[1:] > 0.)
+    jump = jump.at[:, 2].set(jnp.where(active, jump[:, 2], 0.))
+    gradient = jump/jnp.diff(g.center)[:, None]
     a, b = gradient[:-1], gradient[1:]
     slope = .5*(jnp.sign(a)+jnp.sign(b))*jnp.minimum(abs(a), abs(b))
     slope = jnp.pad(slope, ((1, 1), (0, 0)))
 
     def extrapolate(r):
         face = y+(r-g.center)[:, None]*slope
+        face = face.at[:, 2].multiply(face[:, 1])
         return face[:, 1:]/face[:, :1]
 
     lo, hi = extrapolate(g.edge[:-1]), extrapolate(g.edge[1:])
     removed = (hi*jnp.maximum(moved[1:, None], 0.)
                - lo*jnp.minimum(moved[:-1, None], 0.))
     safe = jnp.all(removed <= inventory, axis=1, keepdims=True)
+    # Keep B/Q within neighboring scales also in the material left behind.
+    gap = jnp.pad(jnp.minimum(abs(jump[1:, 2]), abs(jump[:-1, 2])), 1)
+    reach = jnp.maximum(g.center-g.edge[:-1], g.edge[1:]-g.center)
+    sent = removed[:, 0]
+    safe &= (sent*reach*abs(slope[:, 2]) <= (Q-sent)*gap)[:, None]
     avg = inventory/mass[:, None]
     lo, hi = jnp.where(safe, lo, avg), jnp.where(safe, hi, avg)
     left = jnp.vstack((lo[0], hi))
@@ -95,32 +108,41 @@ def _transfer(g, mass, inventory, moved):
     return moved[:, None]*jnp.where(moved[:, None] >= 0., left, right)
 
 
-def advect(g, U, KL, flow, dt, next_volume, original=None):
+def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
+           reservoir=False, faces=False):
     """Advect adiabatic invariants with RK2 on fixed or moving cells.
 
     Pass (grid, U, KL) from the start of the step as original in stage 2.
     The returned KL then includes RK averaging. Average the two stages'
     outward transfers and cell work separately. Work includes the change
     of turbulent energy due to numerical mixing in the advection scheme.
-    Add any new stirring to KL after stage 2.
+    Pass the integrated stage-2 mass source as added_mass to dilute the
+    energy without changing the eddy size. Add stirring outside RK.
+    Set faces=True for transfer through every face and reservoir=True
+    for quiet inflow at both boundaries.
     """
     mass = U[:, 0]
     moved = dt*flow
     s = _invariants(mass, g.volume, KL)
     F = _transfer(g, mass, jnp.column_stack((s, KL)), moved)
+    if reservoir:
+        F = F.at[0].set(jnp.where(moved[0] > 0., 0., F[0]))
+        F = F.at[-1].set(jnp.where(moved[-1] < 0., 0., F[-1]))
     s = s-jnp.diff(F[:, :2], axis=0)
     mass = mass-jnp.diff(moved)
     if original is not None:
         g0, U0, KL0 = original
-        s = .5*(s+_invariants(U0[:, 0], g0.volume, KL0))
-        mass = .5*(mass+U0[:, 0])
+        m0 = U0[:, 0] if added_mass is None else U0[:, 0]+added_mass
+        s = .5*(s+_invariants(m0, g0.volume, KL0))
+        mass = .5*(mass+m0)
     Q, B = s.T
     energy = next_volume*(Q/next_volume)**(5./3.)
     length = B/jnp.where(Q > 0., Q, 1.)*jnp.cbrt(next_volume/mass)
     change = energy-KL[:, 0]
     if original is not None:
         change += energy-KL0[:, 0]
-    return inject(energy, length), F[-1, 2:]-F[0, 2:], change+jnp.diff(F[:, 2])
+    transfer = F[:, 2:] if faces else F[-1, 2:]-F[0, 2:]
+    return inject(energy, length), transfer, change+jnp.diff(F[:, 2])
 
 
 def links(model, g, U, KL, allowed=None):

@@ -67,6 +67,16 @@ class Cascade(unittest.TestCase):
         np.testing.assert_allclose(work, after[:, 0]-KL[:, 0])
         np.testing.assert_array_equal(escaped, 0.)
 
+    def test_advected_length_step_stays_bounded_on_an_energy_ramp(self):
+        # Independent slopes for the two invariants overshoot the long scale.
+        g = planar(6)
+        U = jnp.ones((6, 4))
+        KL = c.inject(.05*jnp.arange(6), jnp.where(g.center < 3., .2, .1))
+        after, _, _ = advect(g, U, KL, jnp.ones(7), .35, g.volume)
+        k, length = c.fields(U[:, 0], after)
+        self.assertGreaterEqual(length[k > 0.].min(), .1-1.e-15)
+        self.assertLessEqual(length.max(), .2+1.e-15)
+
     def test_no_heat_or_eddy_transport_upstream_despite_large_gradients(self):
         g = planar(16)
         x = g.center
@@ -85,3 +95,24 @@ class Cascade(unittest.TestCase):
         np.testing.assert_allclose(eddies.sum(axis=0), KL.sum(axis=0), rtol=2.e-15)
         _, _, cap = c.links(model, g, U, KL)
         self.assertTrue(np.all(abs(H[1:-1]) <= .1*cap[:, :2]*(1.+1.e-14)))
+
+    def test_added_mass_dilutes_eddies_without_shrinking_them(self):
+        g = planar(4)
+        U = jnp.ones((4, 4))
+        KL = c.inject(jnp.ones(4), 2.)
+        dm = 3.*U[:, 0]
+        new, _, _ = advect(g, U.at[:, 0].add(dm), KL, jnp.zeros(5), 1.,
+                            g.volume, (g, U, KL), added_mass=dm)
+        np.testing.assert_allclose(new, KL, rtol=2.e-15)
+
+    def test_reservoir_only_blocks_incoming_energy(self):
+        g = planar(4)
+        U = jnp.ones((4, 4))
+        KL = c.inject(jnp.ones(4), 2.)
+        for sign in (-1., 1.):
+            a, F, work = c.advect(g, U, KL, sign*jnp.ones(5), .2, g.volume,
+                                  reservoir=True, faces=True)
+            incoming, outgoing = (0, -1) if sign > 0. else (-1, 0)
+            np.testing.assert_array_equal(F[incoming], 0.)
+            np.testing.assert_allclose(F[outgoing], sign*.2*KL[outgoing])
+            np.testing.assert_allclose(a[:, 0]-KL[:, 0], work-jnp.diff(F[:, 0]))
