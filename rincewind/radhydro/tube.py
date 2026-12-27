@@ -40,42 +40,82 @@ def overlap(a, b, d, xp):
     return xp.where(d <= abs(a-b), full, xp.where(d >= a+b, 0., lens))
 
 
+def _aperture(z, r, slope, first):
+    """Area still visible from the marked disk through each higher face.
+
+    In a common transverse plane, disk centers advance by slope * dz.
+    The squared heights of their arcs differ by a linear function of
+    transverse position. A new disk can remove only the leftmost arcs
+    of the shared aperture. For each angle, keep the index of the next
+    arc to the right and the coordinate where it begins.
+    """
+    angle = jnp.arange(len(slope))
+    zero = jnp.zeros((len(z), len(slope)), dtype=z.dtype)
+    stack = zero.astype(jnp.int32), zero, zero
+
+    def push(stack, i):
+        parent, right, area = stack
+
+        def crossing(j):
+            d = (z[i]-z[j])*slope
+            t = .5*(d+(r[j]-r[i])*(r[j]+r[i])/jnp.where(d > 0., d, 1.))
+            # Marked faces may coincide with gas edges.
+            t = jnp.where(d > 0., t, jnp.where(r[j] > r[i], jnp.inf, -jnp.inf))
+            pop = (j > first) & (t >= right[j, angle])
+            return j, d, t, pop
+
+        prev = jnp.full(len(slope), jnp.maximum(i-1, 0), dtype=jnp.int32)
+        j, d, t, _ = jax.lax.while_loop(
+            lambda a: jnp.any(a[3]),
+            lambda a: crossing(jnp.where(a[3], parent[a[0], angle], a[0])),
+            crossing(prev))
+        # All cuts since disk j occurred inside the part now removed.
+        lens = overlap(r[j], r[i], d, jnp)
+        shared = area[j, angle]
+        # Subtract from the larger area first to retain narrow apertures.
+        keep = jnp.minimum(shared, lens) - (jnp.pi*r[j]**2 - jnp.maximum(shared, lens))
+        keep = jnp.clip(keep, 0., area[prev, angle])
+        keep = jnp.where(i <= first, jnp.pi*r[i]**2, keep)
+        stack = parent.at[i].set(j), right.at[i].set(t-d), area.at[i].set(keep)
+        return stack, None
+
+    return jax.lax.scan(push, stack, jnp.arange(len(z)))[0][2]
+
+
 @jax.jit
 def _visible(z, r, mu, slope, cap, common, faces):
-    """Sort rays by the first marked face they cross going up the lobe.
-
-    In a convex tube the area seeing any earlier face is a disk overlap.
-    Otherwise restrict each estimate to the rays still present, allowing
-    only as many to leave the tube as can exit through the side.
-    """
+    """Group rays by the first marked face they cross going up the lobe."""
     k = jnp.searchsorted(z[:, 0], faces)
-    marks = faces[:, None]
-    first = jnp.zeros((len(faces)+1, len(mu))).at[0].set(cap[0])
+    seen = jax.vmap(_aperture, (None, None, None, 0), out_axes=2)(
+        z[:, 0], r[:, 0], slope, k)
+    seen = jnp.where(z[..., None] > faces, mu[:, None]*seen, cap[..., None])
+    cross = jnp.where(z[:-1, :, None] >= faces, seen[1:], common[..., None])
+    # A ray seeing an earlier face sees every later face along that path.
+    caps = jnp.maximum(0., jnp.diff(seen, axis=2, prepend=0., append=cap[..., None]))
+    through = jnp.diff(cross, axis=2, prepend=0., append=common[..., None])
+    return caps, jnp.clip(through, 0., jnp.minimum(caps[:-1], caps[1:]))
 
-    def advance(start, row):
-        height, radius, end, both = row
-        visible = mu*overlap(r[k], radius, abs(height-marks)*slope, jnp)
-        targets = jnp.vstack((visible, both))
 
-        def assign(state, family):
-            used, available = state
-            target, width = family
-            remaining = jnp.maximum(both-used, 0.)
-            available -= width
-            lo = jnp.maximum(remaining-available, 0.)
-            hi = jnp.minimum(width, remaining)
-            share = jnp.minimum(hi, jnp.maximum(lo, target-used))
-            return (used+share, available), share
+def _angles(n, z, r, radius, xp):
+    """Quadrature in x = sqrt(1-mu), resolving the distant stellar disk."""
+    def interval(count, a, b):
+        nodes, weights = np.polynomial.legendre.leggauss(count)
+        return a+(b-a)*(nodes+1)/2, (b-a)*weights/2
 
-        initial = jnp.zeros_like(both), start.sum(0)
-        (used, _), through = jax.lax.scan(assign, initial, (targets, start))
-        # Rays entering through the side can see only later marked faces.
-        next_face = jnp.sum(marks < height)
-        cap = through.at[next_face].add(jnp.maximum(end-used, 0.))
-        return cap, (cap, through)
-
-    _, (ends, through) = jax.lax.scan(advance, first, (z[1:], r[1:], cap[1:], common))
-    return jnp.concatenate((first[None], ends)).swapaxes(1, 2), through.swapaxes(1, 2)
+    x, w = interval(n, 0., 1.)
+    if radius is not None and n >= 6:
+        # A distant, compact source can disappear between angular nodes.
+        # Place a boundary at the largest inclination connecting the disks.
+        i = xp.searchsorted(z[:, 0], radius)
+        angle = xp.arctan2(r[-1, 0]+r[i, 0], z[-1, 0]-radius)
+        split = xp.sqrt(2.)*xp.sin(angle/2)
+        count = max(3, n//3)
+        intervals = interval(count, 0., split), interval(n-count, split, 1.)
+        near_x, near_w = (xp.concatenate(t) for t in zip(*intervals))
+        x = xp.where(split < count/n, near_x, x)
+        w = xp.where(split < count/n, near_w, w)
+    mu = xp.asarray(1-x*x)
+    return mu, xp.asarray(x*w), x*xp.sqrt(2-x*x)/mu
 
 
 def geometry(edges, area, volume, n=16, *, radius=None, faces=None, xp=np):
@@ -84,15 +124,11 @@ def geometry(edges, area, volume, n=16, *, radius=None, faces=None, xp=np):
     The stellar radius and any additional marked faces must be in edges.
     Disk overlaps give the projected areas visible through these faces.
     """
-    # Integrate dmu/2 with mu=1-x^2 to resolve narrow axial beams.
-    nodes, weights = np.polynomial.legendre.leggauss(n)
-    x = (nodes+1)/2
-    mu, weight = xp.asarray(1-x*x), xp.asarray(.5*x*weights)
-    slope = xp.sqrt(1-mu*mu)/mu
-    z = xp.asarray(edges)[:, None]
+    z = xp.asarray(edges, dtype=float)[:, None]
     area = xp.asarray(area)[:, None]
     volume = xp.asarray(volume)
     r = xp.sqrt(area/xp.pi)
+    mu, weight, slope = _angles(n, z, r, radius, xp)
     a, b = r[:-1], r[1:]
     d = xp.diff(z, axis=0)*slope
     cap = mu*area

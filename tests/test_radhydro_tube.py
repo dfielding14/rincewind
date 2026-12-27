@@ -38,17 +38,32 @@ class OpenLobe(unittest.TestCase):
         # Optically thick gas provides unit radiance at the source disk.
         # Forgetting which rays see that disk grossly overestimates the
         # share reaching the far cap of the transparent cylinder.
-        h = 10.
+        h = 200.
         z = np.r_[0., np.linspace(1., 1+h, 101)]
         area = np.full_like(z, np.pi)
         v = np.pi*np.diff(z)
         k = np.zeros((len(v), 1))
         k[0] = 1.e6
-        p = tube.geometry(z, area, v, 64, radius=1.)
+        p = tube.geometry(z, area, v, 16, radius=1.)
+        assert_allclose(2*p.weight @ np.array([p.mu**i for i in range(3)]).T,
+                        [1., .5, 1/3], rtol=2.e-14)
         light, _ = tube.transport(p, k, 4*np.pi*k*v[:, None], np.zeros(1))
         q = 2+h*h
         exact = 2/(q+np.sqrt(q*q-4))
         assert_allclose(light.boundary[1]/np.pi**2, exact, rtol=.001)
+
+    def test_alternating_throats(self):
+        # Light from the wide first face must pass through BOTH narrow
+        # disks. For some inclinations each admits light but they share
+        # no rays. Pairwise transmission to the source alone misses this.
+        z = np.arange(1., 5.)
+        r = np.array([2., .2, 2., .2])
+        v = np.pi*(r[:-1]**2 + r[:-1]*r[1:] + r[1:]**2)/3
+        p = tube.geometry(z, np.pi*r*r, v, radius=z[0], faces=z[1:3])
+        t = np.minimum(1., np.sqrt(1-p.mu**2)/(.2*p.mu))
+        lens = 2*.2**2*(np.arccos(t)-t*np.sqrt(1-t*t))
+        assert_allclose(p.cap[-1, :, 0], p.mu*lens, atol=1.e-13)
+        self.assertTrue(np.all(p.through <= np.minimum(p.cap[1:], p.cap[:-1])))
 
     def test_extended_source(self):
         # A glowing transparent cylinder, radius and height both one.
@@ -86,6 +101,12 @@ class OpenLobe(unittest.TestCase):
                 w.save(end, path)
                 for a, b in zip(jax.tree.leaves(w.resume(path)), jax.tree.leaves(end)):
                     assert_array_equal(a, b)
+                with np.load(path) as data:
+                    fields = dict(data)
+                del fields["light_boundary"]
+                np.savez(path, **fields)
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    w.resume(path)
             r = w.residuals(end)
             scale = end.photons[:2].sum(0)
             assert_allclose(r["photons"]/scale, 0., atol=2.e-12)

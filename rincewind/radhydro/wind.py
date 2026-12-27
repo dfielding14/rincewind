@@ -256,6 +256,11 @@ class Wind:
         with np.load(path) as data:
             if data["signature"] != self._signature:
                 raise ValueError("Checkpoint needs the same solver, JAX version and wind setup")
+            mesh = self.inputs.mesh
+            if mesh is not None and mesh.layer is not None and "layer_edges" not in data:
+                raise ValueError("Checkpoint lacks the moving layer positions")
+            if self.geometry is not None and self.options.mode != "cie" and "light_boundary" not in data:
+                raise ValueError("Checkpoint lacks the radiation boundary budget")
             values = {k: data[k] for k in State._fields if k in data}
             if self.options.light_travel:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
