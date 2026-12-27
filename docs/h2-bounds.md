@@ -4,6 +4,7 @@ A short residence time limits formation. A thick cloud can also intercept
 too few ultraviolet photons to destroy most of the molecules forming inside.
 The following diagnostic tests both limits without assuming a particular
 molecular absorption profile. The wind continues to evolve atomic gas.
+For temperature and opacity feedback, follow a [closed reacting sphere](molecular.md).
 
 ~~~python
 from rincewind.radhydro import h2
