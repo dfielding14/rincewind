@@ -137,6 +137,28 @@ class LocalTests(unittest.TestCase):
 
 
 class DisplacedWindTests(unittest.TestCase):
+    def test_implicit_luminosity_matches_final_phase_densities(self):
+        # Only the cold ionized phase cools. All its light escapes.
+        rates = dict(Z=[1], abundance=[1.], atomic_weight=[1.], logT=[2., 9.],
+                     impact=np.zeros((2, 2)), sigma=np.zeros((2, 1)),
+                     threshold=[13.598, 0.], energy=[20.], recombination=np.zeros((2, 2)))
+        net = rh.plasma(rates, 1.e-22*np.array([[[0., 0.], [1., 1.]]]*2))
+        model = rh.Medium(clouds=Clouds(0., 0., 1.e25, 1.e12, c_drag=0., f_turb=0.),
+                          cloud_ions=(0., 1.), implicit=True, displacement=rh.Displacement(1.e23))
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model, field_tol=1.e-8)
+        seed = rh.CloudSeed(5./net.nuclei[0], temperature=1.e4)
+        s = w.initial(1., 5.e5, ions=[1., 0.], clouds=seed)
+        dt = 4.e7
+        end = w.advance(s, dt)
+        self.assertEqual(end.steps, 1)
+        a = w.phases(end)
+        luminosity = 1.e-22*net.nuclei[0]**2*(a["mass"][:, 1]*a["density"][:, 1]).sum()
+        assert_allclose(end.energy[0], dt*luminosity, rtol=1.e-8)
+        assert_allclose(end.photons[3] @ net.photon, dt*luminosity, rtol=1.e-8)
+        p = w.profile(end)["pressure"]/w.profile(s)["pressure"]
+        assert_allclose((a["density"][:, 0]*net.nuclei[0])**GAMMA, p)
+        self.assertTrue(np.all(p < .997))
+
     def test_illuminated_moving_wind_budgets_and_restart(self):
         R = 3.e18
         clouds = Clouds(2.e18, 1.e6, Sizes([1.e29, 3.e28], [1., 0.]), 8.e11)

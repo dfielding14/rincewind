@@ -52,8 +52,12 @@ def intrinsic(g, U, C, enabled):
     if not enabled:
         return g, U
     H = enthalpy(g, C).sum(0)
-    hot = 1.-H/(GAMMA*(_thermal(g, U)+H))
-    return g._replace(volume=g.volume*hot), U.at[:, 2].add(BETA*H)
+    E = U.at[:, 2].add(BETA*H)
+    thermal = _thermal(g, E)
+    # Use the same residual energy in the volume and the diffuse state.
+    # This preserves the inferred pressure even at nearly unit filling.
+    hot = thermal/(thermal+H/GAMMA)
+    return g._replace(volume=g.volume*hot), E
 
 
 def release(g, U, C):
@@ -162,6 +166,38 @@ def factors(ratio):
     # in gamma * (ratio - ratio**beta)/(ratio - 1).
     x = ratio**.2
     return x*x, GAMMA*x*x*(x*x+x+1.)/(x**4+x**3+x*x+x+1.)
+
+
+def trial(mass, h0, thermal, lower):
+    """Common pressure ratio and specific enthalpies at trial temperatures.
+
+    Fixed volume makes the pressure proportional to summed enthalpy.
+    Internal motions retain their entropy as each phase changes volume.
+    """
+    total = (mass*h0.reshape(mass.shape)).sum(1, keepdims=True)
+
+    def relative(h):
+        summed = (mass*h.reshape(mass.shape)).sum(1, keepdims=True)
+        return jnp.broadcast_to(summed/total, mass.shape).ravel()
+
+    p = relative(thermal)
+    if lower is None:
+        return p, thermal
+
+    def enthalpy(p):
+        return cloud_internal.equilibrium(thermal, p**BETA*lower)
+
+    # In log pressure the slope of log summed enthalpy lies in [0, beta].
+    # Start from the larger of the thermal and turbulent lower bounds.
+    def improve(_, p):
+        h = enthalpy(p)
+        ratio = relative(h)
+        derivative = BETA*(h-thermal)/(1.-BETA*thermal/h)
+        return p*(ratio/p)**(1./(1.-relative(derivative)/ratio))
+
+    start = jnp.maximum(p, relative(lower)**GAMMA)
+    p = jax.lax.fori_loop(0, 5, improve, start)
+    return p, enthalpy(p)
 
 
 def floor(heat, K, delta, minimum):

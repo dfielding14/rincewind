@@ -12,14 +12,15 @@ from rincewind import radhydro as rh
 from rincewind.clouds import Clouds, Sizes
 
 R = 3.e18
-size = Sizes([1.e29, 3.e28], [1., 0.])  # parent and detached parcel masses [g]
+size = Sizes([1.e23, 3.e22], [1., 0.])  # parent and detached parcel masses [g]
 gas = rh.Medium(clouds=Clouds(0., 0., size, 8.e11), implicit=True,
                 stripped=rh.StrippedGas(capture=.5),
                 displacement=rh.Displacement(viscosity=1.e25))
 wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(),
                medium=gas, material_face=4, photons=1.e43)
-seed = rh.CloudSeed([[1.e-24], [0.]], velocity=1.e6, temperature=1.e4)
-start = wind.initial(.1, 1.e6, 4.e7, ions=[0., 1.], clouds=seed)
+v = 1.e7*wind.inputs.grid.center/R
+seed = rh.CloudSeed([[2.5e-24], [0.]], velocity=.8*v, temperature=1.e4)
+start = wind.initial(.1, 1.e6, v, ions=[0., 1.], clouds=seed)
 s = wind.advance(start, 1.e9)
 
 a = wind.phases(s)
@@ -30,7 +31,11 @@ print("Viscous heat per stream [erg]", wind.transfers(s)["viscous_heat"])
 speeds = wind.pressure_modes(s, wavelength=R)
 growth = max(0., max(z.imag.max() for z in speeds)) * 2*np.pi/R
 print("Fastest local growth rate at that wavelength [1/s]", growth)
+check = rh.cloud_checks(wind, s, previous=start)
+print("Pressure-driven surface Mach number", np.nanmax(abs(check["adiabatic_motion"])))
 ```
+
+The example uses very small parcels to allow fast pressure equilibration. Repeat with both masses multiplied by a million. At a given density the sound-crossing time of a cloud then increases by a factor of 100. Its optical depth and interaction rates also change.
 
 The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. At the same initial hydrogen density and temperature, a cell seeded with clouds contains less diffuse mass when displacement is enabled. To compare two runs, specify whether you are matching their pressure or their mass. Start each run with the desired volume assumption.
 
@@ -58,7 +63,9 @@ $$
 H_{i,2}=zH_{i,1}+\gamma\frac{p-z}{p-1}Q_i .
 $$
 
-The heat coefficient tends to one at $p=1$. This preserves the adiabat of every unheated phase. If a temperature floor is active, the solver finds the extra heat required at the **final** common pressure and includes it in `s.floor_heat`. Reaction rates and reversible work are solved in separate steps. Reduce the step targets to check sensitivity during rapid heating or cooling.
+The heat coefficient tends to one at $p=1$. This preserves the adiabat of every unheated phase. If a temperature floor is active, the solver finds the extra heat required at the **final** common pressure and includes it in `s.floor_heat`.
+
+With `implicit=True`, the reaction solver updates all intrinsic densities and cloud radii in every iteration. The pressure is proportional to the sum of the enthalpies of **all** phases, including diffuse gas. Trial temperatures and ion populations determine the thermal part. Internal motions contribute additional pressure and evolve adiabatically. Inverting the equation above gives the heat required to reach the trial state, which the solver balances against the rates of absorption, emission and change in ionization energy. Hydrodynamics and local reactions remain separate steps. Reduce the step targets to check sensitivity during rapid heating or cooling.
 
 ## Check an expanding sphere
 
