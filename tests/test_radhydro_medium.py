@@ -38,7 +38,7 @@ class MediumTests(unittest.TestCase):
                         atol=2.e-12, rtol=2.e-12)
         budgets = wind.transfers(state)
         K = (budgets["stellar_K"]+budgets["eddy_work"]+budgets["wake"]-budgets["dropout"]
-             -budgets["dissipated"]-budgets["eddy_export"])
+             -budgets["dissipated"]-budgets["eddy_export"]-budgets["eddy_limited"])
         assert_allclose(K/scale[2], (state.medium.KL-start.medium.KL)[:, 0].sum()/scale[2],
                         atol=2.e-12)
 
@@ -62,7 +62,8 @@ class MediumTests(unittest.TestCase):
         model = Medium(clouds=Clouds(1.e18, 2.e6, 1.e29, 7.e11, law=law), layers=3,
                        turbulence=Cascade(.1, R/10, mixing=.3), wake=Wake())
         wind = Wind(edges, R, net, medium=model, mass=1.e19, power=1.e34,
-                    photons=1.e42, light_travel=True)
+                    photons=1.e42, light_travel=True, age=[0., 1.e10, 3.e10],
+                    cloud_scale=[0., 0., 1.])
         start = wind.initial(.2, 2.e6, 1.e7, clouds=CloudSeed(1.e-26))
         a = wind.advance(start, 1.e10)
         with tempfile.TemporaryDirectory() as tmp:
@@ -73,6 +74,7 @@ class MediumTests(unittest.TestCase):
         for x, y in zip(jax.tree.leaves(state), jax.tree.leaves(wind.advance(b, 1.e11))):
             assert_array_equal(x, y)
         self.check(wind, start, state)
+        assert_allclose(state.source[0], 1.e30+8.e28, rtol=1.e-12)
         self.assertGreater(state.medium.interface.sum(), 0.)
         self.assertGreater(wind.transfers(state)["wake"], 0.)
         self.assertGreater(wind.transfers(state)["growth"], 0.)

@@ -94,7 +94,7 @@ class Wind:
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
                  material_face=None, material_cells=0, focus=None, reservoir=None,
-                 geometry=None, tube=None, tube_faces=None, medium=None):
+                 geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -161,7 +161,15 @@ class Wind:
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         model = setup = None
         if medium is not None:
+            if medium.implicit and mode != "nei":
+                raise ValueError("Implicit temperature and charge evolution requires NEI")
             model, setup = components.setup(medium, plasma, radius, g, curve)
+        if cloud_scale is not None:
+            if model is None or model.clouds is None:
+                raise ValueError("A cloud source history requires clouds")
+            ages = source[0].shape
+            factor = checked(np.broadcast_to(cloud_scale, ages), ages, "cloud injection factors")
+            setup = setup._replace(cloud_scale=factor)
         if reservoir is not None:
             reservoir = boundary(components.ambient(plasma, model, setup), g.edge, reservoir)
         self.inputs = jax.device_put(
@@ -315,6 +323,10 @@ class Wind:
                       photons=light)
         if state.light_boundary is not None:
             result["light_momentum"] = state.light_boundary[3:].sum(0)*(net.photon/rays.C)
+        if state.medium is not None:
+            gain = sum(losses[k] for k in ("initial_K", "stellar_K", "eddy_work", "wake"))
+            sink = sum(losses[k] for k in ("eddy_export", "eddy_limited", "dissipated", "dropout"))
+            result["turbulent_energy"] = state.medium.KL[:, 0].sum()-gain+sink
         return jax.device_get(result)
 
     @cached_property

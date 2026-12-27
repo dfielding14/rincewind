@@ -35,6 +35,8 @@ class Medium:
     wind_dust: float = 0.
     cloud_dust: float = 1.
     interface_light: bool = True
+    implicit: bool = False
+    cloud_trace: float = 0.
 
     def __post_init__(self):
         weights = self.layers
@@ -53,6 +55,8 @@ class Medium:
             raise ValueError("A cloud wake needs both clouds and turbulent energy")
         if not 0. <= self.cloud_floor < np.inf:
             raise ValueError("Need a nonnegative cloud temperature floor in kelvin")
+        if not 0. <= self.cloud_trace < 1.:
+            raise ValueError("Choose a trace threshold below the diffuse shell mass")
         if not all(0. <= f <= 1. for f in (self.ambient_dust, self.wind_dust, self.cloud_dust)):
             raise ValueError("Seed dust fractions must be between zero and one")
 
@@ -90,6 +94,7 @@ class Setup(NamedTuple):
     composition: jax.Array
     collisional: jax.Array | None
     collisions: ShockLoss | None
+    cloud_scale: jax.Array | None = None
 
 
 # Integrated over the domain and time. Entries are energies in erg except
@@ -97,7 +102,7 @@ class Setup(NamedTuple):
 TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_loss",
           "projection_loss", "stream_loss", "gravity_error", "wake", "dropout",
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
-          "stellar_K", "eddy_work", "eddy_export")
+          "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K")
 
 
 class Components(NamedTuple):
@@ -221,6 +226,7 @@ def initial(p, model, U, populations, T, cloud, eddies):
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
         raise ValueError("Initial clouds occupy more than the available volume")
+    extra = record(extra, initial_K=KL[:, 0])
     return U, ions, extra._replace(peak_filling=peak)
 
 

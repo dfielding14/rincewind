@@ -72,12 +72,20 @@ def _supply(U, extra, weights, cost):
 
 
 def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
+    from . import stiff
+
     net, weights = p.plasma, opt.medium.layers
     previous = buoyancy.pressure(g, U)
     a = matter.phases(g, U, ions, extra, weights)
     a, release = _grains(p, a, dt)
     m = a.mass
-    y, field, error, count = irradiance.solve(p, opt, g, chords, a, extra, dt, stars, flux, stored)
+    endpoint = a
+    if opt.medium.implicit:
+        y, field, error, count, endpoint = stiff.solve(
+            p, opt, g, chords, a, extra, dt, stars, flux, stored)
+    else:
+        y, field, error, count = irradiance.solve(
+            p, opt, g, chords, a, extra, dt, stars, flux, stored)
     y = y.reshape(*m.shape, len(net.weight))
     light = field.flux.reshape(*m.shape, len(net.photon))
     number = m[..., None]*y
@@ -88,7 +96,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     impulse = dt*field.force.reshape(m.shape)
     v = _midpoint(weights, m, a.velocity, impulse)
     kinetic = v*impulse
-    extra, ir = _infrared(p, a, y, field, v, light, extra, dt, release)
+    extra, ir = _infrared(p, endpoint, y, field, v, light, extra, dt, release)
     emitted = dt*field.lost.reshape(m.shape)+ir
     absorbed = dt*field.absorbed.reshape(m.shape)
     transient = opt.mode == "nei"
@@ -108,6 +116,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     if transient:
         electrons = abs((number-old) @ net.electrons)/net.nuclei.sum()
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
+    change *= stiff.weights(m, opt.medium)
     assigned = 0. if transient else binding.sum()
     budget = jnp.stack((emitted.sum()+release, absorbed.sum(), impulse.sum(),
                         kinetic.sum(), assigned))

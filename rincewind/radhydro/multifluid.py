@@ -47,8 +47,10 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
     kl, e2, w2 = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
                                  added_mass=dt*mid.source*mass, reservoir=True)
     kl += cascade.inject(mid.source*source, model.length)
+    fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
+    kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
     new, kl, _, heat = cascade.step(model, h, new, kl, dt)
-    extra = medium.record(extra, dissipated=heat, stellar_K=2*source,
+    extra = medium.record(extra, dissipated=heat, stellar_K=2*source, eddy_limited=limited,
                           eddy_work=.5*(w1+w2), eddy_export=.5*(e1[0]+e2[0]))
     return new, extra._replace(KL=kl)
 
@@ -103,6 +105,9 @@ def hydro(p, opt, s, dt, mass, power, move):
     lost = peak = 0.
     if model.clouds is not None:
         src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)
+        scale = p.medium.cloud_scale
+        if scale is not None:
+            src *= jnp.interp(s.time+.5*dt, p.history[0], scale)
         src = medium.populate(p.medium, model.layers, g, src)
         added += dt*matter.inventory(net, src, model.layers)
         C = extra.cold
