@@ -43,6 +43,7 @@ class State(NamedTuple):
     stored: tuple | None = None
     floor_heat: float = 0.
     contact_radius: float = 0.
+    layer_edges: jax.Array | None = None
 
 
 class Inputs(NamedTuple):
@@ -78,6 +79,10 @@ def trial(p, opt, s, dt):
     g, good, U, ions, added, out, boost = gas.step(
         g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move)
     radius = s.contact_radius if p.mesh is None else g.edge[len(p.mesh.hot)]
+    layer = s.layer_edges
+    if layer is not None:
+        i = len(p.mesh.hot) + 1
+        layer = g.edge[i:i+len(layer)]
     rho, _, pressure, wind = gas.primitive_gas(g, U).T
     good &= jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
     x = ions/U[:, :1]
@@ -111,7 +116,7 @@ def trial(p, opt, s, dt):
     ratio = .85*opt.change/jnp.maximum(change, 1.e-30)
     cap = dt*jnp.minimum(2., jnp.sqrt(ratio))
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
-                     contact_radius=radius,
+                     contact_radius=radius, layer_edges=layer,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
                      shielded=s.shielded+dt*field.shielded, stored=field.stored,
@@ -125,7 +130,7 @@ def integrate(p, opt, start, stop, limit):
     """Advance to stop or return the last accepted state upon failure."""
     def step(current):
         s, retries = current
-        g = p.grid if p.mesh is None else material.grid(p.mesh, s.contact_radius)
+        g = p.grid if p.mesh is None else material.grid(p.mesh, s.contact_radius, s.layer_edges)
         width = jnp.diff(g.edge)
         shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
         rho, velocity, pressure, _ = gas.primitive_gas(g, s.U).T

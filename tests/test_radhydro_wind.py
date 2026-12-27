@@ -137,6 +137,66 @@ class RadiationHydrodynamics(unittest.TestCase):
             assert_array_equal(end.ions, restarted.ions)
             assert_array_equal(end.photons, restarted.photons)
 
+    def test_material_waves_meet_on_both_sides(self):
+        from rincewind.radhydro import riemann
+
+        # Manufacture two shocks, two rarefactions and a mixed pair.
+        target = np.array([5., .5, 2.])
+        def state(density, pressure, sign):
+            c = np.sqrt((5./3.)*pressure/density)
+            shock = (target-pressure)*np.sqrt(.75/density/(target+pressure/4.))
+            rare = 3.*c*((target/pressure)**.2-1.)
+            speed = 7. + sign*np.where(target > pressure, shock, rare)
+            return np.column_stack((np.full(3, density), speed, np.full(3, pressure)))
+        left = state(.0001, 1., 1.)
+        right = state(100., 3., -1.)
+        p, v = riemann.star(left, right)
+        assert_allclose(p, target, rtol=1.e-12)
+        assert_allclose(v, 7., rtol=1.e-12)
+
+        # c = 1 on each side. The vacuum threshold is a separation of 6.
+        a, b = np.array([1., -3., .6]), np.array([1., 3., .6])
+        p, _ = riemann.star(a, b)
+        assert_array_equal(p, 0.)
+        b[1] -= 6.*2.**-24
+        p, _ = riemann.star(a, b)
+        assert_allclose(p, .6 * (2.**-24)**5, rtol=1.e-7, atol=0.)
+
+    def test_swept_cells_keep_mass_as_they_compress(self):
+        k, count = 9, 12
+        edges = np.linspace(0., 5.e18, 41)
+        w = Wind(edges, 1.e18, absorber(15.), material_face=k,
+                 material_cells=count, power=1.e36, mass=1.e20, injected=[0., 1.],
+                 light_travel=True, annuli=8, photons=3.e47,
+                 focus=(1.15e18, 1.45e18, 4.),
+                 potential=lambda r: 1.e11*np.log1p(r/1.e18))
+        start = w.initial(100., 1.e4, ions=[1., 0.])
+        assert_allclose(w.grid(start).edge, edges, rtol=1.e-14)
+        middle = w.advance(start, 1.e11)
+        end = w.advance(middle, 3.e11)
+        g = w.grid(end)
+        assert_array_equal(g.edge[k+1:k+1+count], end.layer_edges)
+        swept = slice(k, k+count)
+        dx = np.diff(g.edge)
+        self.assertLess(dx[swept].min(), .5*(edges[1]-edges[0]))
+        assert_allclose(dx[-1]/dx[k+count], 4.)
+        assert_array_equal(end.U[swept, 0], start.U[swept, 0])
+        assert_array_equal(end.U[swept, 3], 0.)
+        self.check_budget(w, end)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"shell.npz"
+            w.save(middle, path)
+            final = w.advance(w.resume(path), 3.e11)
+            for field in ("contact_radius", "layer_edges", "U", "ions", "photons"):
+                assert_array_equal(getattr(final, field), getattr(end, field))
+            for a, b in zip(final.stored, end.stored):
+                assert_array_equal(a, b)
+
+    def test_invalid_material_layers(self):
+        for k, count in [(None, 1), (2, 4), (2, -1), (2, 1.5), (2, True)]:
+            with self.assertRaisesRegex(ValueError, "material"):
+                Wind(RADII, 1.e18, absorber(), material_face=k, material_cells=count)
+
     def test_material_grid_potential_and_initial_geometry(self):
         potential = lambda r: 1.e11*np.log1p(r/1.e18)
         w = Wind(RADII, 1.e18, absorber(), material_face=3,
