@@ -37,4 +37,16 @@ $$
 
 If this would exhaust $A$, the solver shortens all three transfers by a common factor in that shell. It recomputes the donor velocities during bisection until $A'$ is zero to the temperature tolerance. This preserves the independent budgets of both phases. The [test with two opposing streams](../tests/test_cloud_events.py) reaches $T_c$ in one step and matches both gross transfers and the radiation in 32 shorter steps to within $0.005\%$.
 
-Both temperature limits apply only to local exchange. The solver skips them if the cooling cutoff exceeds $T_c$ beyond the temperature tolerance. In that case the mixed layer can stop cooling before the two temperatures coincide. Cloud count sources still use the entire substep. Dissolution, diffuse cooling and gas expansion can change the temperature separately. Near a switch or an abrupt change in a custom rate, reduce `step_fraction` and compare integrated transfers.
+These temperature limits apply only to local exchange. Cloud count sources still use the entire substep. Dissolution, diffuse cooling and gas expansion can change the temperature separately.
+
+## A cooling table that ends above the cloud temperature
+
+If the table ends at $T_{\rm cut}>T_c$, mixed gas at $\sqrt{T_h T_c}$ stops cooling when $T_h=T_{\rm cut}^2/T_c$. For built-in laws with stripping and drag disabled and no external rate fields, the solver uses this higher limit in the pure growth integral. The transferred mass still enters the cloud at its actual enthalpy $h_c$.
+
+If stripping or drag continues across a table cutoff, the fixed-temperature solver uses the ordinary midpoint rates. Heating can restart growth. Near a cutoff or an abrupt change in a custom rate, reduce `step_fraction` and compare integrated transfers.
+
+## Clouds at different temperatures
+
+When [exchange_cells](cloud-api.md#use-local-exchange-on-another-grid) receives a cloud temperature for each bin, it advances to equality with the hottest growing population first. In the thermal cost above, replace the stripping coefficient $T_c$ by $h_i-T_*/(\gamma-1)$, where $h_i$ is the specific enthalpy of the shedding cloud and $T_*$ is the current equality threshold. Any energy stored in hot eddies reduces the heat supplied to the gas.
+
+The remaining time is then available to cooler clouds. A trace population just below the hot temperature can otherwise quench the entire transfer. Different cells can cross different thresholds, so callbacks can receive one time per cell during this update. The [three-cell test](../tests/test_cloud_sources.py) checks the pure growth solution with two appreciably populated bins, with a negligible warm bin and with two crossings in one step.

@@ -37,7 +37,7 @@ Use both gross rates when both processes operate. Even when `grow == loss`, the 
 
 Exchange stops where there are no clouds or the gas has $T_h \le (1+10^{-10})T_c$. Invalid active values appear as `NaN` in rate diagnostics and trigger rollback in the solver. A persistent failure raises `FloatingPointError`. Gross rates and slip damping also constrain the timestep. For a rapidly varying imposed law, check convergence by reducing `step_fraction` and the output interval.
 
-To change cloud number, use the same signature and return `Counts(fragment, coagulate)` from `rincewind.clouds`. These fields give nonnegative numbers added and removed per shell per time. They change $N$ and hence $M/N$ at fixed mass, energy and momentum. Number changes are allowed wherever clouds are present. The optional `frequency` field supplies an additional inverse timescale for the timestep limit. The solver updates $N$ before applying the usual [destruction threshold](multiphase.md#when-do-clouds-grow). Check `cloud_fragmented`, `cloud_coagulated`, `cloud_destroyed` and column 4 of `cold_residual`.
+For events between bins, see [custom binary rates](pair-law.md#custom-binary-rates). To change cloud number in a single stream, use the same signature and return `Counts(fragment, coagulate)` from `rincewind.clouds`. These fields give nonnegative numbers added and removed per shell per time. They change $N$ and hence $M/N$ at fixed mass, energy and momentum. Number changes are allowed wherever clouds are present. The optional `frequency` field supplies an additional inverse timescale for the timestep limit. The solver updates $N$ before applying the usual [destruction threshold](multiphase.md#when-do-clouds-grow). Check `cloud_fragmented`, `cloud_coagulated`, `cloud_destroyed` and column 4 of `cold_residual`.
 
 ## Inputs to either function
 
@@ -74,3 +74,44 @@ print(r.grow.sum(), counts.fragment.sum())
 `rates(...)` returns only the original eight mass-exchange and geometry fields. Both helpers accept `volume`, `position` and `time` as optional arguments. Provide the ones your prescription needs.
 
 For built-in models, use `Clouds.from_run(run)` and [checkpoint as usual](multiphase.md#command-line-and-checkpoints). Archives record `cloud_law`, `cloud_population` and their JSON parameters. Older archives without these names use FB22 and fixed number. User callbacks leave only a label in the archive. Keep their code and parameter values and pass the original callbacks to `from_run`. Checkpoints refuse user callbacks because their code and captured state cannot be verified at restart.
+
+## Use local exchange on another grid
+
+[exchange_cells](../rincewind/cloud_sources.py) takes cell volumes, positions and potentials directly. Use this interface for cgs arrays, a non-spherical tube or a plasma cooling function. Use [transport_grid](cold-grid.md) for motion across faces. Neither kernel advances the other.
+
+~~~python
+import jax.numpy as jnp
+from rincewind.clouds import Clouds
+from rincewind.multiphase import exchange_cells, frequency_cells
+
+M = 1.e36                             # g
+volume, phi = jnp.array([1.e61]), jnp.array([-4.e14])  # cm^3, erg/g
+U = M*jnp.array([[1., 5.e7, 8.e15, 1., 1., 0.]])
+C = M*jnp.array([[1., -4.e6, -3.895e14, 0., 1.e-35, 0., 1.]])
+model = Clouds(0., 0., 1.e35, 1.e12, law="mixing-parcel")
+fields = lambda s: dict(inv_cool=1.e-11, sigma=3.e6)
+freq = frequency_cells(U, C, volume, phi, model, fields=fields)
+dt = .5*model.step_fraction/freq
+gas, cold, b, peak = exchange_cells(U, C, volume, phi, dt, model, fields=fields)
+assert peak <= model.step_fraction
+print("Two material inventories", gas[:, -2:]+cold[:, -2:])
+~~~
+
+Enable JAX double precision for cgs. `U` has shape `(cell, 4+q)`. `C` has shape `(bin, cell, 5+q)`, or `(cell, 5+q)` for a single mass. Both start with mass, momentum, energy including potential and wind mass. Cold energy uses enthalpy. Column 4 of `C` holds cloud count. The last $q$ entries are **extensive** inventories with the same meaning in both phases. In the example their sum equals the carrier mass. Each inventory stays at $10^{36}$ g across the two phases.
+
+The two kernels accept the same optional inputs. Supply one scalar timestep in seconds to `exchange_cells`. Reject and shorten a step if the returned peak exceeds `model.step_fraction`, any required quantity is nonfinite, or a physical inventory is invalid.
+
+| Input | Interpretation |
+| --- | --- |
+| `position`, `time` | Cell centers in cm and time in s. Both are visible to callbacks. |
+| `temperature` | Current cloud $P/\rho$ in erg/g, scalar or per bin and cell. Must agree with the energy column. Use `cloud_temperature(C, phi, model)` from `rincewind.multiphase`. Defaults to `model.temperature`. |
+| `fields(s)` | Dictionary supplying any of `inv_cool`, `inv_cold`, `inv_mix` (s⁻¹), `sigma` (3D rms cm/s), and `driving_length` (cm). Values broadcast to the populated bin and cell axes. Cooling times use internal energy. |
+| `KL` | Columns of turbulent energy $K$ in erg and its driving-length moment $K\ell$ in erg cm. $K$ is already included in the gas energy. Optional `wake` supplies stirring and partitions dissipated kinetic energy. |
+| `confinement` | If true, include $(\gamma-1)K/V$ in the pressure confining clouds. Use thermal pressure for hot enthalpy and mixed cooling. |
+| `surface` | [Interface inventory](cloud-area.md) required when `model.stretching` is true. Initialize with `sphere_measure(C)` from `rincewind.clouds`. |
+
+The local state exposes `s.temperature`, `s.temperature_ratio` (hot to cloud $P/\rho$), `s.confining`, `s.shape`, `s.sigma`, `s.driving_length`, and the two passive concentrations `s.passive_hot` and `s.passive_cold`. The gas fields are shared by the cloud bins. Callbacks see the predicted state, including updated concentrations. A user mass law runs on each class separately. A [binary event law](pair-law.md#custom-binary-rates) sees all classes together.
+
+The third return value is an integrated `Ledger`. `b.hot` is the change in `U`, including dissolved remnants. `grow`, `loss`, `drag` and `radiation` give per-bin transfers before remnant dissolution and the final event step. `remnant` contains the full returned cold inventory. `dropout` is the part of `radiation` drawn from hot turbulent energy. `wake_energy` is energy stored in hot turbulence. Use `b.KL` and `b.surface` as the new inventories. Both are `None` when their processes are disabled.
+
+`fragment`, `coagulate`, `collision_loss` and `projection_loss` are totals per cell. The energy removed is the sum of `radiation` over bins plus those two kinetic losses. The collision loss is assumed to escape. The projection loss is numerical. `hstar` and `cstar` give the hot and cold donor **velocities**. `radius` is the midpoint cloud radius. If several [temperature crossings](cloud-events.md) occur during a step, these three quantities are time averages. Use the integrated losses for energy accounting.

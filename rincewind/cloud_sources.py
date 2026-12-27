@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from . import cold_flow, kinetic
+from .cloud_laws import Dutta25, FB22Net, MixingParcel, TurbulentInterface
 from .clouds import Sizes, TEMPERATURE_RTOL, _coupled, coupled_rates, local, sphere_measure
 from .physics import GAMMA
 from .riemann import primitive
@@ -248,16 +249,20 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     freq = frequency(q, Mh, C, r, hc, counts)
     g, l, d = (.5*dt*value for value in r[:3])
     predicted = g, l, d
-    # A higher cooling cutoff can switch off growth before reaching Tc.
+    # In table-driven pure growth the mixed gas can reach the cooling
+    # cutoff before the ambient gas reaches thermal equality.
+    pure_table = (cooling is not None and fields is None and not (model.f_mix or model.c_drag)
+                  and (model.law == "fb22" or type(model.law) in
+                       (Dutta25, FB22Net, MixingParcel, TurbulentInterface)))
     growth = callable(model.law) or (cooling is not None and model.f_cool > 0. and model.f_turb > 0.)
-    equilibrate = (fields is not None or wake is not None or
+    equilibrate = (pure_table or fields is not None or wake is not None or
                    growth and (variable or cooling is None or T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)))
     used = f = jnp.ones_like(Mh)
     if equilibrate:
-        # The hottest growing population reaches thermal equality first.
-        Tc = T
+        # Of the growing bins, the one with the highest threshold stops first.
+        Tc = jnp.maximum(T, cooling.cutoff**2/T) if pure_table else T
         if variable and C.ndim == 3:
-            Tc = jnp.max(jnp.where(g > 0., T, 0.), axis=0)
+            Tc = jnp.max(jnp.where(g > 0., Tc, 0.), axis=0)
             Tc = jnp.where(Tc > 0., Tc, jnp.min(T, axis=0))
         incoming = hc if variable else None
         # Predict halfway to the estimated time of reaching Tc, so the

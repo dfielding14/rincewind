@@ -2,6 +2,8 @@
 
 # Fragmentation and coagulation
 
+This page describes the single-mass number model. For an evolving mass distribution with transfers between sizes, use [cloud mass and velocity bins](cloud-bins.md). See the [analytic tests](kinetic-validation.md) for a case where cloud area changes even at constant total mass and number.
+
 At the same cold mass and pressure, eight times as many equal clouds have half the radius and twice the total area. This can change drag, mixing and the probability of intercepting a cloud along a sightline. The default `population="fixed"` changes the count only through injection, transport and destruction. To explore how breakup and mergers affect the wind, choose a [number source](../rincewind/population.py) independently of the hot–cold exchange law.
 
 ```python

@@ -10,7 +10,8 @@ Pass `clouds` to [`simulate`](../rincewind/wind.py) to evolve both phases on the
 
 - Keep the default rates below, try a [different exchange law](cloud-laws.md) or [supply a Python function](cloud-api.md). All use the same transfer of momentum, energy and tracer mass.
 - [Launch several cloud sizes](cloud-sizes.md) and let each class accelerate separately.
-- With a single launch mass, allow [fragmentation and coagulation](population.md) to change cloud number at fixed total mass. Multiple launch classes require `population="fixed"`.
+- Follow [splits and mergers between bins](cloud-bins.md) with independent masses and velocities. Optionally evolve the [mixing area](cloud-area.md).
+- With a single launch mass, allow [fragmentation and coagulation](population.md) to change the cloud number at fixed total mass.
 - Predict [absorption profiles](absorption.md) or [emission as a function of radius and velocity](emission.md) from a saved frame. Compare [rates inferred from the blue wing](inference.md) with the actual cold mass flux through the grid.
 
 Both phases use the same [flow tube](geometry.md) when you set `geometry`. Check which [projections](projections.md) the area law permits. You can also switch on [turbulent heat transport](turbulence.md). Its evolved gas variance is separate from `f_turb`, which sets the mixing speed at each cloud surface.
@@ -133,6 +134,8 @@ local = rates(run["q"][-1], run["cold_U"][-1], model, cooling)
 print("Total rates of condensation and shredding", local.grow.sum(), local.loss.sum())
 ```
 
+For multiple bins use `cold_classes` in place of `cold_U`. If the model follows [mixing area](cloud-area.md), also supply `surface=run["cloud_surface"][-1]`. See [local exchange](cloud-api.md) for additional inputs, including ambient turbulence and the cell volumes required to compute merger rates.
+
 The following totals accumulate from the start of the run.
 
 | Output | Meaning |
@@ -141,13 +144,14 @@ The following totals accumulate from the start of the run.
 | `cold_force`, `drag_impulse` | Impulses on clouds from gravity and wall reflection, and from drag, respectively |
 | `cloud_grown`, `cloud_shed`, `cloud_dissolved` | Mass condensed, stripped and returned at destruction, respectively |
 | `cloud_destroyed` | Effective number removed by dissolution |
+| `cloud_collision_loss`, `cloud_projection_loss` | Kinetic energy lost in physical mergers and numerical velocity averaging in [mass bins](cloud-bins.md). Both enter the energy balance. |
 | `cloud_fragmented`, `cloud_coagulated` | Number gained through breakup and lost to mergers, respectively |
 | `hot_exchange` | Net change to the gas from cloud interactions, in the order of `U` |
 | `radiated`, `mix_radiated` | Energy radiated by the diffuse gas and by the mixing layer, respectively |
 | `cold_merged` | Kinetic energy lost when cloud streams are averaged, including numerical diffusion |
 | `cold_gravity_error` | Signed energy discrepancy between discrete gravitational work and the change in potential energy |
 
-`hot_residual` and `cold_residual` check each phase in the order of `U` and `cold_U`, including cloud count in the latter. `residual` checks combined mass, radial momentum, energy and wind mass. Its energy balance adds both radiation terms, `cold_merged` and `cold_gravity_error` to the change on the grid and the net boundary loss, then subtracts the energy injected into both phases. A small residual alone does not imply accurate cloud transport. Check the stream averaging loss and gravity error separately and repeat at higher resolution if they are appreciable.
+`hot_residual` and `cold_residual` check each phase in the order of `U` and `cold_U`, including cloud count in the latter. `residual` checks combined mass, radial momentum, energy and wind mass. Its energy balance adds both radiation terms, all three kinetic losses and `cold_gravity_error` to the change on the grid and the net boundary loss, then subtracts the energy injected into both phases. A small residual alone does not imply accurate cloud transport. Check the stream averaging loss and gravity error separately and repeat at higher resolution if they are appreciable.
 
 ## A resolution check in a cooling halo
 

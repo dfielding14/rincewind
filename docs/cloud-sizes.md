@@ -23,7 +23,7 @@ r = rates(run["q"][-1], C, model, cooling)
 print("Net growth of each class", (r.grow-r.loss).sum(1))
 ~~~
 
-Weights are positive **mass fractions** summing to one. Class $i$ receives $w_i\dot M_c/m_i$ clouds per time. If you supply an initial cold profile, the same weights divide its mass. Every class starts with the specified speed and stellar wind fraction zero.
+Weights are nonnegative **mass fractions** summing to one. Class $i$ receives $w_i\dot M_c/m_i$ clouds per time. If you supply an initial cold profile, the same weights divide its mass. Every class starts with the specified speed and stellar wind fraction zero.
 
 Try `Sizes.power_law(1.e-8, 1.e-5, bins=8, slope=-2.)` for an injected number distribution $dN/dm\propto m^{-2}$. Each logarithmic bin uses the mean individual mass in that bin and its fraction of the total mass. This preserves both count and mass in every bin. Compare several bin counts to check convergence of area and exchange rates. Classes retain their launch labels even if their current masses cross.
 
@@ -84,4 +84,4 @@ The same calculation with wind fractions and zero drag gives the wind mass trans
 
 ## Limits
 
-Classes require `population="fixed"`. There are no collisions, breakup or transfers between classes. Each cell still averages clouds of the same class injected at different times. The smallest clouds can set the time step for the entire grid. Check convergence in radial resolution as well as class count. Check that the filling fraction stays small and that cloud sound crossing times are short enough for pressure balance. In a broad spectrum a large cloud might sweep through many small ones even at small filling fraction. The geometric encounter rate with class $j$ is $(N_j/V)\pi(R_i+R_j)^2|v_i-v_j|$ for uncorrelated positions and purely radial speeds.
+The examples use `population="fixed"`, so there are no collisions, breakup or transfers between classes. Use [bins in current mass and velocity](cloud-bins.md) to model these processes. Each cell still averages clouds of the same class injected at different times. The smallest clouds can set the time step for the entire grid. Check convergence in radial resolution as well as class count. Check that the filling fraction stays small and that cloud sound crossing times are short enough for pressure balance. In a broad spectrum a large cloud might sweep through many small ones even at small filling fraction. The geometric encounter rate with class $j$ is $(N_j/V)\pi(R_i+R_j)^2|v_i-v_j|$ for uncorrelated positions and purely radial speeds.
