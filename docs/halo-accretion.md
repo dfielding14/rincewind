@@ -1,4 +1,4 @@
-[Spherical solver](radhydro.md) · [Hydrogen example](../examples/halo_accretion.py)
+[Wind and plasma](radhydro.md) · [Light in a circular lobe](radhydro-tube.md) · [Hydrogen example](../examples/halo_accretion.py)
 
 # Accrete halo gas through a starburst
 
@@ -89,7 +89,7 @@ $$
 
 For each temperature, the solver uses the plasma's equilibrium electron count to find $P/\rho$. It interpolates the loss as a function of $\ln(c_s^2/v_c^2)$, retaining breaks in the input tables. A boundary value problem determines $a$ and the subsonic exterior by imposing **$B(r_{\rm out})=0$ at a finite radius**. The smaller regular velocity slope starts the inward integration. A nearby truncation, a steep loss curve or a high temperature cutoff can prevent the desired branch from existing. The algorithm does not prove uniqueness.
 
-`cooling_flow` returns a function of radius in cm and $\dot M$ in g/s. The last axis of the result contains density [g/cm³], signed radial velocity [cm/s] and thermal pressure [erg/cm³]. Use `Wind.initial_flow(flow)` to assign these values and dark equilibrium charges at shell centers. Supply the **same potential** to `Wind` and use spherical shells. The steady flow excludes stellar sources, light from the gas, a background, charge exchange and advection of binding energy. Only the dark equilibrium control has these same assumptions.
+`cooling_flow` returns a function of radius in cm and $\dot M$ in g/s. The last axis of the result contains density [g/cm³], signed velocity [cm/s] and thermal pressure [erg/cm³]. Use `Wind.initial_flow(flow)` to assign these values and dark equilibrium charges at cell centers. Supply the **same potential and area law** to `Wind`. The steady flow excludes stellar sources, light from the gas, a background, charge exchange and advection of binding energy. Only the dark equilibrium control has these same assumptions.
 
 If the solution reaches the initializer's `temperature_floor` (default $10^4$ K) or the first temperature of an explicit cooling curve, it continues inward using the isothermal momentum equation. Compression then sets the required net loss. The numerical evolution still applies the input losses. Its separate `temperature_floor` (default off) adds external heat whenever needed. Check `state.floor_heat` and vary the cutoff. The six solar initial conditions tabulated above stay hotter than $10^4$ K. Gas in the finite-rate experiments can become colder.
 
@@ -103,3 +103,69 @@ With `reservoir=flow`, the gas profile at the two edges fixes the reservoir stat
 
 Use `wind.residuals(state)` to check conservation. The ionization energy assigned by instantaneous equilibrium is in `state.energy[4]`. NEI draws changes in that energy from the gas and photons. A closed budget alone cannot guarantee accurate ion fractions. Compare the accreted mass, local $4\pi r^2\rho v$, temperature where the inflow cools, and ionic columns as you halve the time step and refine the gas and ray grids separately. An unresolved cold layer can hide large abundance errors even at nearly constant mass flux. Following a [material surface](radhydro.md#follow-the-edge-of-the-bubble) during the wind helps test mixing between shocked wind and swept halo.
 
+## Choose how the halo feeds a lobe
+
+### Steady accretion along the wind channel
+
+Use this model if the accreting gas and wind occupy the same tube. The gravity in the steady solution is $-v_c^2/z$ along the tube. A wall changing the cross section exerts an axial pressure force. No gas crosses it. Use the following continuation of the ten-element example above, with $R=200$ pc and the per-ion loss.
+
+```python
+from rincewind.geometry import Fluted
+
+shape = Fluted(R, .75, 2.5*R, .2*R, omega=2*np.pi)
+flow, rate = radhydro.cooling_flow(rin, rout, vc, .1*R, net, geometry=shape)
+cases = [dict(mode="cie"), dict(photons=stars/2, tube=16),
+         dict(photons=stars/2, tube=16, mass=3.5*solar_rate, power=2.e42)]
+for terms in cases:
+    w = radhydro.Wind(edges, R, net, potential=phi, reservoir=flow,
+                      geometry=shape, tube_faces=[.5*R, .75*R],
+                      temperature_floor=1.e4, **terms)
+    end = w.advance(w.initial_flow(flow), Myr)
+    q = w.profile(end)
+    flux = shape.area(q["radius"])*q["density"]*q["velocity"]
+    sink = end.boundary[0]
+    print((sink[0]-sink[3])/(rate*end.time), np.interp(500*pc, q["radius"], flux)/solar_rate)
+```
+
+Here $A/z^2$ falls from $2\pi$ to $1.5\pi$ near 500 pc. The choice to put half the stellar and mechanical sources in this lobe is independent of its area. For $S=0.1$ and $10$, the positive supply rates are $0.00413$ and $0.233\ M_\odot$ per year. Recompute the flow if you change the losses, potential, sonic radius or area. See [ionizing light in a confined wind](radhydro-tube.md) for controls on the radiation and explicit three-dimensional sightlines.
+
+With $h=d\ln A/d\ln z$ and $a_s=c_s^2(R_s)/v_c^2$, [regularity](geometry-inflow.md#regular-sonic-conditions) gives
+
+$$
+\dot M=\frac{A(R_s)v_c^4 a_s(h_s a_s-1)}
+              {(\gamma-1)R_s\Lambda_\rho(T_s)},\qquad
+\frac{1}{h_s}<a_s<\frac{1+\ln(r_{\rm out}/R_s)}{2}.
+$$
+
+The bounds require $h_s>0$, positive cooling and $B_s<B_{\rm out}=0$. With $r_{\rm out}=20$ kpc and $R_s=2$ kpc, $h_s>2/(1+\ln 10)\simeq0.606$ is necessary. The regular slope also depends on $dh/d\ln z$. Place the sonic point away from any kink or tabulated join. The solver resolves joins on both branches and checks that cooling can remove the compressional heat if the tube flow reaches the isothermal floor. A constriction can introduce another sonic point. The numerical search starts near a spherical branch, so failure to converge alone cannot exclude other branches.
+
+The [M82 width estimates of Nguyen & Thompson (2021), Figure 9](https://arxiv.org/pdf/2108.07343v2#page=11) enclose 68% of the X-ray light. Treating these as gas boundaries is a modeling choice. Interpolating the five positive-height samples on each side gives a slightly decreasing northern area at 2 kpc. The southern side has $h_s\simeq0.72$ there, but its inner constriction can still prevent the flow from reaching the source. Extending the measured wind shape to 20 kpc or applying it to ambient gas requires additional assumptions. If both sides draw from the same subsonic halo, check that the two exterior pressures, entropies and speeds agree. This can require different sonic heights.
+
+### A circular opening in a spherical halo
+
+Use this construction when the wind has an axial shape and the undisturbed halo flows radially. Compute the **spherical** inflow first. At height $z$, the lobe cuts a disk of radius $b=\sqrt{A(z)/\pi}$. Its rim lies at spherical radius $r_b=\sqrt{z^2+b^2}$. Stop the gas mesh far enough inside the halo that the radial solution covers every rim. Choose a subsonic aperture for the supply boundary.
+
+```python
+halo, total = radhydro.cooling_flow(rin, rout, vc, .1*R, net)
+zmax = 15*R
+z = np.r_[edges[edges < zmax], zmax]
+disk = radhydro.project_halo(halo, shape)
+rho, v, pressure = disk(zmax)
+supply = -shape.area(zmax)*rho*v
+w = radhydro.Wind(z, R, net, mode="cie", potential=phi, geometry=shape,
+                  reservoir=disk, temperature_floor=1.e4)
+end = w.advance(w.initial_flow(disk), .3*Myr)
+print(supply/total, end.boundary[:, 0]/(supply*end.time))
+```
+
+The projected profile averages $\rho$, $\rho v_r z/r$ and $P$ over the disk. For a steady spherical halo, the inward flux through it is exactly
+
+$$
+-A\bar\rho\,\bar v_z=\frac{1-z/r_b}{2}\,\dot M_{\rm halo}.
+$$
+
+Here $\bar v_z$ is weighted by mass. The narrow-disk limit of the intercepted fraction is $A/(4\pi z^2)$. The outer boundary maintains this flux and the entropy of the averaged gas **while it flows inward**. The interior sets the pressure. Incoming ions are computed at the original averaged pressure and density.
+
+Inside the lobe this is a **transient** initial condition. The intercepted fraction varies with height. In the spherical halo, gas also passes through the surface that becomes the lobe wall. The wind calculation closes that surface to gas and uses the potential on the axis. Run a wind-off control for each choice of aperture. Early sink flux can exceed the external supply as the initial gas drains.
+
+By default the mapping drops the transverse kinetic energy and the variance of the axial velocity. With `thermalize=True` it adds both to the internal energy, preserving mean thermal plus kinetic energy before assigning equilibrium ions. Compare the two choices for fast inflow. Neither evolves the exterior halo or the sideways displacement of gas. Increase `samples` from the default 32 to resolve a sharp temperature change across a disk.

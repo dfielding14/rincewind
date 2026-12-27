@@ -40,6 +40,8 @@ For a cooling control with `mode="cie"`, supply just `geometry`. To use measured
 
 [Nguyen & Thompson (2021), Sections 3.1 and 4.2](https://arxiv.org/pdf/2108.07343) discuss how the area affects galactic winds and infer separate area profiles for the two sides of M82. The radiation model here is an additional assumption. For axial distance, `omega` sets $A(R)/R^2$. A circular cone with this normalization has half-angle $\arctan\sqrt{\Omega/\pi}$. Even `omega=4*np.pi` describes a lobe when you select `tube`. Omit both options for spherical gas and light.
 
+For gas supplied by a surrounding halo, choose between [steady accretion through the tube and a spherical inflow projected onto it](halo-accretion.md#choose-how-the-halo-feeds-a-lobe). The choice changes the wind-off evolution.
+
 ## Look through the lobe
 
 An area law alone cannot specify a sightline. Supply an inclination and positions on the sky in cm. Positive $y$ follows the projected axis and $x$ runs across it. Measure inclination from the direction to the observer. Use `side=-1` to reflect the lobe through the origin.
