@@ -39,11 +39,16 @@ def _growth(model, flux):
     b = model.nuclei
     supply = flux[..., None, :] / jnp.where(b > 0., b, 1.)
     key = jnp.min(jnp.where(b > 0., supply, jnp.inf), axis=-1)
-    return model.sticking * key / (4.*model.density)
+    sticking = model.sticking
+    if model.charging is not None:
+        sticking = jnp.where(model.material == 0, 0., sticking)
+    return sticking * key / (4.*model.density)
 
 
 def growth(model, gas_nuclei, nH, T, cold=0.):
     """Radius gain rate [cm/s] for existing grains. Cold is the shielded fraction."""
+    if model.charging is not None:
+        raise ValueError("Charged grains need gas ions and flux. Use dust.impacts or dust.react")
     return _growth(model, _flux(model, jnp.asarray(gas_nuclei), nH, T, cold))
 
 
@@ -78,6 +83,23 @@ def _accrete(model, gas, grains, dt, nH, T, cold):
     return h, unit*h*(3.*square + h*(3.*a + h))
 
 
+def _deposit(model, grains, mass):
+    """Radius increments giving exactly the specified graphite mass gains."""
+    slot = model.charging.cohorts
+    first, second, _ = moments(model, grains)
+    a, b = 3.*first[..., slot], 3.*second[..., slot]
+    unit = ((4.*jnp.pi/3.)*model.density*grains.number)[..., slot]
+    volume = mass/jnp.where(unit > 0., unit, 1.)
+    # Solve h³ + 3 <r> h² + 3 <r²> h = volume from above.
+    high = jnp.minimum(jnp.cbrt(volume), volume/jnp.where(b > 0., b, 1.))
+
+    def refine(_, h):
+        slope = b + h*(2.*a + 3.*h)
+        return (volume + h*h*(a + 2.*h))/jnp.where(slope > 0., slope, 1.)
+
+    return lax.fori_loop(0, 6, refine, high)
+
+
 def evolve(model, grains, gas_nuclei, dt, nH, T, cold=0.):
     """Advance grain mass [g] and count, returning (grains, change in gas nuclei).
 
@@ -85,12 +107,22 @@ def evolve(model, grains, gas_nuclei, dt, nH, T, cold=0.):
     Time [s], nH [cm⁻³], T [K] and shielded fraction broadcast over phases.
     Conditions are held fixed. Only seeded cohorts grow, at T <= 300 K.
     """
-    gas = jnp.asarray(gas_nuclei)
+    if model.charging is not None:
+        raise ValueError("Charged grains need gas ions and flux. Use dust.react")
+    return _evolve(model, grains, jnp.asarray(gas_nuclei), dt, nH, T, cold)
+
+
+def _evolve(model, grains, gas, dt, nH, T, cold, carbon=None):
     dt = jnp.broadcast_arrays(dt, gas[..., 0], cold)[0][..., None]
     erosion = dt*sputtering(model, nH, T)
     increase, gain = 0., 0.
     if not (isinstance(cold, (int, float)) and cold == 0.):
         increase, gain = _accrete(model, gas, grains, dt, nH, T, cold)
+        if carbon is not None:
+            slot = model.charging.cohorts
+            gain = gain.at[..., slot].set(carbon)
+            if model.edges is not None:
+                increase = increase.at[..., slot].set(_deposit(model, grains, carbon))
 
     if model.edges is not None:
         state = translate(model, grains, increase-erosion)

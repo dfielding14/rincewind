@@ -233,6 +233,9 @@ def setup(model, net, radius, g, curve):
     if model.scattering and grains is None:
         raise ValueError("Scattering needs a dust mixture")
     if grains is not None:
+        cfg = grains.charging
+        if cfg is not None and not model.implicit and (cfg.hydrogen or cfg.return_neutral or cfg.gas_heat):
+            raise ValueError("Graphite-assisted recombination and gas heating require implicit NEI")
         if curve is not None:
             raise ValueError("Use per-ion cooling to account for grain depletion")
         if model.capture_lines and np.any(grains.nuclei[:, :2] != 0.):

@@ -54,7 +54,7 @@ def _slope(net, i, ne, y):
     return jnp.maximum(0., slope)
 
 
-def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
+def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, graphite=None):
     """Close the charge, thermal energy and photon equations at the end of dt.
 
     Each sweep uses the trial populations, electron density, T and cloud radii.
@@ -76,6 +76,11 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
     scale = jnp.sqrt(net.weight/net.weight[0])+1.e-20
     weight = weights(a.mass, model).ravel()
     incident = jnp.concatenate((flux[:, None], extra.flux), 1).reshape(len(m), -1)
+    down = survive = None
+    if graphite is not None:
+        down = graphite.down.reshape(x0.shape)
+        sink = graphite.sink.reshape(x0.shape)
+        survive = 1./(1.+dt*sink)
 
     if rate is not None:
         cv = K_B/(GAMMA-1.)*(1.+(GAMMA-1.)*rate.fraction)
@@ -128,9 +133,11 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         if net.exchange is not None:
             other = exchange.reactions(net.exchange, rho[:, None]*(y*net.weight), at)
             field = field._replace(lost=field.lost+m/rho*other[2])
+        if down is not None:
+            other = (0., down) if other is None else (other[0], other[1]+down)
         rates = charge.photo(net, field.flux)
         z = charge.advance(net, x0, ne, at, rates, dt, other,
-                           depleted=grains is not None)
+                           depleted=grains is not None, survive=survive)
         impulse = dt*field.force.reshape(a.mass.shape)
         v = reactions._midpoint(model.layers, a.mass, a.velocity, impulse)
         radiant = dt*(field.absorbed-field.lost-field.force*v.ravel())
@@ -138,7 +145,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         if grains is not None:
             states = z.reshape(*a.mass.shape, -1)
             bands = field.flux.reshape(*a.mass.shape, -1)
-            _, ir = reactions._infrared(p, b, states, field, v, bands, extra, dt, 0.)
+            _, ir = reactions._infrared(p, b, states, field, v, bands, extra, dt, 0., graphite)
             radiant -= ir.ravel()
             solids = matter.unpack(net, a.material)[1]
             power = collisions(grains, solids, ne.reshape(a.mass.shape),
@@ -175,10 +182,12 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         dose = (abs(delta)*(absorbed+emitted)).sum(1)/capacity
         error = jnp.maximum(jnp.maximum(abs(balance), dose), abs(z-y).max(1))
         ions = z-y
-        if other is not None:
+        if net.exchange is not None:
             # Exchange conserves free electrons. Resolve its slow drift even
             # when rapid transfer leaves successive populations nearly equal.
             free = rates[0]+2.*rates[1]+ne[:, None]*charge.linear(net.impact-net.alpha, at)
+            if down is not None:
+                free -= down + sink*(net.electrons > 0.)
             drift = ((z-x0) @ net.electrons - dt*((z*free) @ net.weight))/net.nuclei[0]
             error = jnp.maximum(error, abs(drift))
             # Enforce the common charge equation on H for the next guess.
@@ -201,7 +210,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         # from the implicit rate equation. This changes only the guess.
         guess = jnp.where(guess[:, :1] < .05*z[:, :1], x[0]+r[0], guess)
         y = jnp.maximum(guess[:, :-1]/scale, 0.)
-        amount = y @ net.members
+        amount = (y if survive is None else y/survive) @ net.members
         factor = total/jnp.where(amount > 0., amount, 1.)
         y = jnp.where((amount > 0.)[:, net.element], y*factor[:, net.element], z)
         logT = jnp.clip(guess[:, -1], x[0, :, -1]-1., x[0, :, -1]+1.)
@@ -212,7 +221,9 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
 
     ne = a.density.ravel()*(x0 @ net.electrons)
     guess = charge.advance(net, x0, ne, charge.interval(net.logT, T0),
-                           charge.photo(net, incident), dt, depleted=grains is not None)
+                           charge.photo(net, incident), dt,
+                           None if down is None else (0., down),
+                           depleted=grains is not None, survive=survive)
     guess = jnp.where(jnp.any(incident > 0., axis=1, keepdims=True), guess, x0)
     u = jnp.column_stack((guess*scale, jnp.zeros_like(m)))
     z, field, error, b, r = trial(u, incident)

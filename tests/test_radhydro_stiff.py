@@ -66,6 +66,78 @@ class ImplicitTests(unittest.TestCase):
     def test_recombining_opaque_skin(self):
         self.opaque_cloud(.997)
 
+    def test_graphite_recombination(self):
+        # A photon at the C threshold, with transparent H and grains.
+        net = grain_elements(np.array([EV]))
+        sigma = np.zeros_like(net.sigma)
+        sigma[2, 0] = 1.e-20
+        net = net._replace(sigma=sigma)
+        x = (net.electrons == 0.).astype(float)
+        x[:4] = [.999, .001, .4, .6]
+        k = np.zeros((1, 2, 1))
+        base = dust.mixture(net, sizes=2, mixing=True, sticking=0., cooling=0.,
+                            optics=([1.e-5], k, k, k))
+        for background, heat in [(0., 0.), (0., .3), (1.e8/(4.*np.pi), 0.)]:
+            grains = dust.charged(base, net, neutral=0., ion=.01, return_neutral=1.,
+                                  hydrogen=1., gas_heat=heat)
+            model = Medium(dust=grains, clouds=Clouds(0., 0., 1.e28, 1.e10),
+                           cloud_ions=tuple(x), implicit=True)
+            w = Wind([0., 1.e20, 2.e20], 1.e20, net, medium=model,
+                     self_light=False, background=background)
+            s = w.initial(10., 1.e4, ions=net.electrons == 0.,
+                          clouds=CloudSeed(1.e-24, temperature=100.))
+            q = w.phases(s)
+            g = dust.GrainState(q["dust_mass"], q["grain_count"])
+            _, collisions = jax.jit(dust.impacts)(
+                grains, net, q["ions"], g, q["nH"], q["temperature"], q["flux"])
+            rate = collisions[:, 1].sum(-1)
+            dt = float(100./rate.max())
+            b = self.step(w, s, dt)
+            end = w.phases(b)
+            # Backward Euler on C+ and H+ at fixed encounter rates.
+            released = 0.
+            for i, ratio in ((3, 1.), (1, np.sqrt(12.))):
+                up = end["flux"][:, 1, 0]*sigma[i-1, 0]
+                down = ratio*rate
+                total = q["ions"][:, 1, i-1:i+1].sum(-1)
+                uptake = .01*down if i == 3 else 0.
+                expected = (q["ions"][:, 1, i]+dt*up*total)/(1.+dt*(up+down+dt*up*uptake))
+                assert_allclose(end["ions"][:, 1, i], expected)
+                assert_allclose(end["ions"][:, 1, i-1], total-expected*(1.+dt*uptake))
+                events = dt*down*expected
+                if background and i == 3:
+                    self.assertTrue(np.all(events > total))  # repeated ionization
+                released += events.sum()*net.binding[i]
+            assert_allclose(end["elements"], q["elements"])
+            assert_allclose(w.transfers(b)["infrared"], (1.-heat)*released)
+
+    def test_illuminated_graphite_on_first_step(self):
+        net = grain_elements(np.array([12.*EV]))
+        x = (net.electrons == 0.).astype(float)
+        x[2:4] = .4, .6
+        base = dust.mixture(net, sizes=2, cooling=0., pe=0., sticking=(1., 0.))
+        grains = dust.charged(base, net, neutral=0., ion=0., return_neutral=1.)
+        model = Medium(dust=grains, clouds=Clouds(0., 0., 1.e22, 1.e10),
+                       cloud_ions=tuple(x), implicit=True)
+        w = Wind([0., 1.e17, 2.e17], 1.e17, net, medium=model,
+                 self_light=False, background=1.e10/(4.*np.pi))
+        s = w.initial(10., 1.e4, ions=net.electrons == 0.,
+                      clouds=CloudSeed(1.e-24, temperature=100.))
+        q = w.phases(s)
+        g = dust.GrainState(q["dust_mass"], q["grain_count"])
+        def rate(flux):
+            _, k = jax.jit(dust.impacts)(grains, net, q["ions"], g, q["nH"], q["temperature"], flux)
+            return k[:, 1].sum(-1)
+
+        dark = rate(q["flux"])
+        dt = float(.01/dark.max())
+        end = w.phases(self.step(w, s, dt))
+        lit = rate(end["flux"])
+        self.assertTrue(np.all(lit < .001*dark))
+        assert_allclose(end["ions"][:, 1, 3], q["ions"][:, 1, 3]/(1.+dt*lit))
+        assert_allclose(end["dust_mass"][:, 1], q["dust_mass"][:, 1])
+        assert_allclose(end["elements"], q["elements"])
+
     def test_isothermal_launch(self):
         # Inject 0.5% of the old cold mass at 100 times its temperature.
         # Tune transparent radiation so the final reservoir emits exactly

@@ -34,6 +34,7 @@ class GrainModel(NamedTuple):
     ir_kappa: float         # cm²/g of solid at 500 μm
     ir_beta: float
     edges: np.ndarray | None = None  # fixed radius bins [cm] for mixed populations
+    charging: tuple | None = None   # optional charge-selective graphite accretion
 
 
 def grains(model, mass, size=None):

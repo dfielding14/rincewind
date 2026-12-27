@@ -2,6 +2,8 @@
 
 # Dust in diffuse gas and clouds
 
+[Optional charge-dependent carbon uptake and neutralization](grain-charge.md)
+
 A grain's exposure to hot gas sets how much of its radius is lost. Small grains can disappear while most of the solid mass survives. The surviving grains have a different absorption spectrum, radiation force and cooling rate per gram. Rincewind follows these changes separately in each phase and returns sputtered atoms to its ion network.
 
 ## Start with a metal budget

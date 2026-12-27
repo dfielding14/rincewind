@@ -1,25 +1,47 @@
 """Conservative radiation, chemistry and grain updates for all phases."""
 
+from jax import lax
 import jax.numpy as jnp
 
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, grain_budget, internal, irradiance, matter, medium, multifluid, occupied, response
+from . import buoyancy, charge, grain_budget, internal, irradiance, matter, medium
+from . import multifluid, occupied, response
 
 
-def _grains(p, a, dt):
-    """Transfer atoms to or from grains. Neutralization leaves as IR."""
+def _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored):
+    """Prime the spectrum of a cold phase that has no previous light field."""
+    prior = jnp.concatenate((flux[:, None], extra.flux), axis=1)
+    if opt.mode == "cie" or opt.medium.clouds is None:
+        return prior
+    net = p.plasma
+    y = matter.fractions(net, a)
+    ne, T = matter.thermal(net, a, y)
+    missing = (a.mass[:, 1:] > 0.) & (T[:, 1:] <= 300.) & ~jnp.any(extra.flux, axis=-1)
+
+    def prime():
+        fixed = irradiance.optics(p, opt.medium, a, extra)
+        field = irradiance.field(p, opt, g, chords, a, extra, fixed, dt, stars, stored,
+                                 y.reshape(-1, len(net.weight)), ne.ravel(),
+                                 charge.interval(net.logT, T.ravel()))
+        return field.flux.reshape(prior.shape)
+
+    return lax.cond(jnp.any(missing), prime, lambda: prior)
+
+
+def _grains(p, a, dt, flux, implicit):
+    """Deposit solids. Return binding energy and deferred gas reaction rates."""
     model, net = p.medium.grains, p.plasma
     if model is None:
-        return a, 0.
+        return a, 0., None
     ions, grains = matter.unpack(net, a.material)
     _, T = matter.thermal(net, a, matter.fractions(net, a))
     cold = 0. if T.shape[1] == 1 else (jnp.arange(T.shape[1]) > 0).astype(float)
-    ions, grains, release = dust.react(model, net, ions, grains, dt,
-                                      a.density*net.nuclei[0], T, cold=cold)
+    ions, grains, release, rates = dust.coupling._react(
+        model, net, ions, grains, dt, a.density*net.nuclei[0], T, cold, flux, implicit)
     material = jnp.concatenate((ions, *grains), axis=-1)
-    return a._replace(material=material), release.sum()
+    return a._replace(material=material), release.sum(), rates
 
 
 def _midpoint(weights, mass, v, impulse):
@@ -32,7 +54,7 @@ def _midpoint(weights, mass, v, impulse):
     return v+.5*jnp.column_stack((impulse[:, 0]/mass[:, 0], cold_dv))
 
 
-def _infrared(p, a, y, field, v, flux, extra, dt, release):
+def _infrared(p, a, y, field, v, flux, extra, dt, release, graphite=None):
     model, net = p.medium.grains, p.plasma
     if model is None:
         return extra, 0.
@@ -45,8 +67,15 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release):
                               escaped_light=dt*s.escaped, shielded_light=dt*s.shielded)
     _, solids = matter.unpack(net, a.material)
     ne, T = matter.thermal(net, a, y)
+    local = field.line_dust
+    if graphite is not None:
+        # Loss of binding energy credits the gas. Transfer its grain share
+        # through the same thermal balance as locally absorbed line photons.
+        returned = a.mass*((y*(graphite.down+graphite.sink)) @ net.binding)
+        deposit = (1.-model.charging.gas_heat)*returned
+        local = deposit if local is None else local+deposit
     heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work,
-                             line_dust=field.line_dust)
+                             line_dust=local)
     extra = medium.record(extra, dust_absorbed=dt*power, dust_heat=dt*heat,
                           infrared=dt*ir.sum()+release)
     return extra, dt*ir
@@ -85,9 +114,10 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     previous = buoyancy.pressure(g, occupied.full(g, U, extra.cold, finite))
     a = matter.phases(g, U, ions, extra, weights, finite)
     original = a.material
-    a, release = _grains(p, a, dt)
-    if p.medium.grains is not None:
-        extra = grain_budget.react(p, extra, original, a.material)
+    incident = None
+    if p.medium.grains is not None and p.medium.grains.charging is not None:
+        incident = _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored)
+    a, release, graphite = _grains(p, a, dt, incident, opt.medium.implicit)
     m = a.mass
     endpoint = a
     rate, start = None, a.heat
@@ -98,7 +128,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         # keeping the pre-heating density and temperature for the first guess.
         source = a._replace(heat=start+heating)
         y, field, error, count, endpoint = stiff.solve(
-            p, opt, g, chords, source, extra, dt, stars, flux, stored, rate=rate)
+            p, opt, g, chords, source, extra, dt, stars, flux, stored,
+            rate=rate, graphite=graphite)
     else:
         y, field, error, count = irradiance.solve(
             p, opt, g, chords, a, extra, dt, stars, flux, stored)
@@ -109,10 +140,16 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     old = a.material[..., :ni]
     binding = (number-old) @ net.binding
     material = a.material.at[..., :ni].set(number)
+    if graphite is not None:
+        _, solids = matter.unpack(net, material)
+        grains = dust.charging.deposit(p.medium.grains, net, number, solids, dt, graphite)
+        material = jnp.concatenate((number, *grains), axis=-1)
+    if p.medium.grains is not None:
+        extra = grain_budget.react(p, extra, original, material)
     impulse = dt*field.force.reshape(m.shape)
     v = _midpoint(weights, m, a.velocity, impulse)
     kinetic = v*impulse
-    extra, ir = _infrared(p, endpoint, y, field, v, light, extra, dt, release)
+    extra, ir = _infrared(p, endpoint, y, field, v, light, extra, dt, release, graphite)
     emitted = dt*field.lost.reshape(m.shape)+ir
     absorbed = dt*field.absorbed.reshape(m.shape)
     transient = opt.mode == "nei"
