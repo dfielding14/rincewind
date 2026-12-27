@@ -67,6 +67,21 @@ for name, terms in cases.items():
 
 The stellar spectrum is held fixed at the 10 Myr entry for star formation at $10\,M_\odot$ per year in the [Sarkar et al.](https://gitlab.com/kartickchsarkar/pluto-neq-radiation) histories. The mechanical rates are independent choices motivated by the nuclear *outflow* rates inferred by the [XRISM Collaboration (2026)](https://doi.org/10.1038/s41586-026-10231-1). The assumed flat rotation curve extends the peak speed near 500 pc discussed by [Strickland & Heckman (2009)](https://arxiv.org/pdf/0903.4175#page=21) across the entire domain. The injection, extent of the halo, supply and spherical covering are model assumptions. A starburst could drive a polar wind and accrete through the disk at the same time. This spherical model has only one flow direction at each radius.
 
+### Numerical checks at 5 Myr
+
+With 192 shells inside $R_\star$ and 296 outside, the Gnat and Cloudy controls at both $S$ recover the integrated supply at the sink to within 0.03%. The largest absolute change in $\ln T$ at a cell center is below 0.030. Use a finer grid where the gas cools rapidly if you need individual ion columns.
+
+For the per-ion losses, the following results use the same 488 shells, 24 ray annuli and the fixed stellar spectrum above. The wind is off. Temperature and signed velocity are at 200 pc. Columns in cm⁻² include both halves of a chord at 200 pc.
+
+| $S$ | Model | $T$ [K] | $v$ [km/s] | H I | C IV | O VI |
+|---:|---|---:|---:|---:|---:|---:|
+| 0.1 | Dark NEI | 790,000 | −33.8 | $1.36\times10^{13}$ | $5.66\times10^{12}$ | $1.16\times10^{14}$ |
+| 0.1 | NEI + both | 790,000 | −33.5 | $1.25\times10^{10}$ | $5.58\times10^{12}$ | $1.16\times10^{14}$ |
+| 10 | Dark NEI | 6,557 | −298.4 | $6.46\times10^{19}$ | $5.02\times10^{14}$ | $1.79\times10^{15}$ |
+| 10 | NEI + both | 13,728 | −297.0 | $8.07\times10^{12}$ | $3.83\times10^{16}$ | $1.81\times10^{15}$ |
+
+Doubling the shell count from 244 to 488 changes these columns by at most 1.1%. With both radiative sources on the 244-shell grid, doubling the ray count or halving both step controls changes them by less than 0.1%. For $S=10$, the change in CIE H I on refining the gas grid reaches 0.33 dex among 201 chords at impact parameters from 100 pc to 1.8 kpc. When only the gas emits, doubling the ray count changes H I at 200 pc by 6.6%. The large drop in H I under stellar illumination occurs while the gas is still moving **inward**.
+
 ## What does the initializer solve?
 
 Write $v=-u<0$, $c_s^2=\gamma P/\rho$, $\gamma=5/3$ and $\mathcal L=\rho^2\Lambda_\rho$ for the radiative loss per volume. The potential inside the truncation radius is $\Phi=v_c^2[\ln(r/r_{\rm out})-1]$. The steady equations reduce to
@@ -102,4 +117,3 @@ With `reservoir=flow`, the gas profile at the two edges fixes the reservoir stat
 - `state.boundary[0]` and `state.boundary[1]` give cumulative **signed exports** at the inner and outer boundaries. Each contains mass, radial momentum flux integrated over time (including pressure), gas energy including gravity, wind mass, and stored ionization energy. Inflow gives positive inner mass and negative outer mass. Export of negative specific energy can be negative. The two rows sum to `state.out` up to roundoff.
 
 Use `wind.residuals(state)` to check conservation. The ionization energy assigned by instantaneous equilibrium is in `state.energy[4]`. NEI draws changes in that energy from the gas and photons. A closed budget alone cannot guarantee accurate ion fractions. Compare the accreted mass, local $4\pi r^2\rho v$, temperature where the inflow cools, and ionic columns as you halve the time step and refine the gas and ray grids separately. An unresolved cold layer can hide large abundance errors even at nearly constant mass flux. Following a [material surface](radhydro.md#follow-the-edge-of-the-bubble) during the wind helps test mixing between shocked wind and swept halo.
-
