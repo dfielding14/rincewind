@@ -241,7 +241,9 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         outer_contact=outer_contact, inner_contact=inner_contact, material_shell=material_shell, gravity=gravity,
         geometry=geometry)
     if outer_contact or material_shell:
-        fitted_face = jax.jit(lambda t, x, q: motion(t, x, q, fitted_face=True))
+        @jax.jit
+        def fitted_face(t, x, q, U):
+            return motion(t, x, q, fitted_face=True, **stirred.shell_options(U, x, model, geometry))
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
@@ -273,9 +275,9 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         snapshot = gas_snapshot(state, gravity, geometry, seconds)
         q = snapshot["q"]
         if material_shell:
-            snapshot["material_shell_faces"] = np.asarray(fitted_face(state.t, state.x, q))
+            snapshot["material_shell_faces"] = np.asarray(fitted_face(state.t, state.x, q, state.U))
         if outer_contact:
-            face = fitted_face(state.t, state.x, q)
+            face = fitted_face(state.t, state.x, q, state.U)
             if inner_contact:
                 inner_face, face = face
                 snapshot["inner_contact_face"] = int(inner_face)

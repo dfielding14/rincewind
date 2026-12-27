@@ -7,7 +7,8 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from rincewind.absorption import absorption
-from rincewind.clouds import Clouds, Sizes
+from rincewind.cloud_laws import MixingParcel
+from rincewind.clouds import Clouds, Sizes, sphere_measure
 from rincewind.emission import emission, shell_luminosity
 from rincewind.geometry import Flared, describe
 from rincewind.observables import Units, snapshot
@@ -99,6 +100,25 @@ class StirredObserving(unittest.TestCase):
         grow = 6*M/10*np.sqrt(rate*(2/3)*.1/.01)
         power = grow.sum()*(2.5*.99 + 10.5)*UNITS.luminosity_erg_s
         assert_allclose(shell_luminosity(data, units=UNITS)[0], power)
+
+    def test_stretched_interface_preserves_spherical_silhouette(self):
+        data = dict(archive(MixingParcel(stretch=1.)), cloud_confinement=True)
+        with self.assertRaisesRegex(ValueError, "cloud_surface"):
+            shell_luminosity(data, units=UNITS)
+        area = np.asarray(sphere_measure(data["cold_classes"]))
+        data.update(cloud_surface=area)
+        stretched = dict(data, cloud_surface=area.copy())
+        stretched["cloud_surface"][-1, 1] *= 3
+        for i, factor in enumerate((1., 3.)):
+            args = dict(units=UNITS, mix_fraction=np.eye(2)[i, :, None],
+                        hot_fraction=1., cold_emissivity=1.e-26)
+            a, b = (shell_luminosity(run, **args)[:, 0] for run in (data, stretched))
+            self.assertGreater(a[0], 0.)
+            assert_allclose(b, a*[factor, 1., 1.])
+        a, b = (absorption(run, [-10., 10.], units=UNITS, line=SI1260.line, ion_per_h=1.e-6)
+                for run in (data, stretched))
+        assert_allclose(b["covering"], a["covering"])
+        assert_allclose(b["ew_angstrom"], a["ew_angstrom"])
 
     def test_incomplete_confinement_metadata(self):
         data = dict(archive(), cloud_confinement=False)

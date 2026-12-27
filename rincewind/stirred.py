@@ -35,6 +35,13 @@ def thermal(U, model):
     return U
 
 
+def shell_options(U, x, model, geometry):
+    """The mesh and budget cuts use total stress for waves and thermal pressure for T."""
+    if isinstance(model, cascade.Cascade):
+        return dict(pturb=(GAMMA-1.)*U[:, 4]/radial.volumes(x, geometry))
+    return {}
+
+
 def advect(U, mid, final, x, trial, xn, src, F, G, gravity, geometry, reservoir, model):
     """Use the integrated ALE mass transfers F, G from the two gas stages."""
     g, h = grid(x, gravity, geometry), grid(trial, gravity, geometry)

@@ -29,7 +29,7 @@ class Moving(NamedTuple):
     unfed: jax.Array
 
 
-def locate(x, q, start, cooling, reference, *, geometry=None):
+def locate(x, q, start, cooling, reference, *, geometry=None, pturb=0.):
     """Use the shell selected by the mesh, plus its contiguous hot wind side."""
     i = jnp.arange(len(q))
     rho, v, p, wind = q.T
@@ -38,11 +38,11 @@ def locate(x, q, start, cooling, reference, *, geometry=None):
     if cooling is None:
         return jnp.stack((start, start, start, start, contact)), jnp.array(False)
     ambient = reference(centers(x, geometry=geometry)) if callable(reference) else reference
-    _, a, b, _ = shell_bounds(q, ambient, cooling.cutoff, start)
+    _, a, b, _ = shell_bounds(q, ambient, cooling.cutoff, start, pturb=pturb)
     # Collapse missing regions to zero width. Keep a contact even with no shell.
     present = b > a
     a, b = jnp.where(present, a, start), jnp.where(present, b, start)
-    hot = (wind > .5) & (rho*v**2 < GAMMA*p) & (p/rho >= COLD*cooling.cutoff)
+    hot = (wind > .5) & (rho*v**2 < GAMMA*p) & ((p-pturb)/rho >= COLD*cooling.cutoff)
     inner = jnp.where((i < a) & (i >= start) & ~hot, i+1, start).max()
     j = inner-1
     fed = (inner < a) & (inner > start) & (wind[j] > .5) & (v[j] > 0) & (rho[j]*v[j]**2 > GAMMA*p[j])
@@ -71,11 +71,11 @@ def reclassify(old, new, x, U, gravity, *, geometry=None):
     return sign @ parts
 
 
-def advance(previous, x, U, losses, measured, start, gravity, cooling, reference, *, geometry=None):
+def advance(previous, x, U, losses, measured, start, gravity, cooling, reference, *, geometry=None, pturb=0.):
     """Update once per accepted synchronization, after reflux and before output."""
     old = previous.faces
     q = primitives(U, x, gravity, geometry=geometry)
-    faces, fed = locate(x, q, start, cooling, reference, geometry=geometry)
+    faces, fed = locate(x, q, start, cooling, reference, geometry=geometry, pturb=pturb)
     sweep = jax.lax.cond(jnp.any(faces != old),
                          lambda: previous.sweep + reclassify(old, faces, x, U, gravity, geometry=geometry),
                          lambda: previous.sweep)
@@ -152,6 +152,8 @@ def region_budget(run, region):
     near pressure support and force balance. See docs/outputs.md.
     With clouds, hot_exchange adds a signed diffuse-gas source in U order
     (mass, momentum, energy, wind mass). It includes mixing radiation.
+    With Cascade, turbulent and thermal are separate inventory changes.
+    The boundary heat flux includes diffusive transfer of K.
     """
     a, b = REGIONS[region]
     dt = np.diff(run["t"])
@@ -179,6 +181,13 @@ def region_budget(run, region):
     data = dict(dt=dt, persistent=persistent, inner=inner, outer=outer, radiated=loss,
                 mass=mass, wind=wind, ambient=mass-wind, energy=energy, thermal=thermal,
                 kinetic=kinetic, potential=phi)
+    if "turbulent_energy" in run:
+        # Raw moving_content stores total internal energy. Use the same
+        # face indices to partition each snapshot before differencing.
+        K = run["turbulent_energy"]
+        stored = [row[left:right].sum() for row, (left, right) in zip(K, faces[:, [a, b]])]
+        data["turbulent"] = np.diff(stored)
+        data["thermal"] = thermal-data["turbulent"]
     if "moving_hot_exchange" in run:
         source = run["moving_hot_exchange"]
         data["hot_exchange"] = np.diff(source[:, b]-source[:, a], axis=0)

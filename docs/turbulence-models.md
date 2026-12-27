@@ -1,6 +1,8 @@
-[Rincewind](../README.md) · [Default turbulence model](turbulence.md) · [Moving budgets](outputs.md#follow-moving-boundaries)
+[Rincewind](../README.md) · [Default turbulence model](turbulence.md) · [Moving budgets](outputs.md#follow-moving-boundaries) · [Turbulent pressure](cascade.md)
 
 # Compare turbulence models at a wind contact
+
+For a wind driven by stellar stirring or cloud wakes, see the [independent energy and length model](cascade.md). It evolves isotropic pressure and returns dissipated energy to the thermal gas.
 
 Use `--turbulence` or `turbulence=True` for the local, one-equation model. Three optional changes test different assumptions about the growth and transport of fluctuations. Each coefficient defaults to zero. A positive value enables that change independently of the others.
 

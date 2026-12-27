@@ -23,7 +23,7 @@ def speeds(x, q, gravity):
     return jnp.pad(velocity, 1), jnp.pad(valid, 1), sound
 
 
-def motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, *, start=None, tau=0.):
+def motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, *, start=None, tau=0., pturb=0.):
     """Follow the gas between the wind tracer and the cooling peak's far side."""
     n = len(q)
     k = n//2
@@ -34,7 +34,7 @@ def motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, *, start=None, tau=0.
     # Check the outermost maximum too, so a flat maximum reaching
     # the forward shock cannot initiate material motion.
     peak = n-1-jnp.where(dense, compression, 0.)[::-1].argmax()
-    T = p[peak]/rho[peak]
+    T = (p-pturb)[peak]/rho[peak]
     cooling_time = T/((GAMMA-1)*rho[peak]*cooling.rate_at(T, jnp))
     active = dense[peak] & ((T < COLD*cooling.cutoff) | (cooling_time < t))
     active &= (wind[k-1] >= .5) & (wind[k] < .5)
