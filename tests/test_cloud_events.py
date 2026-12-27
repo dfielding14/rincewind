@@ -71,6 +71,25 @@ class Condensation(unittest.TestCase):
         q = primitives(h, self.x, self.gravity)
         self.assertGreater(q[0, 2]/q[0, 0], model.temperature)
 
+    def test_pure_growth_stops_at_mixed_cooling_cutoff(self):
+        # The cloud stays at T=1. The table shuts off at Tmix=2,
+        # so the hot donor follows its adiabat down to Th=4.
+        from rincewind.cloud_sources import exchange_cells
+
+        table = Cooling.power_law(.1, 0., 2.)
+        model = replace(self.model, law="fb22", c_drag=0., f_mix=0.)
+        U, C = self.pair(4.001, .37, -.6)
+        q = primitives(U, self.x, self.gravity)
+        dt = .09*C[0, 0]/rates(q, C, model, table).grow[0]
+        expected = U[0, 0]*(1.-(4./4.001)**1.5)
+        for T in (None, jnp.ones(1)):
+            gas, cold, b, peak = exchange_cells(U, C, self.V, self.phi, dt, model, table, temperature=T)
+            q = primitives(gas, self.x, self.gravity)
+            self.assertLess(peak, model.step_fraction)
+            self.assertAlmostEqual(float(q[0, 2]/q[0, 0]), 4., places=13)
+            self.assertAlmostEqual(float(b.grow[0]), float(expected), places=13)
+            np.testing.assert_allclose(gas-U+(cold-C)[:, :4], [[0., 0., -b.radiation[0], 0.]], atol=1.e-14)
+
     def test_roundoff_in_comoving_classes_preserves_stop(self):
         # With slow cooling, even a roundoff slip gives a measurable L/G.
         Tc = .01
