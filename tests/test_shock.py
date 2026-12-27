@@ -13,6 +13,18 @@ from rincewind.shock import Shock, find_shock
 
 
 class ForwardShock(unittest.TestCase):
+    def test_adiabatic_turbulent_pressure_jump_and_thermal_cooling(self):
+        # A Mach 3 shock with half the upstream pressure in eddies.
+        x = np.linspace(1., 2., 25)
+        q = np.tile([1., 0., .3, 0.], (24, 1))
+        p = np.full(24, .6)
+        p[:12] *= 11.
+        heat = 6.6-.3*3.**(5./3.)
+        q[:12] = [3., 2., heat, 0.]
+        shock = find_shock(x, q, 1., Cooling.power_law(1., 0., .01), pressure_total=p)
+        np.testing.assert_allclose([shock.radius, shock.mach, shock.T_pre, shock.T_post, shock.J],
+                                   [1.5, 3., .3, heat/3., heat/(.3*9.)])
+
     def test_precursor_crosses_a_change_in_cell_width(self):
         # A Mach 3 jump at face 10 followed by a linear precursor. At face 20
         # the mesh coarsens by 100 and the velocity difference peaks again.

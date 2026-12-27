@@ -23,7 +23,7 @@ print(1. - q["pressure"]/q["pressure_total"])
 print(q["sigma"]/1.e5)             # one-dimensional rms speed in km/s
 ```
 
-Here 30% of the injected power drives turbulence, but only **5.4%** of the central pressure is turbulent. The fraction peaks at 8.8% at the sonic radius and falls to 0.64% at $10R$. Setting `growth=1.` increases the last value to 1.76%. Eddies that grow have longer to dissipate their energy.
+Here 30% of the injected power drives turbulence, but only **5.4%** of the central pressure is turbulent. The fraction peaks at 8.8% at the sonic radius and falls to 0.64% at $10R$. Setting `growth=1.` increases the last value to 1.76%. The corresponding one-dimensional speeds in the original example are 194, 214 and 9.9 km/s. Eddies that grow have longer to dissipate their energy.
 
 ![Steady pressure fractions and eddy sizes compared with a time-dependent wind for three sets of input parameters](figures/cascade-wind.png)
 
@@ -94,17 +94,17 @@ t_{\rm eddy}^{-1}
    = C_{\rm ent}\,\frac{u}{R_c}\min\!\left[1,(R_c/L)^{1/3}\right].
 $$
 
-This is a hypothesis about the turbulent velocity difference across a cloud. Other exchange laws can use their own speed or timescale. Set `entrainment=0` to keep the original shear rate. With `confinement=True`, the clouds adjust their density to the full confining pressure $P$. The default uses only $P_{\rm th}$. Both options use the thermal temperature for hot gas cooling. Archived emission estimates include stirring, condensation of $K$ and any evolved interface area. Absorption and continuum transfer still use equal-volume spherical silhouettes and path lengths.
+This is a hypothesis about the turbulent velocity difference across a cloud. Other exchange laws can use their own speed or timescale. Set `entrainment=0` to keep the original shear rate. With `confinement=True`, the clouds adjust their density to the full confining pressure $P$. The default uses only $P_{\rm th}$. Both options use the thermal temperature for hot gas cooling. Archived emission estimates include stirring, condensation of $K$ and any evolved interface area. Absorption and continuum transfer still use equal-volume spherical silhouettes and path lengths. If using the snapshot reader, access fields by name. Its tuple now includes `cloud_pressure`.
 
 Faster mixing can reduce the rate of net condensation. In an [example with three cooling strengths](cascade-tests.md#can-wake-stirring-change-the-sign-of-cloud-growth), stirring changed the escaping cold mass rate by −13.75% to +6.26%.
 
-**Multiple driving scales are a limitation.** The state stores $K$ and $KL$. New or transported eddies therefore mix with an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the mean length and *reduces* the estimated velocity variance on scales below $L$ by 36%. Check the sensitivity to the assumed driving sizes when stellar and wake stirring coexist.
+**Multiple driving scales are a limitation.** The state stores $K$ and $KL$. New or transported eddies therefore mix with an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the mean length and *reduces* the estimated velocity variance on scales below $L$ by 36%. [Changing from one mean scale to two independent populations](cascade-tests.md#when-stars-and-wakes-drive-different-scales) reverses the predicted sign of net cloud growth in a test near marginal cooling.
 
 ## Read the budgets
 
 Use snapshots, moving budgets and checkpoint refinement with this model. It currently excludes step and parcel histories and subcycling.
 
-In `simulate` output, `U[..., 2]` includes $K$ and `q[..., 2]` is thermal pressure. Use `pressure_total` for the momentum balance. The other shell fields are `turbulent_energy`, `turbulent_length`, `turbulent_pressure`, `sigma`, `turbulent_mach2` and `turbulent_diffusivity`. The Mach variance is $u^2/c_{\rm th}^2$, with $c_{\rm th}^2=\gamma P_{\rm th}/\rho$. The line dispersion `sigma` uses the same velocity units as the wind. A custom cloud law receives `s.sigma` equal to the **three-dimensional** rms speed $u$. To broaden a line in the [emission calculation](emission.md), convert to km/s and pass the desired component widths explicitly.
+In `simulate` output, `U[..., 2]` includes $K$ and `q[..., 2]` is thermal pressure. Use `pressure_total` for the momentum balance. When calling [`find_shock`](../rincewind/shock.py) on a frame, pass its `pressure_total` alongside `q` to compute the Mach number and cooling jump. The other shell fields are `turbulent_energy`, `turbulent_length`, `turbulent_pressure`, `sigma`, `turbulent_mach2` and `turbulent_diffusivity`. The Mach variance is $u^2/c_{\rm th}^2$, with $c_{\rm th}^2=\gamma P_{\rm th}/\rho$. The line dispersion `sigma` uses the same velocity units as the wind. A custom cloud law receives `s.sigma` equal to the **three-dimensional** rms speed $u$. To broaden a line in the [emission calculation](emission.md), convert to km/s and pass the desired component widths explicitly.
 
 The cumulative columns have prefix `turbulent_`. The residual checks the following balance from the first saved frame,
 
@@ -133,8 +133,28 @@ $$
 
 The [implicit solve](../rincewind/bounded.py) reduces one common face conductance before solving for the transfers. In cell variables this gives nonnegative averaging weights shared by all three quantities. It preserves constants, nonnegative energies and the range of eddy sizes. Adding the divergences of both energy transfers to the gas update conserves total energy. The solve is first order in time. It does not mix mass, radial momentum or species in `simulate`.
 
-Two restrictions protect pristine upstream gas. Both neighboring cells must already have $K>0$. The [local shock guard](../rincewind/turbulence.py) vetoes cells around a compressive jump. The transport needs no pair of bounding shocks, so it can act in a free wind stirred by stars or clouds. The guard can miss weak or broad shocks and can suppress real transport in smooth compressions. The speed bound limits the flux. **It does not make diffusion causal.** Even very small nonzero upstream turbulence can permit transfer.
+Two restrictions protect pristine upstream gas. Both neighboring cells must already have $K>0$. The [local shock guard](../rincewind/turbulence.py) vetoes cells around a compressive jump. The transport needs no pair of bounding shocks, so it can act in a free wind stirred by stars or clouds. The guard can miss weak or broad shocks and can suppress real transport in smooth compressions. The speed bound limits the flux. **It does not make diffusion causal.** The [supersonic wind test](cascade-tests.md#a-stirred-upstream-wind) shows an upstream response when both sides of a cloud source have stellar turbulence.
 
 With mixing enabled, inspect `turbulent_blocked`, `turbulent_power` (heat), `turbulent_k_power` and their bounds `turbulent_heat_cap`, `turbulent_k_cap`. These are instantaneous face powers in the small-step limit. The actual finite-step transfers also depend on neighboring faces and the timestep.
+
+### Using the kernels in another gas solver
+
+The [cascade routines](../rincewind/cascade.py) take cell inventories $U=(M,Mv,E,M_{\rm wind})$ and pairs `KL` of $(K,KL)$. In cgs the pair has units erg and erg cm. The grid supplies `edge`, `center`, `volume`, `area` and `phi` in consistent units. A cell's gas energy $E$ includes $K$ and $M\Phi$. See the [wind adapter](../rincewind/stirred.py) for two stages using the actual gas mass transfers. Use `reservoir=True` in `advect` if incoming boundary material has no eddy energy. Call `pressure_limit` once after both stages, before cooling. The local `step` returns updated gas and eddies, the signed **integrated** transfers of heat and $K$ at every face, and the energy dissipated in each cell. Both end faces are insulated in this transport step. The gas update already includes the transfers. Decay redistributes energy internally.
+
+### Why the face limits hold
+
+Let $G_f$ be the nominal conductance in mass per time and set $w_f=(1/(\Delta tG_f)+1/M_l+1/M_r)^{-1}$ for $G_f>0$, zero otherwise. Eliminating the new cell values from a backward Euler update gives the transfer equation
+
+$$
+H_f=w_f\,[y_l-y_r+H_{f-1}/M_l+H_{f+1}/M_r].
+$$
+
+Denote the allowed transfer vector by $C_f$. Reduce $w_f$ until
+
+$$
+w_f\left(|y_{l,j}-y_{r,j}|+C_{f-1,j}/M_l+C_{f+1,j}/M_r\right)\leq C_{f,j}
+$$
+
+for every component $j$. The right side of the transfer equation then maps all admissible transfers into the same bounds. It is a contraction since $w_f(1/M_l+1/M_r)<1$. Solve the tridiagonal system for all components with that one weight. The reduced weight corresponds to a nonnegative conductance in the cell equations. It can be restrictive when neighboring caps are very different. No separate clipping of $K$ or $KL$ is needed after the solve.
 
 [Check the pressure bound, convergence and upstream transport](cascade-tests.md)

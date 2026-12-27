@@ -110,3 +110,8 @@ class EntropyBound(unittest.TestCase):
             entropy_audit(run)
         run["turbulence_parameters"][1] = 0
         self.assertFalse(entropy_audit(run)["violated"].any())
+        run.update(turbulence_names=["fraction", "mixing"], turbulent_energy=np.ones((2, 4)))
+        self.assertFalse(entropy_audit(run)["violated"].any())
+        run["turbulence_parameters"][1] = .1
+        with self.assertRaisesRegex(ValueError, "transport"):
+            entropy_audit(run)
