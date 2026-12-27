@@ -5,7 +5,8 @@ from collections import namedtuple
 import jax
 import jax.numpy as jnp
 
-from . import budgets, material_shell
+from . import budgets, material_shell, stirred
+from .cascade import Cascade
 from .history import record
 from .mesh import shell_bounds
 from .outer_contact import stage_motion, swept_edges
@@ -15,7 +16,7 @@ from .turbulence import advected, mix
 
 
 # U holds shell integrals of mass, momentum, energy including gravity and wind
-# mass. Turbulence adds mass times Mach variance and optionally mass times length.
+# mass. Extra columns hold Mach variance and length or the cascade inventories.
 State = namedtuple("State", "t x U rad out force steps substeps retries peaks caps fraction track budgets moving",
                    defaults=[None, None, None])
 Patch = namedtuple("Patch", "tau U rad flux impulse peaks caps steps retries fraction rows sources probes")
@@ -28,9 +29,10 @@ THERMAL_TARGET = .045
 THERMAL_LIMIT = .05
 
 
-def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=None, probes=None, geometry=None):
+def thermal_step(U, x, dt, gravity, cooling, transport, *, cool_first, thermal=None,
+                 probes=None, geometry=None, turbulence=None):
     """At fixed mass, volume and velocity the shell energy changes by cv dT."""
-    rho, velocity, p, _ = primitives(U, x, gravity, geometry).T
+    rho, velocity, p, _ = primitives(stirred.thermal(U, turbulence), x, gravity, geometry).T
     mass = U[:, 0]
     temp = p/rho
     cv = mass/(GAMMA-1)
@@ -94,6 +96,10 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, geometry=N
         correct = material_shell.stage_motion if material else stage_motion
         faces = jnp.arange(len(x)) if material else contacts
 
+    cascade = isinstance(turbulence, Cascade)
+    gas = U[:, :4] if cascade else U
+    source = src[:, :4] if cascade else src
+
     def rhs(state, edges):
         q = primitives(state, edges, gravity, geometry)
         w, volume = speed, None
@@ -102,7 +108,7 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, geometry=N
             volume = dt*area[faces]*shift
         du, flux, force, *parts = rate(q, edges, area, w, gravity, reservoir, probes=probes, geometry=geometry)
         ok = valid(q)
-        if turbulence is not None:
+        if turbulence is not None and not cascade:
             # The ALE mass flux already includes the swept face area.
             scalars = state[:, 4:]/state[:, :1]
             F = advected(flux[:, :1], scalars, reservoir)
@@ -111,17 +117,23 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, geometry=N
             ok &= jnp.all(scalars >= 0.) & jnp.all(scalars[:, 0] <= turbulence.max_mach**2+1.e-12)
         if reservoir is not None and reservoir.thermal is not None:
             du = du.at[:, 2].add(-reservoir.thermal[0])
-        return dt*(du+src), dt*flux, dt*force, ok, parts[0] if parts else None, volume
+        return dt*(du+source), dt*flux, dt*force, ok, parts[0] if parts else None, volume
 
-    k1, flux1, impulse1, ok1, p1, vol1 = rhs(U, x)
+    k1, flux1, impulse1, ok1, p1, vol1 = rhs(gas, x)
     trial = xn if contacts is None else swept_edges(xn, faces, vol1)
-    k2, flux2, impulse2, ok2, p2, vol2 = rhs(U+k1, trial)
+    k2, flux2, impulse2, ok2, p2, vol2 = rhs(gas+k1, trial)
     parts = None if probes is None else .5*dt*(p1+p2)
     if contacts is not None:
         ok2 &= jnp.all(jnp.diff(trial) > 0.)
-    result = .5*(U+(U+k1+k2)), .5*(flux1+flux2), .5*(impulse1+impulse2), ok1 & ok2, parts
+        xn = swept_edges(xn, faces, .5*(vol1+vol2))
+    final, flux = .5*(gas+(gas+k1+k2)), .5*(flux1+flux2)
+    if cascade:
+        final, extra = stirred.advect(U, gas+k1, final, x, trial, xn, dt*src,
+                                      flux1, flux2, gravity, geometry, reservoir)
+        flux = jnp.column_stack((flux, extra))
+    result = final, flux, .5*(impulse1+impulse2), ok1 & ok2, parts
     if contacts is not None:
-        return (*result, swept_edges(xn, faces, .5*(vol1+vol2)))
+        return (*result, xn)
     return result
 
 
@@ -132,7 +144,9 @@ def split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, *, geo
 
 
 def turbulent_step(U, x, dt, gravity, model, cooling=None, *, geometry=None):
-    """A separate heat channel before/after hydro. The scalars carry no energy."""
+    """Advance the optional eddy model and measure energy crossing each face."""
+    if isinstance(model, Cascade):
+        return stirred.mix(U, x, dt, gravity, model, geometry)
     rho, v, p, wind = primitives(U, x, gravity, geometry).T
     T, mass = p/rho, U[:, 0]
     L = U[:, 5]/mass if model.length_growth else None
@@ -147,7 +161,8 @@ def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probe
     """Cool, conduct and mix on the old mesh. Reverse the order after hydro."""
     thermal = None if reservoir is None else reservoir.thermal
     first, loss1, change1, sources1, q1 = thermal_step(
-        U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal, probes=probes, geometry=geometry)
+        U, x, .5*dt, gravity, cooling, transport, cool_first=True, thermal=thermal,
+        probes=probes, geometry=geometry, turbulence=turbulence)
     if turbulence is not None:
         first, mix1, h1 = turbulent_step(first, x, .5*dt, gravity, turbulence, cooling, geometry=geometry)
     gas, flux, impulse, ok, parts, *edges = hydro_step(first, x, xn, dt, gravity, reservoir, src, probes,
@@ -158,11 +173,12 @@ def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probe
     if turbulence is not None:
         second, mix2, h2 = turbulent_step(gas, xn, .5*dt, gravity, turbulence, cooling, geometry=geometry)
         for cells in (gas, second):
-            ok &= jnp.all(jnp.isfinite(cells[:, 4:]) & (cells[:, 4:] >= 0.))
-            ok &= jnp.all(cells[:, 4] <= cells[:, 0]*(turbulence.max_mach**2+1.e-12))
+            ok &= jnp.all(jnp.isfinite(cells[:, 4:])) & jnp.all(cells[:, 4:6] >= 0.)
+            if not isinstance(turbulence, Cascade):
+                ok &= jnp.all(cells[:, 4] <= cells[:, 0]*(turbulence.max_mach**2+1.e-12))
     final, loss2, change2, sources2, q2 = thermal_step(
         second, xn, .5*dt, gravity, cooling, transport, cool_first=False, thermal=thermal, probes=probes,
-        geometry=geometry)
+        geometry=geometry, turbulence=turbulence)
     if turbulence is not None:
         # Bound the combined change even if the two heat fluxes oppose.
         change1 = change1.at[1].add((1.+change1[1])*abs(mix1))
@@ -170,8 +186,9 @@ def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probe
         sources1 = sources1.at[:, 2].add(jnp.log1p(mix1)+jnp.log1p(mix2))
         if probes is not None:
             q1 = q1+(h1+h2)[probes]
-    ok &= (valid(primitives(gas, xn, gravity, geometry))
-           & valid(primitives(final, xn, gravity, geometry)) & jnp.all(jnp.diff(xn) > 0.))
+    ok &= (valid(primitives(stirred.thermal(gas, turbulence), xn, gravity, geometry))
+           & valid(primitives(stirred.thermal(final, turbulence), xn, gravity, geometry))
+           & jnp.all(jnp.diff(xn) > 0.))
     loss = loss1+loss2
     # In subcycled runs, adding back radiation isolates the conducted heat.
     heat = (first[:, 2]-U[:, 2]) + (final[:, 2]-gas[:, 2]) + loss
