@@ -168,3 +168,23 @@ class Scattering(unittest.TestCase):
             previous, v = following, u
         number, energy = np.split(np.asarray(rays.inventory(previous)), 2)
         self.assertLess(energy[0], number[0])
+
+    def test_opaque_inflow(self):
+        # Almost none of the first scattered light escapes. An unbounded
+        # correction for work on the inflow can give a negative trial source.
+        e = np.linspace(0., 1., 17)
+        g, path = gas.grid(e, e[4]), rays.chords(e, e)
+        k = jnp.full((16, 3), 10.)
+        beta = jnp.array([.003, -.003, 0.])
+        def emit(q):
+            ray = rays.transport(path, k, q, jnp.zeros(3))
+            return ray.path, ray.radial, ray.escaped
+        primary = emit(jnp.broadcast_to(g.source[:, None], k.shape))
+        (field, radial, out), error, n = redistribute(
+            k, primary, emit, velocity=lambda _: beta, tol=1.e-9)
+        self.assertLess(error, 1.e-9)
+        self.assertLess(n, 128)
+        self.assertTrue((field >= 0.).all())
+        self.assertLess(out[0], 1.)
+        self.assertGreater(out[1], 1.)
+        assert_allclose(out + (beta*k*radial).sum(0), 1., atol=1.e-13, rtol=0.)
