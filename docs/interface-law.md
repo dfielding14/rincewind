@@ -79,7 +79,7 @@ H=f_{\rm cool}A\rho_h v_{\rm in},\qquad
 C=f_{\rm mix}A\rho_h\sqrt{\theta}\, v_{\rm in}.
 $$
 
-Keep `f_mix=f_cool` to preserve the enthalpy argument. Under thermal pressure balance $\theta=\chi$ and the laminar, adiabatic limit recovers FB22 stripping. The fast-cooling exponent comes from [radiative mixing layers](https://arxiv.org/abs/2003.08390) and [turbulent combustion scaling](https://arxiv.org/abs/2008.12302). Applying it to both incident fluxes is an assumption. The effective hot area scales with the sphere area, without the additional $\sqrt\chi$ tail enhancement in FB22. All comparisons here use this geometry with `stretch=0`. [Evolving the cloud surface area](cloud-area.md) scales $G$ and $L$ equally at fixed $R$.
+Keep `f_mix=f_cool` to preserve the enthalpy argument. Under thermal pressure balance $\theta=\chi$ and the laminar, adiabatic limit recovers FB22 stripping. The fast-cooling exponent comes from [radiative mixing layers](https://arxiv.org/abs/2003.08390) and [turbulent combustion scaling](https://arxiv.org/abs/2008.12302). Applying it to both incident fluxes is an assumption. The effective hot area scales with the sphere area, without the additional $\sqrt\chi$ tail enhancement in FB22. The survival tests below use this geometry with `stretch=0`. [Evolving the cloud surface area](cloud-area.md) scales $G$ and $L$ equally at fixed $R$.
 
 Extra confinement increases cloud density, giving $\chi=\theta P_{\rm conf}/P_{\rm thermal,h}$. The radius, incident area, crushing time and ram force use this density contrast. The Mach number, parcel enthalpy ratio and mixed cooling time use the hot thermal pressure. The `Dutta25` cold-side cooling time uses the confining pressure. Supplied `inv_cool` and `inv_cold` override the respective internal-energy inverse times.
 
@@ -116,12 +116,52 @@ The box counts use marker positions and colors read from the published figures. 
 
 **Survival can conceal large rate errors.** At wind Mach 1.5 and $t_{\rm cool,m}/t_{\rm cc,0}=0.001$, [Ghosh et al., Fig. 2](https://arxiv.org/pdf/2510.03552v1#page=6) give $M/M_0\simeq3.3$ and $44$ after eight crushing times for turbulent Mach 0 and 0.67. The parcel predicts 3.6 and 6.6. The turbulent interface predicts 21 and about 1,160. Neither captures the measured response. Both calculations neglect the evolving wake area and the shape of the cooling curve away from the chosen mixed temperature. Check [fragmentation](pair-law.md), velocity, tracer purity and mixing radiation as well as cold mass. A survival label cannot validate the gross fluxes or the emitted luminosity.
 
-**One cooling time can miss a delay.** [Abruzzo, Bryan & Fielding (2022), Figs. 14–16](https://arxiv.org/pdf/2101.10344v1#page=16) varied only the cooling curve below $T_m$ in four runs. At eight crushing times their dense mass ranges from about 0.63 to $1.61M_0$. The parcel law gives $1.53M_0$ in every case. An optional experiment is to supply the time to cool from $T_m$ to $T_c$ at fixed pressure,
-
-$$
-t_{\rm path}=\gamma\int_{T_c}^{T_m}t_{\rm cool}(T,P_h)\,d\ln T .
-$$
-
-Here $t_{\rm cool}$ uses internal energy. For their broken power laws, $t_{\rm cool}/t_{\rm cool,m}=\max(1/\eta,(T/T_m)^2)$ on this interval. Supplying `inv_cool=1/t_path` for $\eta=1,2,6,60$ yields $M/M_0=1.02,1.28,1.51,1.60$. The ordering improves, but the early mass loss is still underestimated. This substitution also changes the inflow speed and requires positive net cooling along the path. It can worsen predictions in slow-cooling winds.
-
 **Test the donor assumption with a tracer.** In the fixed reservoir let $Z$ be the fraction of cold mass from the original cloud. Pristine wind inflow and well-mixed loss give $d(MZ)/dt=-LZ\le0$. Yet in [their FastRC-T4e4 run, Fig. 11](https://arxiv.org/pdf/2101.10344v1#page=14), $MZ/M_0$ rises from about 0.72 to 0.94 between 3.5 and 12.5 crushing times. Some original material re-enters the density selection. No adjustment of $G,L\ge0$ can recover this rise under those donor assumptions. In a coupled calculation the ambient gas can itself carry stripped tracer.
+
+## Allow for cooling below the mixed temperature
+
+[Abruzzo, Bryan & Fielding (2022), Figs. 14–16](https://arxiv.org/pdf/2101.10344v1#page=16) varied only the cooling curve below $T_m$ in four winds. At eight crushing times their dense masses are $0.63$, $0.92$, $1.38$ and $1.61M_0$. The parcel law with spherical clouds predicts $1.53M_0$ in every case.
+
+Try `MixingParcel(cooling_path=True)`. Estimate the time for mixed gas to reach the cloud temperature at constant ambient thermal pressure $P_h$. For a fixed particle mass with cooling power per volume $\rho^2\Lambda(T)$,
+
+$$
+t_{\rm path}=\gamma\int_{T_c}^{T_m}t_{\rm cool,int}(T,P_h)\,d\ln T
+=\frac{\gamma}{(\gamma-1)P_h}\int_{T_c}^{T_m}\frac{T^2}{\Lambda(T)}\,d\ln T .
+$$
+
+Use the specific enthalpy to account for compression during isobaric cooling. The [integrator](../rincewind/cloud_laws.py) sums the power-law pieces of the cooling table analytically. A cold endpoint below the cutoff is unreachable. For a plasma with evolving ionization or radiative heating, the constant-composition table is an approximation. A [field callback](cloud-api.md#use-local-exchange-on-another-grid) can supply its own `inv_capture=1/t_path`, which takes precedence. Set `inv_capture=0.` if the trajectory cannot cool to the cloud temperature. A mixed layer with `inv_cool=0.` also gives no condensation.
+
+The **capture probability** changes to $p=1/(1+t_{\rm path}/(b\,t_e))$. This treats the path time as the mean of an exponential distribution. Deterministic travel for that time with random escape would give $p=\exp[-t_{\rm path}/(b\,t_e)]$. The model still assumes instantaneous transfers. The inflow speed $v_{\rm in}$ uses the cooling rate **at** $T_m$ as before.
+
+~~~python
+import numpy as np
+from rincewind.cloud_laws import MixingParcel
+from rincewind.clouds import Clouds, rates
+from rincewind.physics import Cooling
+
+m = 100.*4.*np.pi/3.                        # unit cloud radius
+q = np.array([[1., 2., 100.]])              # wind density, speed and pressure
+C = np.array([[m, 0., 2.5*m, 0., 1.]])
+model = Clouds(0., 0., m, 1., law=MixingParcel(cooling_path=True))
+for cold_rate in (.015, 1.5):
+    table = Cooling([1., 10.], [cold_rate, 1.5])
+    r = rates(q, C, model, table)
+    print("Mixed cooling time and growth/loss", r.tcool, r.grow/r.loss)
+~~~
+
+The mixed cooling time is 1 for both tables. With the weaker cold-side cooling the cloud loses mass ($G/L=0.65$). With the stronger cooling it grows ($G/L=3.03$). The default calculation gives $G/L=2.5$ for both.
+
+### Does the extra temperature range improve the predictions?
+
+Use the [evolving area](cloud-area.md) with `stretch=1.` and $f_{\rm mix}=f_{\rm cool}=1$. Keep every other parameter fixed. For the four broken power laws, $t_{\rm cool}/t_{\rm cool,m}=\max(1/\eta,(T/T_m)^2)$ on the cooling path, with $\eta=1,2,6,60$. For the other winds estimate the integral from the authors' cooling curves. Use the same [measurements and error definitions](cloud-area.md#comparison-with-resolved-simulations) as for the area comparison.
+
+| Sample | Measurements | Mass error, mixed | Mass error, path | Slip error, mixed | Slip error, path |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Abruzzo et al. 2022](https://arxiv.org/pdf/2101.10344v1#page=16), broken power laws | 12 | 0.186 | 0.118 | 0.078 | 0.061 |
+| Same study, two fast-cooling winds | 6 | 0.206 | 0.168 | 0.123 | 0.107 |
+| [Abruzzo et al. 2024](https://arxiv.org/pdf/2210.15679v2#page=11), 22 winds | 65 | 0.203 | 0.159 | 0.088 | 0.109 |
+| Same study, plotted snapshots only | 58 | 0.167 | 0.091 | 0.063 | 0.079 |
+
+The path option improves the ordering of clouds with identical mixed-gas cooling times. The predicted masses in the four runs are $1.08,1.44,1.73,1.82M_0$ at eight crushing times. **The first two should have less mass than at launch.** The independent adaptive ODE and the local exchange kernel give the same mass to within $1.3\times10^{-7}$ dex in these comparisons. Time integration error is small compared with uncertainty about the cloud model.
+
+The data guided this option. For the 22 winds, it reduces aggregate mass error but increases velocity error. Using the deterministic probability instead gives errors of 0.116 dex in mass and 0.084 in slip for the plotted snapshots. The [tracer constraint](cloud-area.md#can-a-closed-reservoir-return-enough-stripped-gas) holds for all three choices.

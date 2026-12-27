@@ -105,7 +105,7 @@ The two kernels accept the same optional inputs. Supply one scalar timestep in s
 | --- | --- |
 | `position`, `time` | Cell centers in cm and time in s. Both are visible to callbacks. |
 | `temperature` | Current cloud $P/\rho$ in erg/g, scalar or per bin and cell. Must agree with the energy column. Use `cloud_temperature(C, phi, model)` from `rincewind.multiphase`. Defaults to `model.temperature`. |
-| `fields(s)` | Dictionary supplying any of `inv_cool`, `inv_cold`, `inv_mix` (s⁻¹), `sigma` (3D rms cm/s), and `driving_length` (cm). Values broadcast to the populated bin and cell axes. Cooling times use internal energy. |
+| `fields(s)` | Dictionary supplying any of `inv_cool`, `inv_cold`, `inv_capture`, `inv_mix` (s⁻¹), `sigma` (3D rms cm/s), and `driving_length` (cm). Values broadcast to the populated bin and cell axes. Local cooling times use internal energy. [Parcel capture](interface-law.md#allow-for-cooling-below-the-mixed-temperature) can use the inverse time along a cooling trajectory. |
 | `KL` | Columns of turbulent energy $K$ in erg and its driving-length moment $K\ell$ in erg cm. $K$ is already included in the gas energy. Optional `wake` supplies stirring and partitions dissipated kinetic energy. |
 | `confinement` | If true, include $(\gamma-1)K/V$ in the pressure confining clouds. Use thermal pressure for hot enthalpy and mixed cooling. |
 | `surface` | [Interface inventory](cloud-area.md) required when `model.stretching` is true. Initialize with `sphere_measure(C)` from `rincewind.clouds`. |
