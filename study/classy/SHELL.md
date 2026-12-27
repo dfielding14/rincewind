@@ -44,6 +44,12 @@ Removing telescope blur could put half the UV light inside 65 pc. Start the prim
 
 Assume one wind per azimuth in the approaching cone ($\cos\theta>63/64$, about 10.14°). Both compact images then imply ≥$1.96\times10^{20}$ cool H nuclei cm⁻² at 240–640 km/s for these models. [Observers infer](https://arxiv.org/html/2605.01105v1) $1.17\times10^{20}$ for the whole outflow using the [same UV photons](NESTED.md) and an ionization correction. Saturation hides gas. In three simulated pulses the inferred ground Si II columns at these speeds are only 8–12% of their true values.
 
+## Did the temperature floor power the fast optical lines?
+
+Trace the light from the exposure back to each emitting direction. At polar angle $\theta$ from the observer and radius $r$ it left the gas at an age $t+r\cos\theta/c$. In the first view, all the fast Hα and [O III] light from the bubble was emitted by 1.682230 Myr, at least 120 years before the floor first added heat. In both delayed views it was emitted before the main heating spike. There the floor had already added a smaller amount of heat. The emitting gas itself was warmer than the floor.
+
+A different exposure could be badly affected. During the spike the 1,000 K floor supplies more power than the starburst injects mechanically. Check the [change in floor heat over the exposure](../../docs/radhydro.md#read-the-results) and test the same gas with rates extending to lower temperatures.
+
 ## How many ions can the spectrum hide?
 
 ![Direct Si II absorption and returning light in a mock spectrum, with estimates of the excited column in the observed and simulated spectra](../../docs/figures/j1416-excited.png)
