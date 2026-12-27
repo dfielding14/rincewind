@@ -58,10 +58,14 @@ def _class_powers(run, frame, s, units, model, mix_fraction, hot_fraction, cold_
             if model.temperature != Tc:
                 raise ValueError("model.temperature must match cloud_temperature")
             C = s.cold_U if "cold_classes" in run else s.cold_U[0]
+            surface = run["cloud_surface"][frame] if "cloud_surface" in run else None
+            if surface is None and model.stretching:
+                raise ValueError("Mixing power with stretching requires cloud_surface")
             k, stirring = _stirring(run, frame, rho*s.volume)
             r = rates(jnp.asarray(s.q), jnp.asarray(C), model, cooling,
                       volume=jnp.asarray(s.volume), position=jnp.asarray(s.position),
-                      time=jnp.asarray(s.time), confining=s.cloud_pressure, fields=stirring)
+                      time=jnp.asarray(s.time), confining=s.cloud_pressure,
+                      surface=surface, fields=stirring)
             # Instantaneous limit of the energy loss in multiphase.exchange.
             specific = GAMMA/(GAMMA-1)*(Th-Tc) + .5*(vh-s.vc)**2 + k
             L[:, 0] = mix*np.asarray(r.grow)*specific*units.luminosity_erg_s
@@ -194,8 +198,8 @@ def emission(run, impact_edges, velocity_edges, *, units, frame=-1, mix_fraction
     emissivity is an extra power per occupied cloud volume in erg/s/cm³.
     mix_velocity weights the hot speed in the mixing layer (0 for cold).
     Each accepts one value or one per shell. The mixing and cold parameters
-    can also vary by (class, shell). Cascade runs include any stirring of
-    the interface and the specific eddy energy lost to condensation.
+    can also vary by (class, shell). Mixing power includes any interface
+    stretching, stirring and specific eddy energy lost to condensation.
     Line widths remain explicit. sigma_kms is a Gaussian standard deviation,
     broadcastable to (3, n) in component order (mix, hot, cold).
     For user callbacks pass the original Clouds object as model.
