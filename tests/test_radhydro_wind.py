@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import jax
 import numpy as np
@@ -338,6 +339,21 @@ class RadiationHydrodynamics(unittest.TestCase):
             path = Path(folder)/"cold.npz"
             w.save(s, path)
             assert_array_equal(w.resume(path).floor_heat, s.floor_heat)
+
+    def test_restart_detects_changes_in_dust_and_radiation(self):
+        net = absorber()
+        wind = Wind(RADII, 1.e18, net)
+        read = Path.read_bytes
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"run.npz"
+            wind.save(wind.initial(1., 1.e4), path)
+            for module in ("dust/change.py", "radiation/clouds.py"):
+                def changed(file):
+                    return read(file) + (b"\n" if file.as_posix().endswith(module) else b"")
+
+                with patch.object(Path, "read_bytes", changed):
+                    with self.assertRaisesRegex(ValueError, "same solver"):
+                        Wind(RADII, 1.e18, net).resume(path)
 
     def test_short_pulse_is_resolved_and_restartable(self):
         # The gas crossing time exceeds the entire pulse.

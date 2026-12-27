@@ -36,7 +36,7 @@ print(neutral, light["wind"].shape, wind.residuals(gas))
 
 A call to `advance` allows 100,000 trials by default. Set `limit` to change that count. If it raises `radhydro.AdvanceError`, the exception’s `state` holds the last accepted step and can be saved.
 
-Each call to `save` atomically replaces the named file. Use a separate path per wind. Restart requires identical source, geometry, plasma, options, solver code and JAX version. Keep the same sequence of output times for exact step-by-step reproduction.
+Each call to `save` atomically replaces the named file. Use a separate path per wind. Restart requires identical source, geometry, plasma, options, solver code and JAX version. Changes to the shared solvers, radiation or grain code also invalidate a restart. Keep the same sequence of output times for exact step-by-step reproduction.
 
 `hydrogen()` includes electron impact, photoionization and radiative recombination, with approximate Lyα, free–free and recombination emission. It assigns 40% of captures to the ground-state continuum. This demonstration has no metals. Use a tabulated plasma for quantitative spectra.
 

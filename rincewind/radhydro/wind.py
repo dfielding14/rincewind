@@ -346,8 +346,11 @@ class Wind:
     def _signature(self):
         """Identify the exact source, plasma, geometry, solver and options."""
         h = sha256(repr((jax.__version__, self.options, checkpoint.code_digest())).encode())
-        for script in sorted(Path(__file__).parent.glob("*.py")):
-            h.update(script.read_bytes())
+        root = Path(__file__).parent.parent
+        for package in ("radhydro", "radiation", "dust"):
+            for script in sorted((root/package).glob("*.py")):
+                h.update(script.relative_to(root).as_posix().encode())
+                h.update(script.read_bytes())
         for leaf in jax.tree_util.tree_leaves(self.inputs):
             array = np.asarray(leaf)
             h.update(repr((array.shape, array.dtype.str)).encode())
