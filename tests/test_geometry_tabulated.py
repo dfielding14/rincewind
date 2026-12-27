@@ -40,6 +40,44 @@ class MeasuredTube(unittest.TestCase):
         assert_allclose(gap.area([.05, .15, .6, 5.]), [.25, 1., 1.5, 2.])
         self.assertAlmostEqual(gap.omega, 100.)
 
+    def test_conical_extension(self):
+        g = Tabulated(1., [1., 2., 3.], [1., 8., 6.], cone_start=5.)
+        # A repeated last area fixes the slope there without moving the samples.
+        curve = PchipInterpolator([1., 2., 3., 5.], [1., 8., 6., 6.])
+
+        def area(r):
+            if r < 3.:
+                return curve(r)
+            t = min((r-3.)/2., 1.)
+            return (6./9)*(r*r-6.*(r-3.)*(1.-t)**2)
+
+        r = np.linspace(1., 8., 65)
+        assert_allclose(g.area(r), [area(z) for z in r], rtol=1.e-14)
+        for z, slope in [(3., 0.), (5., 2.)]:
+            sides = [np.nextafter(z, 0.), z, np.nextafter(z, np.inf)]
+            assert_allclose(g.area(sides), area(z), rtol=1.e-14)
+            assert_allclose(g.dlog_area(sides), slope, atol=1.e-14)
+        ref = [quad(lambda z: z**k*area(z), 1., 8., points=g.knots)[0] for k in (0, 1, -1)]
+        for xp in (np, jnp):
+            assert_allclose(g.moments(1., 8., xp), ref, rtol=1.e-13)
+
+    def test_optional_cone_in_archives(self):
+        g = self.tube
+        old = dict(geometry_kind="tabulated", geometry_R=g.R,
+                   geometry_radii=g.radii, geometry_areas=g.areas)
+        self.assertEqual(describe(g), old)
+        self.assertEqual(from_run(old), g)
+        cone = Tabulated(g.R, g.radii, g.areas, cone_start=4.)
+        self.assertEqual(describe(cone), dict(old, geometry_cone_start=4.))
+        file = BytesIO()
+        np.savez(file, **describe(cone))
+        file.seek(0)
+        with np.load(file, allow_pickle=False) as saved:
+            self.assertEqual(from_run(saved), cone)
+        for end in [1., g.radii[-1], np.inf, np.nan]:
+            with self.assertRaisesRegex(ValueError, "cone_start"):
+                Tabulated(g.R, g.radii, g.areas, cone_start=end)
+
     def test_moments(self):
         g = self.tube
         a = np.array([0., .32, .4, .65, .99, .3, 2.7])

@@ -143,7 +143,9 @@ The [M82 width estimates of Nguyen & Thompson (2021), Figure 9](https://arxiv.or
 
 ### A circular opening in a spherical halo
 
-Use this construction when the wind has an axial shape and the undisturbed halo flows radially. Compute the **spherical** inflow first. At height $z$, the lobe cuts a disk of radius $b=\sqrt{A(z)/\pi}$. Its rim lies at spherical radius $r_b=\sqrt{z^2+b^2}$. Stop the gas mesh far enough inside the halo that the radial solution covers every rim. Choose a subsonic aperture for the supply boundary.
+First decide whether the outer end is a **radial sector** or a **disk normal to the wind axis**. In a radial sector of a spherical halo, the intercepted fraction is $A(r_{\rm out})/(4\pi r_{\rm out}^2)$. With [`Tabulated(..., cone_start=z1)`](geometry.md#use-sampled-cross-sections) the tube joins a fixed $A/z^2$ above the measurements. You can solve a steady inflow in that tube and vary its sonic radius to match the spherical pressure at the outer edge. Check density and velocity too. To enforce exactly the spherical supply, use the tube profile at the inner edge and the spherical profile at the outer edge in `reservoir`. Any mismatch will disturb the outer flow. The switch from an axial channel to a radial sector is a one-dimensional approximation.
+
+For a disk, compute the **spherical** inflow first. At height $z$, the lobe cuts a disk of radius $b=\sqrt{A(z)/\pi}$. Its rim lies at spherical radius $r_b=\sqrt{z^2+b^2}$. Stop the gas mesh far enough inside the halo that the radial solution covers every rim. Choose a subsonic aperture for the supply boundary.
 
 ```python
 halo, total = radhydro.cooling_flow(rin, rout, vc, .1*R, net)
