@@ -56,7 +56,10 @@ def _cooling(net, vc, floor, curve):
     loga = np.log(g*theta/vc**2)
     coeff = [CubicSpline(loga[i:j+1], loss[i:j+1]).c
              for i, j in zip(edges[:-1], edges[1:])]
-    return PPoly(np.hstack(coeff), loga)
+    rate = PPoly(np.hstack(coeff), loga)
+    if rate.roots(extrapolate=False).size:
+        raise ValueError("Loss must stay positive between temperature samples")
+    return rate
 
 
 def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_floor=1.e4):
@@ -137,6 +140,8 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
                       dense_output=True, method="DOP853", rtol=1.e-11, atol=1.e-13, max_step=.05)
     if not inner.success or np.any(inner.y[0] <= inner.y[1]):
         raise ValueError("Supersonic inflow did not reach rin or the floor")
+    if np.log(a0) + max(0., outer.y[1].max(), inner.y[1].max()) > loss.x[-1]:
+        raise ValueError("Inflow exceeds the temperature range of the interpolated loss")
     xc = inner.t[-1]
     if inner.status:
         cold = solve_ivp(lambda x, w: 2*w*(2*floor-1)/(w-floor), (xc, xmin),
