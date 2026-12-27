@@ -117,3 +117,32 @@ class StirredWind(unittest.TestCase):
         self.assertGreater(((energy+limited)/internal)[1:-1].max(), 1.)
         self.assertLess((energy/internal).max(), .99+1.e-14)
         np.testing.assert_allclose(energy-K+jnp.diff(flux[:, 4]), work-limited, atol=1.e-14)
+
+    def test_cloud_wake_cannot_diffuse_into_pristine_upstream_wind(self):
+        from rincewind.cc85 import profile
+        from rincewind.clouds import Clouds
+        from rincewind.feedback import Wake
+        from rincewind.physics import Cooling
+
+        mass = 4*np.pi
+
+        def initial(r, q):
+            flow = profile(r, 1., mass, 2.*mass)
+            return np.column_stack([flow[k] for k in ("rho", "velocity", "pressure")])
+
+        # Align both boundaries of the cloud source with cell faces.
+        clouds = Clouds(.2*mass, .2, 1.e-4, 3.e-4, launch_inner=2., launch_outer=2.25)
+        run = simulate(mass, 0., 2.*mass, fixed=True, perturb=initial, clouds=clouds,
+                       rin=1.e-4, rsrc=1., rout=8.75, n=128, end=10., frames=10,
+                       cooling=Cooling.power_law(.0015, -.7, clouds.temperature),
+                       turbulence=Cascade(mixing=.33), wake=Wake())
+        x = run["edges"][-1]
+        np.testing.assert_array_equal(run["turbulent_energy"][:, x[1:] <= 2.], 0.)
+        for key in ("turbulent_power", "turbulent_k_power"):
+            np.testing.assert_array_equal(run[key][:, x <= 2.], 0.)
+            self.assertGreater(abs(run[key]).max(), 0.)
+        # Stationary solution without diffusion, see docs/cascade-tests.md.
+        escape = np.diff(run["cold_outward"][-2:, 0])[0]/mass
+        self.assertAlmostEqual(escape, .46862, delta=.01)
+        self.assertAlmostEqual(run["sigma"][-1].max(), .065, delta=.004)
+        np.testing.assert_allclose(run["turbulent_residual"], 0., atol=1.e-12)

@@ -12,6 +12,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How does the sonic radius set the inflow? When does a shock shorten the cooling time? | [Physical model](physics.md) |
 | What if the wind fills a changing solid angle? | [Flow tube geometry](geometry.md) |
 | Can a flow tube reproduce the temperature of M82? | [X-ray comparison](m82.md) |
+| How much power goes into turbulent pressure and broad lines? | [Turbulent energy and wakes](cascade.md) and [wind tests](cascade-tests.md) |
 | What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
 | How do I track the inner edge of a cold shell as it forms? | [Follow a cooling layer](material-shell.md) or [follow two sharp interfaces](inner-contact.md) |
 | Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |

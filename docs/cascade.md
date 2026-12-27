@@ -1,0 +1,140 @@
+[Manual](README.md) · [Contact turbulence](turbulence-models.md) · [Clouds](multiphase.md)
+
+# Turbulent pressure, heating and line width
+
+How much stellar power must go into random motions to sustain a broad line? What changes when the wind also spends energy accelerating and stripping clouds?
+
+Use `turbulence=Cascade(...)` for an independent turbulent kinetic energy. Its decay heats the gas. Its isotropic stress pushes on the flow during expansion and receives work during compression. At fixed density, radiating thermal energy leaves the random speed unchanged. This is a different experiment from the [contact model](turbulence-models.md), which derives a random speed from the temperature and an evolved Mach variance. That model remains the choice for `turbulence=True`.
+
+## Start with a steady wind
+
+Consider injection at rest, uniform inside radius $R$, in a sphere with no gravity, cooling, clouds or radial diffusion. Both pressure components have adiabatic index $5/3$. For the same total power and mass rate the entire density, velocity and **total** pressure solution is the [Chevalier & Clegg (1985) wind](https://www.nature.com/articles/317044a0). The temperature and line width depend on the energy partition.
+
+```python
+import numpy as np
+from rincewind.cascade import Cascade
+from rincewind.cc85 import profile
+
+R = 200 * 3.086e18                 # cm
+mass, power = 4e26, 7e42           # g/s, erg/s
+model = Cascade(fraction=.3, length=.1*R)
+q = profile(R*np.array([0., 1., 10.]), R, mass, power, model)
+print(1. - q["pressure"]/q["pressure_total"])
+print(q["sigma"]/1.e5)             # one-dimensional rms speed in km/s
+```
+
+Here 30% of the injected power drives turbulence, but only **5.4%** of the central pressure is turbulent. The fraction peaks at 8.8% at the sonic radius and falls to 0.64% at $10R$. Setting `growth=1.` increases the last value to 1.76%. Eddies that grow have longer to dissipate their energy.
+
+![Steady pressure fractions and eddy sizes compared with a time-dependent wind for three sets of input parameters](figures/cascade-wind.png)
+
+The shaded region supplies all the mass and power. Lines solve the steady equations. Symbols sample a gas calculation started from the ordinary wind with zero turbulent energy. The high-stirring example illustrates how a large driving length and weak drag can sustain random speeds comparable to the sound speed. See [central pressure limits and convergence tests](cascade-tests.md) for the derivation. A line observed through an aperture also depends on projected bulk motion, local emissivity, thermal broadening and instrumental response.
+
+## The energy transfers
+
+For a cell of mass $M$, density $\rho$, radial speed $v$, thermal energy per mass $e$ and turbulent energy per mass $k$, set
+
+$$
+K=Mk,\quad u=\sqrt{2k},\quad \sigma=u/\sqrt{3},\quad
+P_k=\rho\sigma^2,\quad
+E=M(\Phi+v^2/2+e+k).
+$$
+
+The Euler solver uses $P=P_{\rm th}+P_k=2\rho(e+k)/3$ for momentum, energy flux, wave speeds and mesh motion. Cooling and conduction use $P_{\rm th}$. With velocity divergence $\theta$ the local, unforced model is
+
+$$
+\frac{Dk}{Dt}=-\frac23 k\theta-C_D\frac{u^3}{L},\qquad
+\frac{DL}{Dt}=\frac13 L\theta+C_Lu,\qquad
+\frac{De}{Dt}=-\frac23 e\theta+C_D\frac{u^3}{L}.
+$$
+
+Drag represents the transfer of energy through an unresolved cascade into heat. At fixed volume, write $b=C_D+C_L$ and $F=1+b u_0\Delta t/L_0$. The update is exact, $k=k_0 F^{-2C_D/b}$ and $L=L_0 F^{C_L/b}$. If $b=0$ both quantities stay fixed.
+
+| Parameter | Default | Meaning |
+|---|---:|---|
+| `fraction` | 0 | $\eta$, the stellar power fraction assigned to eddies, $0\leq\eta<1$ |
+| `length` | 0 | Stellar driving length $L_d$, positive when $\eta>0$ |
+| `decay` | 1.25 | $C_D$ in the loss per mass $C_D u^3/L$ |
+| `growth` | 0 | $C_L$ for free growth of $L$ in addition to isotropic expansion |
+| `mixing` | 0 | Coefficient in the nominal radial diffusivity $D=C_{\rm mix}uL$ |
+
+`length` has the same units as radius. There is no grid-dependent eddy floor or ceiling. Check $L$ against the thickness of the flow and the source size before interpreting it as an isotropic scale. With no stirring, zero initial energy remains zero. No Rayleigh–Taylor, viscous shear or shock production is assumed.
+
+### What length does the coefficient describe?
+
+The reference drag and compression laws follow [Scannapieco & Brüggen (2010), §2.3](https://arxiv.org/pdf/1003.3234#page=5) with zero background speed. Their earlier [buoyancy model](https://arxiv.org/pdf/0806.3268#page=3) uses $C_L=1$. The source weighting and transport below are separate assumptions.
+
+The numerical value of $C_D$ depends on the definition of $L$. If $L$ is a driving wavelength, [Mac Low (1999), equation 8](https://arxiv.org/pdf/astro-ph/9809177#page=7) gives $C_D\simeq0.50$ in driven compressible boxes. If $L$ is the longitudinal integral scale, the five high-Reynolds-number [Johns Hopkins forced isotropic snapshots](https://turbulence.pha.jhu.edu/docs/README-isotropic8192.pdf) give mean $C_D=0.081$ from $\epsilon L/(\sqrt{3}\,u')^3$, where $u'$ is the rms speed of one component. Using this value in the 13 weakly compressible cases of [Sakurai & Ishihara (2023), Table I](https://ynu.repo.nii.ac.jp/record/2000230/files/Sakurai%26Ishihara%282023%2CPRF%29.pdf) gives about 10% mean absolute fractional error in the viscous loss at measured energy and length. This comparison uses volume-weighted speeds. Neither test calibrates a cloud radius as an integral scale. The instantaneous closure misses the delayed response of dissipation and initially shrinking integral scale after forcing stops in [Yoffe & McComb (2018), figures 6–7](https://arxiv.org/pdf/1805.01238).
+
+## Evolve a wind with clouds
+
+In `simulate` and `bubble` the stellar source deposits $\eta[\dot E-\dot p^2/(2\dot M)]$ into $K$ at size $L_d$. Total input energy stays unchanged. This excludes directed launch power. Give lengths and cloud parameters in the wind's code units. The example sets $\eta=0$ so that **only the clouds stir the gas**.
+
+```python
+from rincewind.cascade import Cascade
+from rincewind.clouds import Clouds
+from rincewind.feedback import Wake
+from rincewind.geometry import Flared
+from rincewind.wind import simulate
+
+run = simulate(n=32, end=.01, frames=2, rho0=.01, geometry=Flared(.04, .1),
+               clouds=Clouds(.002, .3, 1.e-7, .0025, launch_inner=.9),
+               turbulence=Cascade(mixing=.1), wake=Wake(fraction=.5),
+               confinement=True, moving_budgets=True)
+for name in ("turbulent_wakes", "turbulent_dissipated", "turbulent_dropout",
+             "turbulent_limited", "turbulent_residual"):
+    print(name, run[name][-1])
+```
+
+For shed mass $\Delta m_s$, signed impulse $I$ on the clouds and hot minus cloud velocity $w$, the available kinetic loss is $\Delta m_s w^2/2 + Iw$. The step uses the slip that accounts for both streams' finite kinetic energy changes. `Wake.fraction` stores a share of this loss at `Wake.length` times the cloud radius $R_c$. The remainder heats the gas. Set `shed_fraction` to distinguish stripping and drag. Condensation of hot mass $\Delta m_g$ removes $\Delta m_g k$ from $K$ and adds it to the layer radiation, along with the thermal enthalpy difference and the slip energy of the condensing material.
+
+For the [Fielding & Bryan (2022)](https://doi.org/10.3847/1538-4357/ac2f41) mass exchange law, `Wake.entrainment` adds an inverse mixing time in quadrature with the shear rate,
+
+$$
+t_{\rm eddy}^{-1}
+   = C_{\rm ent}\,\frac{u}{R_c}\min\!\left[1,(R_c/L)^{1/3}\right].
+$$
+
+This is a hypothesis about the turbulent velocity difference across a cloud. Other exchange laws can use their own speed or timescale. Set `entrainment=0` to keep the original shear rate. With `confinement=True`, the clouds adjust their density to the full confining pressure $P$. The default uses only $P_{\rm th}$. Both options use the thermal temperature for hot gas cooling. Archived emission estimates include stirring, condensation of $K$ and any evolved interface area. Absorption and continuum transfer still use equal-volume spherical silhouettes and path lengths.
+
+Faster mixing can reduce the rate of net condensation. In an [example with three cooling strengths](cascade-tests.md#can-wake-stirring-change-the-sign-of-cloud-growth), stirring changed the escaping cold mass rate by −13.75% to +6.26%.
+
+**Multiple driving scales are a limitation.** The state stores $K$ and $KL$. New or transported eddies therefore mix with an energy-weighted length. Adding $0.01K$ at $100L$ nearly doubles the mean length and *reduces* the estimated velocity variance on scales below $L$ by 36%. Check the sensitivity to the assumed driving sizes when stellar and wake stirring coexist.
+
+## Read the budgets
+
+Use snapshots, moving budgets and checkpoint refinement with this model. It currently excludes step and parcel histories and subcycling.
+
+In `simulate` output, `U[..., 2]` includes $K$ and `q[..., 2]` is thermal pressure. Use `pressure_total` for the momentum balance. The other shell fields are `turbulent_energy`, `turbulent_length`, `turbulent_pressure`, `sigma`, `turbulent_mach2` and `turbulent_diffusivity`. The Mach variance is $u^2/c_{\rm th}^2$, with $c_{\rm th}^2=\gamma P_{\rm th}/\rho$. The line dispersion `sigma` uses the same velocity units as the wind. A custom cloud law receives `s.sigma` equal to the **three-dimensional** rms speed $u$. To broaden a line in the [emission calculation](emission.md), convert to km/s and pass the desired component widths explicitly.
+
+The cumulative columns have prefix `turbulent_`. The residual checks the following balance from the first saved frame,
+
+$$
+\Delta\sum_i K_i =
+\Delta(\mathrm{injected}+\mathrm{wakes}+\mathrm{work}
+-\mathrm{outward}-\mathrm{dissipated}-\mathrm{dropout}-\mathrm{limited}).
+$$
+
+A small residual verifies accounting. It can coexist with inaccurate pressure work. `work` includes numerical mixing in advection, and `limited` is an explicit numerical transfer from $K$ to heat. Inspect both as resolution changes. `dissipated` counts the modeled decay only. `dropout` is also part of `mix_radiated`. The moving region inventory labeled `thermal` includes $K$, and the boundary `heat` includes conduction and the radial transport of heat and $K$. The cold-shell temperature test uses $P_{\rm th}/\rho$.
+
+### Compression and shocks
+
+During hydro the two advected densities are $Q/V=(K/V)^{3/5}$ and $B/V=(Q/V)\rho^{1/3}L$. Both $Q/M$ and $B/Q$ stay constant in a smooth adiabatic parcel. Reconstruct $B/Q$ only between stirred cells. Transport the two densities with the actual gas mass flux and average them across both Runge–Kutta stages before recovering $K$ and $L$. A companion flux of $K$ gives the advective transfer for the work budget. This scheme assigns irreversible shock heating to the thermal gas. See [Semenov, Kravtsov & Diemer (2022), §2](https://arxiv.org/pdf/2107.14240#page=5) and [Kudoh & Hanawa (2016), equations 10–13](https://arxiv.org/pdf/1608.03206#page=2) for related treatments of nonthermal pressure.
+
+Rarefactions can leave excessive $K$ when the reconstructed flows of total energy and $Q$ disagree. Equal adiabatic indices give a maximum principle for $f=P_k/P$ across the hydro step. Limit $f$ by the largest value among the cell and its two neighbors on either side, allowing the stellar share $\eta$ where sources are active. Preserve $L$ and total energy. Apply this only during hydro. For example, cooling can legitimately raise $f$ above its previous maximum.
+
+### Optional radial transport
+
+Setting `mixing>0` allows exchange of specific quantities $y=(e,k,kL)$ across each interior face. Its nominal diffusivity is $C_{\rm mix}\min(u_l,u_r)(L_l+L_r)/2$, with a distance-weighted harmonic density. The magnitude of the integrated transfer of each component during a step is bounded by
+
+$$
+|H_j|\leq\Delta t\,A_f\,\min(\rho_l,\rho_r)
+             \frac{\min(u_l,u_r)}{\sqrt3}\,\max(y_{j,l},y_{j,r}).
+$$
+
+The [implicit solve](../rincewind/bounded.py) reduces one common face conductance before solving for the transfers. In cell variables this gives nonnegative averaging weights shared by all three quantities. It preserves constants, nonnegative energies and the range of eddy sizes. Adding the divergences of both energy transfers to the gas update conserves total energy. The solve is first order in time. It does not mix mass, radial momentum or species in `simulate`.
+
+Two restrictions protect pristine upstream gas. Both neighboring cells must already have $K>0$. The [local shock guard](../rincewind/turbulence.py) vetoes cells around a compressive jump. The transport needs no pair of bounding shocks, so it can act in a free wind stirred by stars or clouds. The guard can miss weak or broad shocks and can suppress real transport in smooth compressions. The speed bound limits the flux. **It does not make diffusion causal.** Even very small nonzero upstream turbulence can permit transfer.
+
+With mixing enabled, inspect `turbulent_blocked`, `turbulent_power` (heat), `turbulent_k_power` and their bounds `turbulent_heat_cap`, `turbulent_k_cap`. These are instantaneous face powers in the small-step limit. The actual finite-step transfers also depend on neighboring faces and the timestep.
+
+[Check the pressure bound, convergence and upstream transport](cascade-tests.md)
