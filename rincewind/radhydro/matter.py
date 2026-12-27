@@ -45,6 +45,12 @@ def layers(record, weights):
     return record.reshape(*record.shape[:-1], len(weights), record.shape[-1]//len(weights))
 
 
+def feed(record, weights, depth, ni):
+    """Ion fractions of the cloud material entering the interface."""
+    y = layers(record, weights)[..., :ni]
+    return y.sum(-2) if depth == 1. else y[..., -1, :]/weights[-1]
+
+
 def distribute(carriers, heat, weights):
     """Distribute material and enthalpy among fixed layer mass fractions."""
     record = jnp.concatenate((carriers, heat[..., None]), axis=-1)

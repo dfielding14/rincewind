@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import cold_flow, kinetic
+from . import cloud_skin, cold_flow, kinetic
 from .cloud_laws import Dutta25, FB22Net, MixingParcel, TurbulentInterface
 from .clouds import RadiatingRates, Sizes, TEMPERATURE_RTOL, _coupled, coupled_rates, local, sphere_measure
 from .physics import GAMMA
@@ -49,7 +49,7 @@ def _launch_mass(model):
     return model.mass
 
 
-def frequency(q, Mh, C, r, hc, counts=None):
+def frequency(q, Mh, C, r, hc, counts=None, skin=None):
     """Bound gross changes in mass and number, slip damping and hot heating."""
     slip = q[:, 1] - cold_flow.velocity(C)
     Mc = jnp.where(C[..., 0] > 0., C[..., 0], 1.)
@@ -57,6 +57,8 @@ def frequency(q, Mh, C, r, hc, counts=None):
     e = q[:, 2]/((GAMMA-1)*q[:, 0])
     heat = r.loss*(hc + .5*slip**2) + r.drag*slip + r.partial
     freq = jnp.maximum(_sum_classes(inertia)/Mh + inertia/Mc, _sum_classes(GAMMA*r.grow+heat/e)/Mh)
+    if skin is not None:
+        freq = jnp.maximum(freq, (r.grow+r.loss)/Mc/skin[-1])
     if isinstance(r, RadiatingRates):
         # Near equilibrium the temperature difference can decay much
         # faster than the total thermal energy.
@@ -122,11 +124,19 @@ def _thermal_cost(Tc, hh, slip, G, L, D, hc, wake, partial):
     return _sum_classes(cost+partial)
 
 
-def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D, hc, wake, partial):
+def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D, hc, wake, partial, thermal=None):
     """Find the fraction of mixed exchange that leaves the gas at Tc."""
     def cost(f):
         _, _, hot, cold = _donors(Mh, Mc, f*G, f*L, f*D, vh, vc, 0., 0.)
-        return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, hc, wake, partial)
+        if thermal is None:
+            return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, hc, wake, partial)
+        # Peeling can uncover hotter or colder gas. Credit the actual
+        # stripped heat and stop at the final skin temperature.
+        shed, final = thermal(f*G, f*L)
+        active = (G > 0.) | (L > 0.) | (partial > 0.)
+        target = jnp.max(jnp.where(active, final/CP, 0.), axis=0)
+        shift = (Mh-f*_sum_classes(G-L))*(target-Tc)/(GAMMA-1.)
+        return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, shed, wake, partial) + shift
 
     stop = (excess > 0.) & (cost(1.) > excess+64*jnp.finfo(Mh.dtype).eps*Mh*Tc)
 
@@ -244,6 +254,14 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     slip = vh-vc
     variable = geom["temperature"] is not None
     T = jnp.where(Mc > 0., geom["temperature"], model.temperature) if variable else model.temperature
+    skin = geom.get("skin")
+    thermal = None
+    if skin is not None:
+        _, T = cloud_skin.temperatures(C, skin, model.temperature)
+
+        def thermal(g, l):
+            return cloud_skin.thermal(skin, C, g, l)
+
     hc = CP*T
     stream = replace(model, population="fixed") if model.sectional else model
 
@@ -255,7 +273,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
 
     # Predict the pressure, velocities and masses used by the midpoint rates.
     s, r, counts = rates(q, C, time, Mh, KL, surface)
-    freq = frequency(q, Mh, C, r, hc, counts)
+    freq = frequency(q, Mh, C, r, hc, counts, skin)
     g, l, d = (.5*dt*value for value in r[:3])
     partial0 = .5*dt*r.partial
     predicted = g, l, d
@@ -274,7 +292,10 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         # Of the cooling bins, the one with the highest threshold stops first.
         Tc = jnp.maximum(T, cooling.cutoff**2/T) if pure_table else T
         if variable and C.ndim == 3:
-            Tc = jnp.max(jnp.where((g > 0.) | (partial0 > 0.), Tc, 0.), axis=0)
+            active = (g > 0.) | (partial0 > 0.)
+            if skin is not None:
+                active |= (l > 0.)
+            Tc = jnp.max(jnp.where(active, Tc, 0.), axis=0)
             Tc = jnp.where(Tc > 0., Tc, jnp.min(T, axis=0))
         incoming = hc if variable else None
         # Predict halfway to the estimated time of reaching Tc, so the
@@ -283,16 +304,26 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         available = jnp.maximum(excess-4*TEMPERATURE_RTOL*Mh*Tc/(GAMMA-1), 0.)
         full = 2*_thermal_cost(Tc, CP*p/rho, slip, g, l, d, incoming, wake, partial0)
         f = jnp.where(full > available, available/jnp.where(full > 0., full, 1.), 1.)
+        if skin is not None:
+            _, _, _, limit = _mixed_stop(excess, Tc, CP*p/rho, Mh, safe, vh, vc,
+                                         2*g, 2*l, 2*d, hc, wake, 2*partial0, thermal)
+            f = jnp.minimum(f, limit)
         g, l, d = f*g, f*l, f*d
     hm, cm = Mh+_sum_classes(l)-_sum_classes(g), Mc+g-l
     vm = vc+(g*slip+d)/safe
     km, _, stored = _eddies(KL, wake, Mh, g, l, d, slip, r.radius)
-    heat = l*(hc+.5*slip**2) - g*CP*p/rho + d*slip - stored - f*partial0
+    shed = hc
+    if skin is not None:
+        dh, cmatter, shed = cloud_skin.exchange(skin, U, C, g, l)
+    heat = l*(shed+.5*slip**2) - g*CP*p/rho + d*slip - stored - f*partial0
     qm = jnp.column_stack((rho*(hm/Mh), vh-_sum_classes(l*slip+d)/Mh,
                            p+(GAMMA-1)*_sum_classes(heat)/geom["volume"], zh-_sum_classes(l*(zh-zc))/Mh))
     Cm = C.at[..., 0].set(cm).at[..., 1].set(cm*vm)
     Cm = Cm.at[..., 3].set(cm*(zc+g*(zh-zc)/safe))
-    if U.shape[-1] > 4:
+    if skin is not None:
+        qm = jnp.column_stack((qm, (U[:, 4:]+dh.sum(0))/hm[:, None]))
+        Cm = Cm.at[..., 5:].set(cmatter)
+    elif U.shape[-1] > 4:
         h, c = q[:, 4:], C[..., 5:]/safe[..., None]
         dh = l[..., None]*(c-h)
         qm = jnp.column_stack((qm, h+(dh.sum(0) if C.ndim == 3 else dh)/Mh[:, None]))
@@ -300,7 +331,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     Cm, _, _ = change_number(Cm, .5*dt, counts, stream)
     area = _surface(model, s.shape-1., s, Cm, .5*dt*f, g, l)
     mid, r, counts = rates(qm, Cm, time+.5*dt, hm, km, area)
-    peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, hc, counts))
+    midheat = hc if skin is None else CP*mid.temperature
+    peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, midheat, counts, skin))
     G, L, D = (dt*value for value in r[:3])
     partial = dt*r.partial
     hh = CP*qm[:, 2]/qm[:, 0]
@@ -310,12 +342,17 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
             G, hh, used = _condensation(Mh, p/rho, Tc, hh, slip, predicted, (G, L, D), partial0+partial)
             if variable:
                 L, D = L*used, D*used
-        G, L, D, portion = _mixed_stop(excess, Tc, hh, Mh, safe, vh, vc, G, L, D, incoming, wake, partial)
+        G, L, D, portion = _mixed_stop(excess, Tc, hh, Mh, safe, vh, vc, G, L, D,
+                                       incoming, wake, partial, thermal)
         partial *= portion
         used *= portion
     dm = G-L
 
     dp, dw, hstar, cstar = _donors(Mh, safe, G, L, D, vh, vc, zh, zc)
+    if skin is not None:
+        # Both growth and stripping carry the step-mean skin enthalpy.
+        dh, cmatter, hc = cloud_skin.exchange(skin, U, C, G, L)
+        C = C.at[..., 5:].set(cmatter)
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
     radiation = G*(hh - hc + .5*(hstar-cstar)**2)+dropout+partial
@@ -323,7 +360,10 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     C = C.at[..., :4].add(delta)
     C, added, removed = change_number(C, dt, counts, stream)
     hot = (-delta).at[..., 2].add(-radiation)
-    if U.shape[-1] > 4:
+    if skin is not None:
+        hot = jnp.concatenate((hot, dh), axis=-1)
+        peak = jnp.where(jnp.any((G > 0.) & (hh < hc)), jnp.inf, peak)
+    elif U.shape[-1] > 4:
         change = jax.vmap(lambda h, c: _donors(Mh, safe, G, L, D, vh, vc, h, c)[1],
                           in_axes=-1, out_axes=-1)(h, c)
         C = C.at[..., 5:].add(change)
@@ -337,7 +377,10 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     tiny = .25*jnp.finfo(Mh.dtype).eps*Mh
     destroyed |= (C[..., 4] == 0.) & (C[..., 0] >= 0.) & (C[..., 0] < tiny)
     remnant = jnp.where(destroyed[..., None], C, 0.)
-    hot += jnp.concatenate((remnant[..., :4], remnant[..., 5:]), axis=-1)
+    returned = remnant[..., 5:]
+    if skin is not None:
+        returned = cloud_skin.diffuse(cloud_skin.records(returned, skin).sum(-2), skin)
+    hot += jnp.concatenate((remnant[..., :4], returned), axis=-1)
     if C.ndim == 3:
         hot = hot.sum(0)
     zero = jnp.zeros_like(Mh)
@@ -379,18 +422,23 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, co
 
 
 def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, time=0.,
-                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None):
+                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
+                    skin=None):
     """Inverse timestep [s⁻¹]. Resolve gross transfer, slip damping and parent depletion."""
     q = _gas(U, volume, phi, KL)
     r, counts = coupled_rates(q, C, model, cooling, time=time, volume=volume, position=position,
                               confining=_pressure(q, volume, KL, confinement),
-                              temperature=temperature, surface=surface, fields=_fields(fields, U[:, 0], KL, wake))
+                              temperature=temperature, surface=surface, skin=skin,
+                              fields=_fields(fields, U[:, 0], KL, wake))
     T = model.temperature if temperature is None else jnp.where(C[..., 0] > 0., temperature, model.temperature)
-    return frequency(q, U[:, 0], C, r, CP*T, counts)
+    if skin is not None:
+        _, T = cloud_skin.temperatures(C, skin, model.temperature)
+    return frequency(q, U[:, 0], C, r, CP*T, counts, skin)
 
 
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
-                   temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None):
+                   temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
+                   skin=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -403,6 +451,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     fields(local) may override inverse cooling/mixing times and rms speed.
     confinement=True includes isotropic eddy pressure in cloud geometry.
     With stretching, initialize surface with sphere_measure and evolve ledger.surface.
+    Optional skin gives a fixed tuple of layer mass fractions. Each
+    cloud record ends in thermal enthalpy. See docs/cloud-skin.md.
 
     Return gas, cold, Ledger and peak fractional change. Reject if peak
     exceeds model.step_fraction or the new states are unphysical.
@@ -411,8 +461,16 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
         raise ValueError("Supply matching hot and cold passive columns")
     if model.stretching != (surface is not None):
         raise ValueError("Supply a surface inventory only for a model with evolving area")
+    if skin is not None:
+        if (C.ndim != 3 or temperature is None or len(skin) < 2 or U.shape[-1] == 4
+                or (U.shape[-1]-4) % len(skin)):
+            raise ValueError("Surface exchange requires streams with layer records and variable temperature")
+        if not all(w > 0. for w in skin) or abs(sum(skin)-1.) > 1.e-12:
+            raise ValueError("Surface exchange requires positive layer fractions summing to one")
+        if fields is None and cooling is not None:
+            raise ValueError("Supply interface cooling fields for surface exchange")
     q = _gas(U, volume, phi, KL)
-    geom = dict(volume=volume, position=position, temperature=temperature)
+    geom = dict(volume=volume, position=position, temperature=temperature, skin=skin)
     if not model.sectional:
         return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields,
                          KL, wake, confinement, surface)
@@ -429,7 +487,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             T = None if temperature is None else cloud_temperature(cloud, phi, model)
             return local(q, cloud, model, cooling, volume=volume, position=position,
                          confining=_pressure(q, volume, eddies, confinement), surface=surface,
-                         time=start+elapsed, temperature=T, fields=_fields(fields, mass, eddies, wake))
+                         time=start+elapsed, temperature=T, skin=skin, fields=_fields(fields, mass, eddies, wake))
 
         c, events, spent = kinetic.advance(c, .5*dt, model, cooling, states)
         if model.stretching:

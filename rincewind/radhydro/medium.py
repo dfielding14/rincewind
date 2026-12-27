@@ -21,6 +21,8 @@ class Medium:
 
     Layers gives the count or relative cloud mass fractions, center first.
     For integer counts, thin outer layers resolve the illuminated skin.
+    exchange_depth < 1 assigns exchange to an outer layer of that mass
+    fraction. Integer counts then subdivide the remaining mass inside it.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -39,18 +41,33 @@ class Medium:
     cloud_trace: float = 0.
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
+    exchange_depth: float = 1.  # participating fraction of cloud mass
 
     def __post_init__(self):
         weights = self.layers
+        depth = self.exchange_depth
+        if not 0. < depth <= 1.:
+            raise ValueError("Choose exchange_depth in (0, 1]")
+        skin = depth < 1.
+        if skin and self.clouds is None:
+            raise ValueError("Surface exchange requires clouds")
         if isinstance(weights, (int, np.integer)):
             if weights < 1:
                 raise ValueError("Choose at least one cloud layer")
-            weights = np.diff(np.linspace(0., 1., weights+1)**2)[::-1]
+            if skin and weights < 2:
+                raise ValueError("Surface exchange requires at least two cloud layers")
+            n = weights-1 if skin else weights
+            weights = np.diff(np.linspace(0., 1., n+1)**2)[::-1]
+            if skin:
+                weights = np.r_[(1.-depth)*weights, depth]
         weights = np.asarray(weights, float)
         if (weights.ndim != 1 or not weights.size or not np.isfinite(weights.sum())
                 or not (weights > 0.).all()):
             raise ValueError("Supply positive finite cloud layer masses")
-        object.__setattr__(self, "layers", tuple(weights/weights.sum()))
+        weights = weights/weights.sum()
+        if skin and (len(weights) < 2 or not np.isclose(weights[-1], depth, rtol=1.e-12, atol=0.)):
+            raise ValueError("The outermost layer mass fraction must equal exchange_depth")
+        object.__setattr__(self, "layers", tuple(weights))
         if self.cloud_ions is not None:
             object.__setattr__(self, "cloud_ions", tuple(self.cloud_ions))
         if self.wake is not None and (self.clouds is None or self.turbulence is None):

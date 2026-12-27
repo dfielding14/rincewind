@@ -4,17 +4,17 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cloud_sources
+from .. import cloud_skin, cloud_sources
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import capture, charge, coupling, gas, matter, medium
 
 
-def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives):
+def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
     """Temperature and gas abundance at the geometric mean kinetic temperature."""
     ni = len(net.weight)
     x = matter.layers(hot_passives, weights)[..., :ni].sum(-2)
-    y = matter.layers(cold_passives, weights)[..., :ni].sum(-2)
+    y = matter.feed(cold_passives, weights, depth, ni)
     y = jnp.where(y.sum(-1, keepdims=True) > 0., y, x)
     particles = K_B*(net.weight+net.electrons)
     Th, Tc = p_over_rho/(x @ particles), cold/(y @ particles)
@@ -50,7 +50,7 @@ def _cooling(p, T, pressure, reference, *, spectrum=False):
 
 def cooling_times(p, opt, s):
     T, x, Tc, y = _mixed(p.plasma, opt.medium.layers, s.pressure/s.rho, s.temperature,
-                          s.passive_hot, s.passive_cold)
+                          s.passive_hot, s.passive_cold, opt.medium.exchange_depth)
     rates = dict(inv_cool=_cooling(p, T, s.pressure, x),
                  inv_cold=_cooling(p, Tc, s.confining, y))
     if p.medium.capture is not None:
@@ -62,6 +62,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     """Exchange at common pressure. Normalized emission adds no extra loss."""
     net, model = p.plasma, opt.medium
     weights = model.layers
+    skin = weights if model.exchange_depth < 1. else None
     C = extra.cold
     Tc = cloud_sources.cloud_temperature(C, g.phi, model.clouds)
     material = jnp.concatenate((ions, extra.grains), axis=-1)
@@ -73,7 +74,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
         hot, C, g.volume, g.phi, dt, model.clouds, cooling=p.medium.collisions,
         position=g.center, time=time,
         temperature=Tc, fields=partial(cooling_times, p, opt),
-        KL=KL, wake=model.wake, confinement=True, surface=surface)
+        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     light = jnp.zeros_like(extra.interface)
     if opt.self_light and model.interface_light:
@@ -81,7 +82,9 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
         rho, _, P, _ = gas.primitive_gas(g, thermal).T
         hot0 = passive/U[:, :1]
         cold0 = C[..., 5:]/jnp.where(C[..., :1] > 0., C[..., :1], 1.)
-        T, x, _, _ = _mixed(net, weights, P/rho, Tc, hot0, cold0)
+        if skin is not None:
+            _, Tc = cloud_skin.temperatures(C, skin, model.clouds.temperature)
+        T, x, _, _ = _mixed(net, weights, P/rho, Tc, hot0, cold0, model.exchange_depth)
         photons = _cooling(p, T, P, x, spectrum=True)
         light = (photons*(book.radiation/dt)[..., None]).sum(axis=0)
     extra = medium.record(extra, growth=book.grow, shedding=book.loss,
@@ -93,7 +96,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     ni = len(net.weight)
     extra = extra._replace(KL=extra.KL if KL is None else book.KL,
                            surface=extra.surface if surface is None else book.surface,
-                           cold=matter.partition(g, cold, weights),
+                           cold=matter.partition(g, cold, weights) if skin is None else cold,
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
     return after[:, :4], material[:, :ni], extra, lost, peak/model.clouds.step_fraction

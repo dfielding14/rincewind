@@ -123,7 +123,7 @@ def fields(p, opt, s):
     net, model, grid = p.plasma, opt.medium, p.medium.capture
     ni = len(net.weight)
     hot = matter.layers(s.passive_hot, model.layers)[..., :ni].sum(-2)
-    cold = matter.layers(s.passive_cold, model.layers)[..., :ni].sum(-2)
+    cold = matter.feed(s.passive_cold, model.layers, model.exchange_depth, ni)
     cold = jnp.where(s.present[..., None], cold, hot)
     T = s.temperature/(K_B*(cold @ (net.weight+net.electrons)))
     # Use the same hot and cold feed rates as MixingParcel.

@@ -10,6 +10,8 @@ This solver uses **cgs units** and fixed shells by default. The [dimensionless b
 
 For a wind whose cross section varies with height, see [ionizing light in a confined wind](radhydro-tube.md). That option follows the light escaping through the sides and ends of a circular lobe.
 
+For pressure-confined clouds, try [exchanging material through an ionized skin](cloud-skin.md).
+
 ## Start with hydrogen
 
 For a new checkout with all the options in this guide use `git clone --branch physics/integrated https://github.com/dfielding14/rincewind.git`. If you already have the solver, keep your current checkout. Follow the [installation instructions](../README.md) in that directory.

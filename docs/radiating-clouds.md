@@ -46,6 +46,8 @@ print("Accreted and stripped mass [solar masses]")
 print(steps["growth"]/Msun, steps["shedding"]/Msun)
 ```
 
+By default the cloud shares incoming material and supplies stripped gas across all layers. With `layers=4, exchange_depth=.1` the [outer tenth by mass](cloud-skin.md) takes part instead. Hold that depth fixed when varying the layer count.
+
 `phase["mass"]` has axes `[shell, phase]`. Phase zero is the diffuse gas. Each stream adds its layers in order from center to surface. Mask empty phases before averaging. `layers=2` puts 3/4 of the mass in the core. For a chosen partition supply a tuple of positive weights. `phase["cloud_radius"]` and `phase["interface_area"]` have axes `[stream, shell]`. Wrinkling increases the mixing area. Radiation and ram drag see the geometric cross section.
 
 `wind.profile(state)` returns diffuse gas properties. The Euler flux uses total pressure. `pressure` excludes turbulent pressure, and `temperature` uses gas particles after depletion. `wind.phases(state)["flux"]` gives the scalar group flux in each phase. For background sightlines `radhydro.columns(..., by_phase=True)` returns `[sightline, phase, ion]`. Columns are ensemble means. The transmitted intensity also depends on how many optically thick clouds cover an individual sightline.

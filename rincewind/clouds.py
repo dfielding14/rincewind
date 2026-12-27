@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from . import cloud_skin
 from .physics import GAMMA
 
 # Recovering pressure subtracts kinetic and potential energy. Small errors
@@ -387,13 +388,15 @@ def sphere_measure(C):
 
 
 def local(q, C, model, cooling, *, volume=None, position=None, time=None,
-          temperature=None, fields=None, confining=None, surface=None):
+          temperature=None, fields=None, confining=None, surface=None, skin=None):
     """Pressure-confined spheres. The ambient thermal pressure is q[:, 2].
 
     confining is the pressure inside each cloud, shared across bins (one
     value per shell). It defaults to the ambient thermal pressure. The
     diffuse mixed gas cools at the ambient thermal pressure in both cases.
-    Optional fields(s) supplies inverse times or rms speed.
+    Optional fields(s) supplies inverse times or rms speed. With skin
+    layer weights, use the outer P/rho for the interface and the mean
+    for volume, density contrast and ram drag.
     """
     if isinstance(model.mass, Sizes):
         if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
@@ -414,7 +417,10 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     # Use finite placeholder geometry for empty shells.
     safe = jnp.where(present, M, 1.)
     mass = safe / jnp.where(present, N, 1.)
-    rho_cl = jnp.where(present, confining/T, 1.)
+    bulk = T
+    if skin is not None:
+        bulk, T = cloud_skin.temperatures(C, skin, model.temperature)
+    rho_cl = jnp.where(present, confining/bulk, 1.)
     rho_h = jnp.where(present, rho, 1.)
     chi = rho_cl / rho_h
     ratio = jnp.where(present, pressure/T, 1.) / rho_h
