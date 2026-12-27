@@ -389,7 +389,8 @@ def sphere_measure(C):
 
 
 def local(q, C, model, cooling, *, volume=None, position=None, time=None,
-          temperature=None, fields=None, confining=None, surface=None, skin=None, cloud_K=None):
+          temperature=None, fields=None, confining=None, surface=None, skin=None, cloud_K=None,
+          cloud_density=None):
     """Pressure-confined spheres. The ambient thermal pressure is q[:, 2].
 
     confining is the pressure inside each cloud, shared across bins (one
@@ -399,6 +400,8 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     layer weights, use the outer P/rho for the interface and the mean
     for volume, density contrast and ram drag. Per-layer cloud_K adds
     internal pressure and gives s.cold_pressure at the participating face.
+    With independent volumes, cloud_density=(bulk, face) supplies the
+    actual densities of the cloud and its participating material.
     """
     if isinstance(model.mass, Sizes):
         if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
@@ -430,6 +433,12 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
         face = support if skin is None else specific[..., -1]/skin[-1]
         cold_pressure = confining*(T/(T+face))
     rho_cl = jnp.where(present, confining/bulk, 1.)
+    if cloud_density is not None:
+        # Independent layer volumes. Use the participating material's
+        # actual thermal pressure in its cooling time.
+        density, face = cloud_density
+        rho_cl = jnp.where(present, density, 1.)
+        cold_pressure = jnp.where(present, T*face, confining)
     rho_h = jnp.where(present, rho, 1.)
     chi = rho_cl / rho_h
     ratio = jnp.where(present, pressure/T, 1.) / rho_h

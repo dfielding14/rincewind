@@ -3,6 +3,7 @@
 import numpy as np
 
 from ..physics import GAMMA
+from . import response
 
 G = 6.6743e-8   # Newtonian constant of gravitation [cm³ g⁻¹ s⁻²]
 
@@ -59,7 +60,11 @@ def cloud_checks(wind, state, *, previous=None, net_heat=None):
     total = volumes.sum(-1)
     total = np.where(total > 0., total, np.nan)
     radii = R[..., None]*np.cbrt(volumes.cumsum(-1)/total[..., None])
-    inv_sound = np.sqrt(rho/(gamma*P[None, :, None]))
+    local = P[None, :, None]
+    if "cloud_pressure" in fields:
+        local = fields["cloud_pressure"].reshape(cells, streams, -1).swapaxes(0, 1)
+        local = np.where(local > 0., local, np.nan)
+    inv_sound = np.sqrt(rho/(gamma*local))
     crossing = (np.diff(radii, axis=-1, prepend=0.)*inv_sound).sum(-1)
     u = layers("velocity")[..., 0]
     slope = u*np.gradient(np.log(P), r)
@@ -81,15 +86,26 @@ def cloud_checks(wind, state, *, previous=None, net_heat=None):
     volume = (4.*np.pi/3.)*R**3
     binding = _binding(mass*(volume/total)[..., None], radii)
     ratio = 3.*P*volume/binding
+    supported = P*total
+    if "cloud_pressure" in fields:
+        supported = (local*volumes).sum(-1)
+        ratio = 3.*supported*(volume/total)/binding
     freefall = np.sqrt(3.*np.pi*total/(32.*G*mass.sum(axis=-1)))
     result = dict(virial_ratio=ratio, freefall_time=freefall,
                   surface_volume_fraction=volumes[..., -1]/total,
                   sound_time=crossing, adiabatic_motion=adiabatic,
                   inferred_motion=crossing*motion)
+    if "cloud_pressure" in fields:
+        x = supported/(P*total)
+        path = np.diff(radii, axis=-1, prepend=0.)
+        sound = (path*np.sqrt(rho/(gamma*P[None, :, None]))).sum(-1)
+        lag = wind.options.medium.response*sound*response.impedance(x, xp=np)
+        result.update(pressure_ratio=x, response_time=lag,
+                      response_motion=crossing*(x-1.)/(3.*gamma*lag))
     if "cloud_dispersion" in fields:
         sigma = fields["cloud_dispersion"].reshape(cells, streams, -1).swapaxes(0, 1)
         support = mass*sigma**2
-        fraction = support.sum(-1)/(P*total)
+        fraction = support.sum(-1)/supported
         rate = wind.options.medium.internal.decay*np.sqrt(3.)*(support*sigma).sum(-1)
         lifetime = np.divide(R*support.sum(-1), rate,
                              out=np.full_like(R, np.inf), where=rate > 0.)

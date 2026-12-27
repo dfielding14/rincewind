@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from .. import cascade, cold_flow, dust, flux_memory
 from ..clouds import sphere_measure
 from ..physics import GAMMA
-from . import buoyancy, gas, grain_budget, interface, internal, matter, medium
+from . import buoyancy, gas, grain_budget, interface, internal, matter, medium, response
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -73,6 +73,8 @@ def _pressure(g, before, U, C, extra, model):
             ratio = (buoyancy.pressure(g, U)/buoyancy.pressure(g, before))[:, None]
             J = (extra.J*ratio).at[:, :2].multiply(jnp.sqrt(ratio))
             extra = extra._replace(J=J)
+    if extra.cloud_V is not None:
+        return U, extra._replace(cold=C)
     cold = matter.partition(g, C, model.layers)
     if model.internal is not None:
         extra = internal.pressure(extra, cold, model.layers)
@@ -82,14 +84,20 @@ def _pressure(g, before, U, C, extra, model):
 def compress(g, U, extra, previous, model):
     if model.clouds is None:
         return U, extra
-    new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
+    if extra.cloud_V is not None:
+        new, C = response.work(g, U, extra.cold, extra.cloud_V, model.layers)
+    else:
+        new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
     return _pressure(g, U, new, C, extra, model)
 
 
 def kick(g, U, extra, dt, model):
     if model.clouds is None:
         return U, extra
-    new, C, _ = buoyancy.kick(g, U, extra.cold, dt)
+    if extra.cloud_V is not None:
+        new, C = response.kick(g, U, extra.cold, extra.cloud_V, dt)
+    else:
+        new, C, _ = buoyancy.kick(g, U, extra.cold, dt)
     return _pressure(g, U, new, C, extra, model)
 
 
@@ -102,6 +110,8 @@ def wave_limit(p, opt, g, s, motion):
     if clouds.mdot:
         source = cold_flow.injection(clouds, g, p.medium.radius, geometry=opt.geometry)
         limit = jnp.minimum(limit, cold_flow.wave_limit_grid(source, g, motion, opt.cfl))
+    if s.medium.cloud_V is not None:
+        return jnp.minimum(limit, opt.cfl*response.limit(g, s.U, C, s.medium.cloud_V))
     return jnp.minimum(limit, opt.cfl*buoyancy.limit(g, s.U, C))
 
 
@@ -174,6 +184,18 @@ def hydro(p, opt, s, dt, mass, power, move):
             added = added.at[2].add(GAMMA*dt*launch.sum())
             extra = medium.record(extra, internal_launch=dt*launch)
             src = internal.shift(src, GAMMA*launch, model.layers)
+        if model.response is not None:
+            P = buoyancy.pressure(g, s.U)
+            V = response.volume(src, model.layers, P)
+            if model.source_fraction:
+                # Launch at the original volume and defer only physical heat.
+                reserve = response.BETA*matter.streams(heating[:, 1:], model.layers)/dt
+                V += reserve/P[:, None]
+                src = src.at[..., 2].add(reserve.sum(-1))
+                heating /= GAMMA
+            C = jnp.concatenate((C, extra.cloud_V), axis=-1)
+            src = jnp.concatenate((src, V), axis=-1)
+        if model.internal is not None:
             src = jnp.concatenate((src, launch), axis=-1)
             C = jnp.concatenate((C, extra.cloud_K), axis=-1)
         if model.clouds.stretching:
@@ -190,6 +212,10 @@ def hydro(p, opt, s, dt, mass, power, move):
             n = len(model.layers)
             extra = medium.record(extra, internal_export=result.outward[..., -n:])
             extra = extra._replace(cloud_K=result.C[..., -n:])
+            result = result._replace(C=result.C[..., :-n], outward=result.outward[..., :-n])
+        if model.response is not None:
+            n = len(model.layers)
+            extra = extra._replace(cloud_V=result.C[..., -n:])
             result = result._replace(C=result.C[..., :-n], outward=result.outward[..., :-n])
         added = added.at[1].add(result.force)
         export = matter.inventory(net, result.outward, model.layers)
