@@ -87,8 +87,9 @@ def injection(model, grid, radius, *, geometry=None):
     mass = jnp.where(rate > 0., rate*fraction, 0.)
     count = mass/jnp.asarray([c.mass for c in classes])[:, None]
     hc = GAMMA/(GAMMA-1)*model.temperature
-    energy = mass*(.5*model.velocity**2 + hc + grid.phi)
-    return jnp.stack((mass, mass*model.velocity, energy, jnp.zeros_like(mass), count), -1)
+    v = jnp.asarray([c.velocity for c in classes])[:, None]
+    energy = mass*(.5*v**2 + hc + grid.phi)
+    return jnp.stack((mass, mass*v, energy, jnp.zeros_like(mass), count), -1)
 
 
 def _mean_area(grid, next_grid):

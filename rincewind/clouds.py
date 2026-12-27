@@ -53,10 +53,10 @@ def builtin(kind, name, parameters=None):
 
 @dataclass(frozen=True)
 class Sizes:
-    """Individual masses, fractions of injected mass and optional launch annuli.
+    """Individual masses, fractions of injected mass, launch annuli and speeds.
 
     Each annulus is an (inner, outer) pair in units of the source radius.
-    By default all classes share the Clouds launch interval.
+    By default all classes share the Clouds launch interval and velocity.
     resolve_velocity adds velocity bins within each sectional mass interval.
     """
 
@@ -64,6 +64,7 @@ class Sizes:
     weights: tuple
     annuli: tuple | None = None
     velocity_edges: tuple | None = None
+    velocities: tuple | None = None
 
     def __post_init__(self):
         for name in ("masses", "weights"):
@@ -74,6 +75,11 @@ class Sizes:
             object.__setattr__(self, name, tuple(values.tolist()))
         if len(self.masses) != len(self.weights) or abs(sum(self.weights)-1.) > 1.e-12:
             raise ValueError("Supply one mass fraction per class, summing to one")
+        if self.velocities is not None:
+            v = np.asarray(self.velocities, float)
+            if v.shape != (len(self.masses),) or not np.all(np.isfinite(v) & (v >= 0.)):
+                raise ValueError("Supply a finite nonnegative launch velocity per class")
+            object.__setattr__(self, "velocities", tuple(v.tolist()))
         if self.annuli is not None:
             bounds = np.asarray(self.annuli, float)
             if (bounds.shape != (len(self.masses), 2) or not np.isfinite(bounds).all()
@@ -98,8 +104,8 @@ class Sizes:
     def resolve_velocity(self, edges, launch=0.):
         """Split each mass interval at signed radial speeds, with open outer bins.
 
-        All launch weight goes to the interval containing launch. Edges
-        belong to the interval above them. Use the same units as Clouds.velocity.
+        Each weight goes to the interval containing its class velocity,
+        or launch if velocities are omitted. Edges belong to the upper bin.
         """
         if self.velocity_edges is not None:
             raise ValueError("Velocity bins are already defined")
@@ -110,9 +116,11 @@ class Sizes:
             raise ValueError("Supply a vector of interior velocity edges")
         bins = len(edges)+1
         weights = np.zeros((len(self.masses), bins))
-        weights[:, np.searchsorted(edges, launch, side="right")] = self.weights
+        slot = np.searchsorted(edges, self.velocities or launch, side="right")
+        weights[np.arange(len(self.masses)), slot] = self.weights
         annuli = None if self.annuli is None else np.repeat(self.annuli, bins, axis=0)
-        return Sizes(np.repeat(self.masses, bins), weights.ravel(), annuli, edges)
+        v = None if self.velocities is None else np.repeat(self.velocities, bins)
+        return Sizes(np.repeat(self.masses, bins), weights.ravel(), annuli, edges, v)
 
     @property
     def mean(self):
@@ -204,9 +212,10 @@ class Clouds:
             raise ValueError("Launch size classes require 'fixed' or a sectional population")
         if self.mdot and isinstance(self.mass, Sizes) and self.mass.velocity_edges is not None:
             edges = self.mass.velocity_edges
-            launch = np.searchsorted(edges, self.velocity, side="right")
-            if np.any(np.flatnonzero(self.mass.weights) % (len(edges)+1) != launch):
-                raise ValueError("Use resolve_velocity(edges, launch=velocity) for the launch speed")
+            launch = np.searchsorted(edges, self.mass.velocities or self.velocity, side="right")
+            weights = np.asarray(self.mass.weights)
+            if np.any((weights > 0.) & (np.arange(weights.size) % (len(edges)+1) != launch)):
+                raise ValueError("Each injected class must occupy the bin of its launch velocity")
         if isinstance(self.mass, Sizes) and self.mass.annuli is not None:
             if any(a < self.launch_inner or b > self.launch_outer for a, b in self.mass.annuli):
                 raise ValueError("Class annuli must lie within launch_inner and launch_outer")
@@ -224,9 +233,10 @@ class Clouds:
         if not isinstance(self.mass, Sizes):
             return (self,)
         annuli = self.mass.annuli or ((self.launch_inner, self.launch_outer),)*len(self.mass.masses)
-        return tuple(replace(self, mass=m, mdot=self.mdot*w, launch_inner=a, launch_outer=b,
+        speeds = self.mass.velocities or (self.velocity,)*len(self.mass.masses)
+        return tuple(replace(self, mass=m, mdot=self.mdot*w, velocity=v, launch_inner=a, launch_outer=b,
                              population="fixed")
-                     for m, w, (a, b) in zip(self.mass.masses, self.mass.weights, annuli))
+                     for m, w, v, (a, b) in zip(self.mass.masses, self.mass.weights, speeds, annuli))
 
     def metadata(self, *, checkpoint=False):
         """Flat, pickle-free metadata. Checkpoints require known code and parameters."""
@@ -239,6 +249,8 @@ class Clouds:
                 data["annuli"] = [list(pair) for pair in self.mass.annuli]
             if self.mass.velocity_edges is not None:
                 data["velocity_edges"] = list(self.mass.velocity_edges)
+            if self.mass.velocities is not None:
+                data["velocities"] = list(self.mass.velocities)
         for kind in _DEFAULTS:
             choice = data[kind]
             params = {}
@@ -262,11 +274,12 @@ class Clouds:
         """Restore a model from an archive. Supply any original user callbacks."""
         options = {f.name: float(run["cloud_"+f.name]) for f in fields(cls) if f.name not in _DEFAULTS}
         if any(k in run for k in ("cloud_masses", "cloud_weights", "cloud_annuli",
-                                  "cloud_velocity_edges", "cold_classes")):
+                                  "cloud_velocity_edges", "cloud_velocities", "cold_classes")):
             if "cloud_masses" not in run or "cloud_weights" not in run:
                 raise ValueError("Archive has incomplete cloud size metadata")
             options["mass"] = Sizes(run["cloud_masses"], run["cloud_weights"],
-                                    run.get("cloud_annuli"), run.get("cloud_velocity_edges"))
+                                    run.get("cloud_annuli"), run.get("cloud_velocity_edges"),
+                                    run.get("cloud_velocities"))
         legacy = not any(key in run for key in ("cloud_law", "cloud_law_params",
                                                 "cloud_population", "cloud_population_params"))
         for kind, choice in (("law", law), ("population", population)):
