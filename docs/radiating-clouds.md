@@ -59,7 +59,12 @@ With per-ion emission tables, `state.medium.interface` gives the prompt photon r
 
 ## Close the budgets
 
-By default, the diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**. Binding energy is tallied from the ions separately. This approximation assumes a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes. The experimental [volume displacement model](displacement.md) accounts for the space occupied by the streams and requires a specified viscous stress.
+By default, the diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**. Binding energy is tallied from the ions separately. This approximation assumes a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes.
+
+- If clouds cannot maintain pressure balance, [follow their volume and surface speed](cloud-response.md). This option still assumes a dilute system.
+- If clouds occupy an appreciable fraction of each cell, [displace the diffuse gas](displacement.md). This option assumes pressure balance and requires a positive viscosity.
+
+The two options are alternatives. If the volume fraction and the required surface speed are both large, neither approximation is reliable.
 
 Use `wind.phases(state)["filling"]` for cloud volume divided by shell volume. The dilute model assigns the whole shell to diffuse gas, so this fraction must stay much smaller than one. `state.medium.peak_filling` tracks the largest fraction so far, including just before and after radiation updates. Within $10^{-8}$ of unity, further evolution raises `radhydro.AdvanceError`. Inspect or save its `state` and check earlier snapshots to see where the dilute assumption failed. Smaller timesteps cannot restore the missing volume.
 

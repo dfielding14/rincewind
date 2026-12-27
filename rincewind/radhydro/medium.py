@@ -27,6 +27,8 @@ class Medium:
     fraction. Integer counts then subdivide the remaining mass inside it.
     skin_heat directs a fraction of the condensing donor's excess enthalpy
     and dissipated slip energy into this layer's implicit energy equation.
+    capture_lines includes collisional de-excitation on the optically thin
+    isobaric path of mixed gas. It requires a fine-structure line table.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
     response gives the weak-wave adjustment time in sound crossings.
@@ -53,6 +55,7 @@ class Medium:
     cloud_trace: float = 0.
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
+    capture_lines: bool = field(default=False, kw_only=True)
     response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
@@ -133,6 +136,8 @@ class Medium:
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
         law = None if self.clouds is None else self.clouds.law
+        if self.capture_lines and not capture.enabled(law):
+            raise ValueError("capture_lines requires a cloud cooling path")
         if (not 0. <= self.slip_heat <= 1. or
                 (self.slip_heat and not capture.enabled(law))):
             raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")
@@ -230,6 +235,8 @@ def setup(model, net, radius, g, curve):
     if grains is not None:
         if curve is not None:
             raise ValueError("Use per-ion cooling to account for grain depletion")
+        if model.capture_lines and np.any(grains.nuclei[:, :2] != 0.):
+            raise ValueError("capture_lines requires undepleted hydrogen and helium")
         if (grains.nuclei.shape[-1] != len(net.nuclei)
                 or not np.array_equal(grains.photon, net.photon)):
             raise ValueError("Build the dust mixture for this plasma and photon grid")
@@ -262,7 +269,7 @@ def setup(model, net, radius, g, curve):
             collisions = ShockLoss(jnp.log10(theta), power)
     path = None
     if clouds is not None and capture.enabled(clouds.law):
-        path = capture.table(net, curve)
+        path = capture.table(net, curve, lines=model.capture_lines)
     return replace(model, dust=None), Setup(radius, grains, material, cie, collisions,
                                           capture=path)
 
