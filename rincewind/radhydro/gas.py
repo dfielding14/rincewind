@@ -1,4 +1,4 @@
-"""Euler flow and advected ionic fractions on spherical shells (cgs)."""
+"""Euler flow and advected ionic fractions in spherical shells or tubes (cgs)."""
 
 from typing import NamedTuple
 
@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .. import radial
+from ..geometry import Flared, Fluted, Tabulated
 from ..physics import GAMMA
 from ..riemann import primitive
 
@@ -18,16 +19,41 @@ class Grid(NamedTuple):
     phi: np.ndarray
     face_phi: np.ndarray
     source: np.ndarray
+    moment: np.ndarray | None = None
 
 
-def grid(edges, radius, potential=None):
+class Reservoir(NamedTuple):
+    """Accreting boundary states (rho, v, P) in cgs and outer ion fractions."""
+    inner: np.ndarray
+    outer: np.ndarray
+    ions: np.ndarray
+
+
+def tube_cells(x, geometry, xp):
+    """Area, volume, centroid and first moment of the wall force."""
+    a = geometry.area(x, xp)
+    v, first, _ = geometry.moments(x[:-1], x[1:], xp)
+    r = first/v
+    # Integrate (x-r) dA by parts, including cells spanning a throat.
+    moment = (x[1:]-r)*a[1:] + (r-x[:-1])*a[:-1] - v
+    return a, v, r, moment
+
+
+def grid(edges, radius, potential=None, *, geometry=None):
     """A volume-filling source of radius R, normalized on the modeled gas."""
     x = np.asarray(edges, float)
     if (x.ndim != 1 or len(x) < 3 or not np.isfinite(x).all()
             or not np.all(np.diff(x) > 0) or not 0 <= x[0] < radius <= x[-1]):
         raise ValueError("Need increasing shell radii [cm] bracketing the source")
-    r = np.asarray(radial.centers(x))
-    a, v = 4*np.pi*x**2, np.asarray(radial.volumes(x))
+    moment = None
+    if geometry is None:
+        r = np.asarray(radial.centers(x))
+        a, v = 4*np.pi*x**2, np.asarray(radial.volumes(x))
+    else:
+        if not isinstance(geometry, (Flared, Fluted, Tabulated)) or geometry.R != radius:
+            raise ValueError("Use a Flared, Fluted or Tabulated geometry with R equal to radius")
+        a, v, r, moment = tube_cells(x, geometry, np)
+    # All supported tubes have A proportional to r² inside the source.
     source = np.diff(np.minimum(x/radius, 1.)**3)
 
     def phi(r):
@@ -36,7 +62,7 @@ def grid(edges, radius, potential=None):
             raise ValueError("Need finite potential [erg/g] at the centers and faces")
         return y
 
-    return Grid(x, r, a, v, phi(r), phi(x), source/source.sum())
+    return Grid(x, r, a, v, phi(r), phi(x), source/source.sum(), moment)
 
 
 def primitive_gas(g, U):
@@ -46,23 +72,47 @@ def primitive_gas(g, U):
     return jnp.column_stack((primitive(state, GAMMA), u[:, 3]/u[:, 0]))
 
 
-def reconstruct(g, U):
-    """Face states and integrated pressure force for a spherical cell."""
+def sink_state(g, q, face):
+    """Extrapolate supersonic accretion to the sink using local power laws."""
+    # A flat extrapolation loses the geometric increase of rho |v| toward
+    # a small sink. Limit the first log slope with the next, and keep the
+    # same kinetic energy bound as the interior reconstruction.
+    x = q[:3, :3]
+    sound = jnp.sqrt(GAMMA*x[:, 2]/x[:, 0])
+    fast = jnp.all(x[:2, 1] < -sound[:2]) & (x[2, 1] < 0.)
+    y = jnp.where(fast, abs(x), 1.)
+    r = g.center[:3]
+    a, b = jnp.log(y[1:]/y[:-1])/jnp.log(r[1:]/r[:-1])[:, None]
+    slope = .5*(jnp.sign(a)+jnp.sign(b))*jnp.minimum(abs(a), 2*abs(b))
+    delta = slope*jnp.log(g.edge[0]/r[0])
+    # Cap the extrapolated mass flux per unit area at twice the cell value.
+    limit = .5*jnp.log(2.)
+    sink = x[0]*jnp.exp(jnp.clip(delta, -limit, limit))
+    dv = jnp.sqrt(2*x[0, 2]/((GAMMA-1)*x[0, 0]))
+    sink = sink.at[1].set(jnp.clip(sink[1], x[0, 1]-dv, x[0, 1]+dv))
+    return jnp.where(fast, sink, face)
+
+
+def reconstruct(g, U, reservoir=None):
+    """Face states and integrated pressure force in a cell."""
     q = primitive_gas(g, U)
     offset, dphi, balanced = radial.halo_offsets(q, g.phi, g.face_phi)
     left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
+    if reservoir is not None and len(q) >= 3:
+        left = left.at[0, :3].set(sink_state(g, q, left[0, :3]))
     # The integrated pressure force includes the first moment of the slope.
     # For hydrostatic cells the face offsets already include gravity.
     force = (g.area[1:]*(q[:, 2]+offset[1, :, 2])
              - g.area[:-1]*(q[:, 2]+offset[0, :, 2]))
-    force += dp*(2*g.volume-g.center*jnp.diff(g.area))
+    moment = 2*g.volume-g.center*jnp.diff(g.area) if g.moment is None else g.moment
+    force += dp*moment
     return left, right, force, q, dphi, balanced
 
 
-def fluxes(g, U):
-    left, right, force, q, dphi, balanced = reconstruct(g, U)
+def fluxes(g, U, reservoir=None):
+    left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir)
     F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
-                           g.face_phi, None)
+                           g.face_phi, reservoir)
     gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)
     # In a fast, cooling wind even a small gravity work error can consume
     # all the heat. Use the actual flux of potential energy where both
@@ -76,7 +126,7 @@ def fluxes(g, U):
     return F, force
 
 
-def advect(g, net, ions, mass, flow, dt):
+def advect(g, net, ions, mass, flow, dt, reservoir=None):
     """Reconstruct fractions at faces, normalizing each element separately."""
     x = ions/mass[:, None]
     gradient = jnp.diff(x, axis=0)/jnp.diff(g.center)[:, None]
@@ -94,27 +144,31 @@ def advect(g, net, ions, mass, flow, dt):
     # Fall back locally if this stage would exhaust an ion's inventory.
     safe = jnp.all(removed <= ions, axis=1, keepdims=True)
     lo, hi = jnp.where(safe, lo, x), jnp.where(safe, hi, x)
+    outer = hi[-1] if reservoir is None else reservoir.ions
     donor = jnp.where(flow[:, None] > 0., jnp.vstack((lo[0], hi)),
-                       jnp.vstack((lo, hi[-1])))
+                      jnp.vstack((lo, outer)))
     return donor*flow[:, None]
 
 
-def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None):
+def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None,
+         reservoir=None):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
     Ions hold shell mass times fraction within each element. The fifth
     budget entry tracks advected ionization potential energy. Inject mass
     at rest or comoving with the gas. 'power' specifies thermal injection.
+    With a reservoir, return separate signed exports at the inner and
+    outer faces. By default return their sum.
     """
     def stage(g, u, populations, original=None):
         if move is None:
             h, valid = g, True
-            F, force = fluxes(g, u)
+            F, force = fluxes(g, u, reservoir)
         else:
             h, F, force, valid = move(g, u, dt, original)
         source = g.source[:, None] * jnp.array([mass_rate, 0., power, mass_rate])
         source = source.at[:, 2].add(source[:, 0]*g.phi)
-        J = advect(g, net, populations, u[:, 0], F[:, 0], dt)
+        J = advect(g, net, populations, u[:, 0], F[:, 0], dt, reservoir)
         mix = populations/u[:, :1] if injected is None else injected
         j = source[:, :1]*mix
         s = source.at[:, 1].add(force)
@@ -126,7 +180,11 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
             boost = jnp.stack((momentum.sum(), kinetic.sum()))
             s = s.at[:, 1].add(momentum).at[:, 2].add(kinetic)
         added = jnp.append(s.sum(axis=0), j.sum(axis=0) @ net.binding)
-        escaped = jnp.append(F[-1]-F[0], (J[-1]-J[0]) @ net.binding)
+        if reservoir is None:
+            escaped = jnp.append(F[-1]-F[0], (J[-1]-J[0]) @ net.binding)
+        else:
+            escaped = jnp.stack((-jnp.append(F[0], J[0] @ net.binding),
+                                 jnp.append(F[-1], J[-1] @ net.binding)))
         return (h, valid, u + dt*(F[:-1]-F[1:]+s),
                 populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost)
 

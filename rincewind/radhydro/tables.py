@@ -27,6 +27,7 @@ class Plasma(NamedTuple):
     electrons: np.ndarray        # [ion] charge times weight
     binding: np.ndarray          # [ion] cumulative ionization cost times weight
     neutral_lines: tuple | None = None  # collider indices, target indices, loss coefficients
+    atomic_weight: np.ndarray | None = None  # mass per nucleus in hydrogen masses
 
 
 def checked(value, shape, label):
@@ -117,7 +118,7 @@ def plasma(rates, emission):
     return Plasma(knots, impact, alpha, sigma+double, double, power,
                   bands, energy*EV, from_tables(rates, charge, bare, threshold),
                   members, element, nuclei, number,
-                  number*charge, number*cost*EV, neutral_lines(rates, shape, Z))
+                  number*charge, number*cost*EV, neutral_lines(rates, shape, Z), weight)
 
 
 def hydrogen(edges=None):

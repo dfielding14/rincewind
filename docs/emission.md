@@ -29,19 +29,21 @@ The 1% fraction and dispersion illustrate the inputs. They carry no calibration 
 
 `Units` gives the length $\ell_0$, speed $u_0$ and mass $M_0$ of **one code unit**. In cgs the power unit is $L_0=M_0u_0^3/\ell_0$. In [halo runs](physics.md), $\ell_0=R_\star$, $u_0=v_{\rm circ}$ and $M_0=\ell_0^2u_0^3/\Lambda(T_{\rm vir})$ when the physical cooling coefficient multiplies **mass** density squared.
 
-Take gas density $\rho$, pressure $P$, shell volume $V$, bulk speeds $v_h,v_c$, cold mass $M$ and cloud temperature $T_c$ from the selected frame in code units. Set $T_h=P/\rho$ and let $G$ be the gross condensation rate from the chosen law. The component powers in erg/s are
+Take gas density $\rho$, thermal pressure $P$, shell volume $V$, bulk speeds $v_h,v_c$, cold mass $M$ and cloud temperature $T_c$ from the selected frame in code units. Set $T_h=P/\rho$ and let $G$ be the gross condensation rate from the chosen law. The component powers in erg/s are
 
 $$
 \begin{aligned}
-L_{\rm mix} &= f_m L_0 G\left[\frac{\gamma}{\gamma-1}(T_h-T_c)+\frac{(v_h-v_c)^2}{2}\right],\\
+L_{\rm mix} &= f_m L_0 G\left[\frac{\gamma}{\gamma-1}(T_h-T_c)+\frac{(v_h-v_c)^2}{2}+k\right],\\
 L_{\rm hot} &= f_h L_0 V\rho^2\Lambda(T_h),\\
-L_{\rm cold} &= j_c \ell_0^3 M T_c/P .
+L_{\rm cold} &= j_c \ell_0^3 M T_c/P_c .
 \end{aligned}
 $$
 
+Normally $k=0$ and $P_c=P$. In [winds with turbulent pressure](cascade.md), condensation radiates the specific turbulent energy $k$ carried by the condensing gas. The calculation of $G$ uses any saved wake parameters. With turbulent confinement enabled the cloud pressure is $P_c=P+2\rho k/3$.
+
 - `mix_fraction` ($f_m$, default 1) selects a share of the instantaneous mixing loss of [Fielding & Bryan (2022), §3](https://doi.org/10.3847/1538-4357/ac2f41). It can be positive even where condensation balances shredding. The archived `mix_radiated` is the time integral over all shells.
 - `hot_fraction` ($f_h$, default 0) selects a share of the diffuse cooling loss. It vanishes without cooling or at and below the table cutoff, with a relative tolerance of $10^{-10}$.
-- `cold_emissivity` ($j_c$, default 0) is power per **occupied cloud volume** in erg/s/cm³, integrated over all directions. For an emissivity proportional to density squared, evaluate it at internal cloud density $(P/T_c) M_0/\ell_0^3$. This is an additional source, such as photoionization. Fixed-temperature clouds have no separate radiative loss in the solver. Avoid counting mixing power again here.
+- `cold_emissivity` ($j_c$, default 0) is power per **occupied cloud volume** in erg/s/cm³, integrated over all directions. For an emissivity proportional to density squared, evaluate it at internal cloud density $(P_c/T_c) M_0/\ell_0^3$. This is an additional source, such as photoionization. Fixed-temperature clouds have no separate radiative loss in the solver. Avoid counting mixing power again here.
 
 Both fractions are in $[0,1]$ and refer to independent reservoirs. For several lines, keep their summed fractions within each reservoir below or equal to one. [Chen et al., §2 and Appendix A](https://arxiv.org/abs/2510.02443) illustrate how line fractions can depend on gas properties. For a worked example, use [ionized cloud surfaces](radiation-clouds.md) to [predict Hβ](balmer.md).
 

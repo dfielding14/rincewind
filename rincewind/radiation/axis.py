@@ -15,8 +15,11 @@ def _column(run, frame):
     # per volume in each class, hence radii, filling fractions and hits per cm.
     # Spherical shells give the point source its inverse-square dilution.
     scale = volumes(s.x) / s.volume
-    return dict(t=[s.time], edges=[s.x], q=[s.q], cloud_temperature=s.cloud_temperature,
-                cold_classes=[s.cold_U * scale[:, None]])
+    column = dict(t=[s.time], edges=[s.x], q=[s.q], cloud_temperature=s.cloud_temperature,
+                  cold_classes=[s.cold_U * scale[:, None]])
+    if run.get("cloud_confinement", False):
+        column.update(cloud_confinement=True, pressure_total=[s.cloud_pressure])
+    return column
 
 
 def axis_transmission(run, units, bins, stars, *, frame=-1, ionization="fixed", **options):

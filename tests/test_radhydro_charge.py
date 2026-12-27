@@ -19,6 +19,18 @@ def inputs():
 
 
 class Charges(unittest.TestCase):
+    def test_reactions_preserve_gas_phase_share_after_depletion(self):
+        rates = inputs()
+        rates["impact"][:, 2] = 1.
+        net = jax.device_put(plasma(rates, np.zeros((2, 5, 2))))
+        assert_allclose(net.atomic_weight, [1., 4.])
+        x = np.array([[1., 0., .4, 0., 0.], [1., 0., 0., 0., 0.]])
+        at = charge.interval(net.logT, np.full(2, 1.e4))
+        photo = charge.photo(net, np.zeros((2, 1)))
+        new = charge.advance(net, x, np.ones(2), at, photo, 1., depleted=True)
+        assert_allclose(new[0], [1., 0., .2, .2, 0.])
+        assert_allclose(new[1], x[1])
+
     def test_neutrals_cool_without_electrons(self):
         rates = inputs()
         # Two escaping lines, one excited by H and one by He.

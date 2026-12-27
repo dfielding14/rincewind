@@ -78,7 +78,7 @@ class _Wind:
                 or not 0 <= sigma_cl_kms < np.inf or not 0 <= b_turb_kms < np.inf):
             raise ValueError("Invalid abundance, composition or velocity width")
         h = X*units.mass_g / (1.e3*m_p*units.length_cm**2)
-        ion = 2*s.radius * s.q[:, 2] / s.cloud_temperature * h*abundance
+        ion = 2*s.radius * s.cloud_pressure / s.cloud_temperature * h*abundance
         b = np.sqrt(2*mu*m_p/(pair.line.atomic_mass*atomic_mass)
                     * s.cloud_temperature * units.velocity_kms**2 + b_turb_kms**2)
         tau = pair.line.strength * ion / (b*np.sqrt(np.pi))

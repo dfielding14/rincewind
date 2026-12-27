@@ -56,17 +56,20 @@ class Sizes:
 
     Each annulus is an (inner, outer) pair in units of the source radius.
     By default all classes share the Clouds launch interval.
+    resolve_velocity adds velocity bins within each sectional mass interval.
     """
 
     masses: tuple
     weights: tuple
     annuli: tuple | None = None
+    velocity_edges: tuple | None = None
 
     def __post_init__(self):
         for name in ("masses", "weights"):
             values = np.asarray(getattr(self, name), float)
-            if values.ndim != 1 or not values.size or not np.all((values > 0) & np.isfinite(values)):
-                raise ValueError(f"Cloud {name} must be a vector of finite positive numbers")
+            valid = values > 0 if name == "masses" else values >= 0
+            if values.ndim != 1 or not values.size or not np.all(valid & np.isfinite(values)):
+                raise ValueError("Require finite positive cloud masses and nonnegative weights")
             object.__setattr__(self, name, tuple(values.tolist()))
         if len(self.masses) != len(self.weights) or abs(sum(self.weights)-1.) > 1.e-12:
             raise ValueError("Supply one mass fraction per class, summing to one")
@@ -76,6 +79,39 @@ class Sizes:
                     or np.any(bounds[:, 0] <= 0.) or np.any(bounds[:, 1] <= bounds[:, 0])):
                 raise ValueError("Supply one finite launch annulus (0 < inner < outer) per class")
             object.__setattr__(self, "annuli", tuple(map(tuple, bounds.tolist())))
+        if self.velocity_edges is not None:
+            edges = np.asarray(self.velocity_edges, float)
+            if (edges.ndim != 1 or not edges.size or not np.isfinite(edges).all()
+                    or np.any(np.diff(edges) <= 0.)):
+                raise ValueError("Supply strictly increasing finite interior velocity edges")
+            object.__setattr__(self, "velocity_edges", tuple(edges.tolist()))
+            if (np.any(np.diff(self.pivots) <= 0.)
+                    or not np.array_equal(np.repeat(self.pivots, len(edges)+1), self.masses)):
+                raise ValueError("Repeat each increasing mass pivot once per velocity bin")
+
+    @property
+    def pivots(self):
+        """Sectional mass grid, in order of increasing mass."""
+        return self.masses[::1+len(self.velocity_edges or ())]
+
+    def resolve_velocity(self, edges, launch=0.):
+        """Split each mass interval at signed radial speeds, with open outer bins.
+
+        All launch weight goes to the interval containing launch. Edges
+        belong to the interval above them. Use the same units as Clouds.velocity.
+        """
+        if self.velocity_edges is not None:
+            raise ValueError("Velocity bins are already defined")
+        if not isfinite(launch):
+            raise ValueError("Launch speed must be finite")
+        edges = np.asarray(edges, float)
+        if edges.ndim != 1:
+            raise ValueError("Supply a vector of interior velocity edges")
+        bins = len(edges)+1
+        weights = np.zeros((len(self.masses), bins))
+        weights[:, np.searchsorted(edges, launch, side="right")] = self.weights
+        annuli = None if self.annuli is None else np.repeat(self.annuli, bins, axis=0)
+        return Sizes(np.repeat(self.masses, bins), weights.ravel(), annuli, edges)
 
     @property
     def mean(self):
@@ -158,18 +194,37 @@ class Clouds:
                 raise ValueError(f"Cloud {kind} must be a built-in name or a callable")
         if self.law is fb22:
             object.__setattr__(self, "law", "fb22")
-        if isinstance(self.mass, Sizes) and self.population != "fixed":
-            raise ValueError("Launch size classes require population='fixed'")
+        if self.stretching and not (self.sectional or self.population == "fixed"):
+            raise ValueError("Evolving area requires 'fixed' or a sectional population")
+        if self.sectional:
+            if not isinstance(self.mass, Sizes) or np.any(np.diff(self.mass.pivots) <= 0.):
+                raise ValueError("A sectional population needs strictly increasing mass pivots")
+        elif isinstance(self.mass, Sizes) and self.population != "fixed":
+            raise ValueError("Launch size classes require 'fixed' or a sectional population")
+        if self.mdot and isinstance(self.mass, Sizes) and self.mass.velocity_edges is not None:
+            edges = self.mass.velocity_edges
+            launch = np.searchsorted(edges, self.velocity, side="right")
+            if np.any(np.flatnonzero(self.mass.weights) % (len(edges)+1) != launch):
+                raise ValueError("Use resolve_velocity(edges, launch=velocity) for the launch speed")
         if isinstance(self.mass, Sizes) and self.mass.annuli is not None:
             if any(a < self.launch_inner or b > self.launch_outer for a, b in self.mass.annuli):
                 raise ValueError("Class annuli must lie within launch_inner and launch_outer")
+
+    @property
+    def sectional(self):
+        return getattr(self.population, "sectional", False)
+
+    @property
+    def stretching(self):
+        return getattr(self.law, "stretch", 0.) > 0.
 
     def classes(self):
         """Scalar-mass models for individual launch classes, in output order."""
         if not isinstance(self.mass, Sizes):
             return (self,)
         annuli = self.mass.annuli or ((self.launch_inner, self.launch_outer),)*len(self.mass.masses)
-        return tuple(replace(self, mass=m, mdot=self.mdot*w, launch_inner=a, launch_outer=b)
+        return tuple(replace(self, mass=m, mdot=self.mdot*w, launch_inner=a, launch_outer=b,
+                             population="fixed")
                      for m, w, (a, b) in zip(self.mass.masses, self.mass.weights, annuli))
 
     def metadata(self, *, checkpoint=False):
@@ -181,6 +236,8 @@ class Clouds:
             data.update(mass=self.mass.mean, masses=list(self.mass.masses), weights=list(self.mass.weights))
             if self.mass.annuli is not None:
                 data["annuli"] = [list(pair) for pair in self.mass.annuli]
+            if self.mass.velocity_edges is not None:
+                data["velocity_edges"] = list(self.mass.velocity_edges)
         for kind in _DEFAULTS:
             choice = data[kind]
             params = {}
@@ -203,10 +260,12 @@ class Clouds:
     def from_run(cls, run, *, law=None, population=None):
         """Restore a model from an archive. Supply any original user callbacks."""
         options = {f.name: float(run["cloud_"+f.name]) for f in fields(cls) if f.name not in _DEFAULTS}
-        if any(k in run for k in ("cloud_masses", "cloud_weights", "cloud_annuli", "cold_classes")):
+        if any(k in run for k in ("cloud_masses", "cloud_weights", "cloud_annuli",
+                                  "cloud_velocity_edges", "cold_classes")):
             if "cloud_masses" not in run or "cloud_weights" not in run:
                 raise ValueError("Archive has incomplete cloud size metadata")
-            options["mass"] = Sizes(run["cloud_masses"], run["cloud_weights"], run.get("cloud_annuli"))
+            options["mass"] = Sizes(run["cloud_masses"], run["cloud_weights"],
+                                    run.get("cloud_annuli"), run.get("cloud_velocity_edges"))
         legacy = not any(key in run for key in ("cloud_law", "cloud_law_params",
                                                 "cloud_population", "cloud_population_params"))
         for kind, choice in (("law", law), ("population", population)):
@@ -282,45 +341,97 @@ class Local(NamedTuple):
     volume: jax.Array | None
     position: jax.Array | None
     time: jax.Array | None
+    temperature: jax.Array
+    sigma: jax.Array
+    inv_cold: jax.Array | None
+    passive_hot: jax.Array | None
+    passive_cold: jax.Array | None
+    confining: jax.Array
+    temperature_ratio: jax.Array
+    shape: jax.Array
+    driving_length: jax.Array
 
 
-def local(q, C, model, cooling, *, volume=None, position=None, time=None):
-    """Pressure-equilibrium geometry. Empty shells have finite placeholder radii."""
+def sphere_measure(C):
+    """N m^(2/3) [g^(2/3)], proportional to sphere surface area at fixed density."""
+    M, N = C[..., 0], C[..., 4]
+    valid = (M > 0.) & (N > 0.)
+    m = jnp.where(valid, M, 1.)/jnp.where(valid, N, 1.)
+    return jnp.where(valid, M/jnp.cbrt(m), 0.)
+
+
+def local(q, C, model, cooling, *, volume=None, position=None, time=None,
+          temperature=None, fields=None, confining=None, surface=None):
+    """Pressure-confined spheres. The ambient thermal pressure is q[:, 2].
+
+    confining is the pressure inside each cloud, shared across bins (one
+    value per shell). It defaults to the ambient thermal pressure. The
+    diffuse mixed gas cools at the ambient thermal pressure in both cases.
+    Optional fields(s) supplies inverse times or rms speed.
+    """
     if isinstance(model.mass, Sizes):
-        raise ValueError("Use model.classes() and the corresponding cold_classes entry for local geometry")
-    if C.shape != (len(q), 5):
+        if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
+            raise ValueError("Supply cold_classes with shape (class, shell, 5) for a size spectrum")
+    elif C.shape[:-1] not in ((len(q),), (1, len(q))) or C.shape[-1] < 5:
         raise ValueError("Supply one (shell, 5) state per scalar cloud mass")
     rho, v, pressure = q[:, :3].T
-    M, momentum, _, wind, N = C.T
+    if confining is None:
+        confining = pressure
+    else:
+        confining = jnp.asarray(confining)
+        if jnp.iscomplexobj(confining) or confining.shape != pressure.shape:
+            raise ValueError("confining must give one real pressure per shell")
+        confining = jnp.where((confining > 0.) & jnp.isfinite(confining), confining, jnp.nan)
+    M, momentum, _, wind, N = jnp.moveaxis(C[..., :5], -1, 0)
     present = (M > 0) & (N > 0) & (pressure > 0) & (rho > 0)
+    T = model.temperature if temperature is None else jnp.where(present, temperature, model.temperature)
     # Use finite placeholder geometry for empty shells.
     safe = jnp.where(present, M, 1.)
     mass = safe / jnp.where(present, N, 1.)
-    rho_cl = jnp.where(present, pressure/model.temperature, 1.)
-    chi = rho_cl / jnp.where(present, rho, 1.)
+    rho_cl = jnp.where(present, confining/T, 1.)
+    rho_h = jnp.where(present, rho, 1.)
+    chi = rho_cl / rho_h
+    ratio = jnp.where(present, pressure/T, 1.) / rho_h
     root_chi = jnp.sqrt(chi)
     radius = jnp.cbrt((3/(4*jnp.pi))*mass/rho_cl)
-    active = present & (chi > 1.+TEMPERATURE_RTOL)
+    active = present & (ratio > 1.+TEMPERATURE_RTOL)
     slip = jnp.where(present, v - momentum/safe, 0.)
     speed = jnp.where(active, jnp.abs(slip), 0.)
     crossing = speed/radius
     tcc = jnp.where(speed > 0., root_chi/jnp.where(speed > 0., crossing, 1.), jnp.inf)
     drag = (3/8)*model.c_drag*M*slip*crossing/chi  # Eq. 21, N pi r_cl^2
 
-    # Eq. 29 uses Tmix = sqrt(T_hot T_cl) at the common pressure.
-    # The internal-energy cooling time (Eq. 16) has rho_mix/Tmix = rho/T_cl.
+    # Tmix = sqrt(T_hot T_cl). Assign the diffuse layer the ambient thermal
+    # pressure, so rho_mix/Tmix = rho/T_cl even with extra confinement.
     inv_cool = jnp.zeros_like(speed)
     if cooling is not None:
-        Tmix = model.temperature*root_chi
+        Tmix = T*jnp.sqrt(ratio)
         inv_cool = jnp.where(active & (Tmix > cooling.cutoff*(1.+TEMPERATURE_RTOL)),
-                             (GAMMA-1)*rho*cooling.rate_at(Tmix)/model.temperature, 0.)
+                             (GAMMA-1)*rho*cooling.rate_at(Tmix)/T, 0.)
     tcool = jnp.where(inv_cool > 0., 1./jnp.where(inv_cool > 0., inv_cool, 1.), jnp.inf)
     inv_mix = model.f_turb*crossing
     xi = jnp.where(inv_mix > 0., inv_cool/jnp.where(inv_mix > 0., inv_mix, 1.), 0.)
     zh = q[:, 3] if q.shape[1] > 3 else jnp.zeros_like(v)
-    return Local(M, N, mass, rho, pressure, v, momentum/safe, zh, wind/safe,
-                 radius, chi, slip, tcc, tcool, xi, inv_cool, inv_mix, drag,
-                 present, active, volume, position, time)
+    shape = jnp.ones_like(M)
+    if surface is not None:
+        area = _checked(surface, present)
+        shape = jnp.maximum(1., area/(safe/jnp.cbrt(mass)))
+    s = Local(M, N, mass, rho, pressure, v, momentum/safe, zh, wind/safe,
+              radius, chi, slip, tcc, tcool, xi, inv_cool, inv_mix, drag,
+              present, active, volume, position, time, jnp.broadcast_to(T, M.shape),
+              jnp.zeros_like(M), None, q[:, 4:] if q.shape[1] > 4 else None,
+              C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None,
+              confining, ratio, shape, jnp.zeros_like(M))
+    if fields is None:
+        return s
+    supplied = fields(s)
+    if set(supplied) - {"sigma", "inv_cool", "inv_mix", "inv_cold", "driving_length"}:
+        raise ValueError("Cloud fields must supply sigma, driving_length, inv_cool, inv_mix or inv_cold")
+    s = s._replace(**{key: _checked(jnp.broadcast_to(value, M.shape), active)
+                      for key, value in supplied.items()})
+    tcool = jnp.where(s.inv_cool > 0., 1./jnp.where(s.inv_cool > 0., s.inv_cool, 1.), jnp.inf)
+    xi = jnp.where(s.inv_mix > 0., s.inv_cool/jnp.where(s.inv_mix > 0., s.inv_mix, 1.), 0.)
+    return s._replace(tcool=tcool, xi=xi)
 
 
 def fb22(s, model, cooling):
@@ -339,6 +450,8 @@ def fb22(s, model, cooling):
 def _checked(value, mask, slip=None):
     """Flag invalid active rates with NaN so a compiled trial cannot commit them."""
     value = jnp.asarray(value)
+    if mask.ndim == 2 and mask.shape[0] == 1 and value.shape == mask.shape[1:]:
+        value = value[None, :]
     if jnp.iscomplexobj(value) or value.shape not in ((), mask.shape):
         raise ValueError("Cloud rates must be real scalars or arrays with one entry per shell")
     valid = value >= 0 if slip is None else (value == 0) | (jnp.sign(value) == jnp.sign(slip))
@@ -346,6 +459,16 @@ def _checked(value, mask, slip=None):
 
 
 def _rates(s, model, cooling):
+    if (isinstance(model.mass, Sizes) and callable(model.law)
+            and type(model.law) not in _registry("law").values()):
+        # User laws may depend on the injected mass and rate of each bin.
+        def evaluate(i, m):
+            row = s._replace(passive_hot=None)
+            row = jax.tree.map(lambda a: a[i] if jnp.ndim(a) >= 2 else a, row)
+            row = row._replace(passive_hot=s.passive_hot)
+            return _rates(row, m, cooling)
+        rows = [evaluate(i, m) for i, m in enumerate(model.classes())]
+        return jax.tree.map(lambda *x: jnp.stack(x), *rows)
     if isinstance(model.law, str):
         g, l, d = fb22(s, model, cooling)
     else:
@@ -366,25 +489,21 @@ def rates(q, C, model, cooling, **geometry):
     outputs have a leading class axis. Optional volume, position and time
     supply the mesh and clock to a custom law.
     """
-    if isinstance(model.mass, Sizes):
-        classes = model.classes()
-        if C.shape != (len(classes), len(q), 5):
-            raise ValueError("Supply cold_classes with shape (class, shell, 5) for a size spectrum")
-        # FB22 depends on current M/N. User laws may also read the launch mass or rate.
-        if model.law == "fb22":
-            return jax.vmap(lambda c: rates(q, c, classes[0], cooling, **geometry))(C)
-        rows = [rates(q, c, m, cooling, **geometry) for c, m in zip(C, classes)]
-        return jax.tree.map(lambda *x: jnp.stack(x), *rows)
     return _rates(local(q, C, model, cooling, **geometry), model, cooling)
 
 
 def coupled_rates(q, C, model, cooling, **geometry):
     """Evaluate both mass exchange and count changes with the same geometry."""
-    if isinstance(model.mass, Sizes):
-        zero = jnp.zeros_like(C[..., 0])
-        return rates(q, C, model, cooling, **geometry), Counts(zero, zero, zero)
-    s = local(q, C, model, cooling, **geometry)
-    if isinstance(model.population, str):
+    return _coupled(local(q, C, model, cooling, **geometry), model, cooling)
+
+
+def _coupled(s, model, cooling):
+    if model.sectional:
+        from .kinetic import hazards
+        split, partner = hazards(s, model, cooling)
+        merge = partner.sum(1)
+        counts = Counts(split*s.N, .5*merge*s.N, split+merge)
+    elif isinstance(model.population, str):
         zero = jnp.zeros_like(s.M)
         counts = Counts(zero, zero, zero)
     else:
@@ -392,4 +511,8 @@ def coupled_rates(q, C, model, cooling, **geometry):
         if type(raw) not in (tuple, Counts) or len(raw) not in (2, 3):
             raise ValueError("Cloud population must return Counts(fragment, coagulate)")
         counts = Counts(*(_checked(value, s.present) for value in Counts(*raw)))
-    return _rates(s, model, cooling), counts
+    r = _rates(s, model, cooling)
+    if model.stretching:
+        drive = model.law.stretch_rate(s, r.grow, r.loss)
+        counts = counts._replace(frequency=jnp.maximum(counts.frequency, drive/s.shape))
+    return r, counts
