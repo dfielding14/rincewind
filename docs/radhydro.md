@@ -50,7 +50,7 @@ See the [six winds and their oxygen columns](sarkar.md) for the numerical compar
 
 ## Density, gravity and the source
 
-Give `Wind` edges in cm and a source radius within the grid. Emission and injection are uniform per volume inside that radius, normalized to the specified totals. Put a cell face at the source edge. The gas reflects at the inner face and has zero-gradient outflow at the outer face. Radiation crosses any empty central cavity. A function `potential(r)` supplies static gravitational potential energy per gram on both cells and faces. Subtracting a large constant from the potential helps recover the pressure of cold fast gas accurately.
+Give `Wind` edges in cm and a source radius within the grid. Emission and injection are uniform per volume inside that radius, normalized to the specified totals. Put a cell face at the source edge. By default the gas reflects at the inner face and has zero-gradient outflow at the outer face. To supply fresh halo gas and accrete through the inner face, [set up a cooling flow](halo-accretion.md). Radiation crosses any empty central cavity. A function `potential(r)` supplies static gravitational potential energy per gram on both cells and faces. Choose the zero point to keep the magnitude of the potential small in cold, fast gas.
 
 | Argument | Units and shape |
 |---|---|
@@ -59,6 +59,7 @@ Give `Wind` edges in cm and a source radius within the grid. Emission and inject
 | `photons` | Stars [photons/s] in each group. Shape `(groups,)` or `(ages, groups)` |
 | `background` | Incoming isotropic photon intensity [cm⁻² s⁻¹ sr⁻¹] in each group |
 | `injected` | Ion fractions of ejecta. Defaults to the local mixture |
+| `reservoir` | Gas profile function or `Reservoir(inner, outer, ions)`. Enables an inner sink and outer gas supply |
 | `screen` | Optional stationary absorption coefficient [cm⁻¹] with shape `(shells, groups)` |
 
 Source histories are piecewise linear and constant beyond the first and last ages. Steps end at history knots. A scalar photon rate is repeated in **every** group. Initial hydrogen density $n_{\rm H}$ [cm⁻³], temperature [K] and radial velocity [cm/s] may each vary by shell. Supply `ions` to prescribe initial ionic fractions. Otherwise the initial state balances electron impact, recombination and the unattenuated background at the chosen temperature. Stars, wind light and charge exchange enter on the first step.
@@ -240,6 +241,7 @@ Use `wind.residuals(state)` to check mass, radial momentum, wind mass, energy an
 | `U` per shell | Mass, radial momentum, gas energy including gravity, mass from the wind |
 | `ions` per shell | Shell mass times each element's ionic fractions. Multiply by `plasma.weight` for ion counts |
 | `initial`, `source`, `out` | Totals with the same entries as `U` and a fifth entry for ionization energy. The momentum source includes pressure geometry and gravity |
+| `boundary` | With a reservoir, signed exports through the inner and outer face, in the same order as `out`. Otherwise `None` |
 | `energy` | Radiation emitted, radiation absorbed by wind gas, radial impulse, kinetic work of that impulse, ionization energy assigned in equilibrium |
 | `floor_heat` | Heat supplied by the optional temperature floor [erg], recorded separately from the stars and photons |
 | `photons` per group | Incident plus stellar, wind photons transported, absorbed in wind gas, escaping |
