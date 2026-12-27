@@ -61,7 +61,11 @@ Yes, in a spherical wind with the default cloud law. Use the [executable test](.
 | 0.0015 | 0.46170 | 0.46501 | 0.47003 | +1.08% | +0.97% |
 | 0.0018 | 0.53672 | 0.53955 | 0.57335 | +6.26% | +6.15% |
 
-The effect compares the two wake columns. To see why its sign changes, write $\lambda=1/t_{\rm mix}$, $\xi=t_{\rm mix}/t_{\rm cool}$. At equal area factors the net growth is proportional to $\lambda(\xi^\alpha-1)$, with $\alpha=1/2$ below $\xi=1$ and $1/4$ above. At fixed gas state and cloud geometry, increasing $\lambda$ helps only when $(1-\alpha)\xi^\alpha>1$, or $\xi>(4/3)^4\simeq3.16$. There is a range $1<\xi<3.16$ where the cloud grows and stronger stirring **reduces** its growth. In the slowest cooling case the flow crosses $\xi=3.16$ at $5.64R$. In the fastest it crosses at $2.67R$. The integrated response also depends on changes to the slip, pressure and cloud mass.
+![Mixing speed, cooling efficiency, cold mass flux and its response to stirring in three cooling regimes](figures/cascade-cooling.png)
+
+An increase in mixing speed (a) changes the ratio of mixing to cooling time (b) and the cold mass flux (c). Panel (d) compares the two wake columns. The annulus is shaded. Symbols sample the time-dependent solution and lines show the steady flow.
+
+To see why the effect changes sign, write $\lambda=1/t_{\rm mix}$, $\xi=t_{\rm mix}/t_{\rm cool}$. At equal area factors the net growth is proportional to $\lambda(\xi^\alpha-1)$, with $\alpha=1/2$ below $\xi=1$ and $1/4$ above. At fixed gas state and cloud geometry, increasing $\lambda$ helps only when $(1-\alpha)\xi^\alpha>1$, or $\xi>(4/3)^4\simeq3.16$. There is a range $1<\xi<3.16$ where the cloud grows and stronger stirring **reduces** its growth. In the slowest cooling case the flow crosses $\xi=3.16$ at $5.64R$. In the fastest it crosses at $2.67R$. The integrated response also depends on changes to the slip, pressure and cloud mass.
 
 The steady comparison integrates hot mass, momentum and energy fluxes and cold mass and momentum fluxes along the supersonic branch. An independent way to include work is to define $F=r^2\rho v$, $a=(r^2v)^{1/3}$, and solve
 
@@ -73,5 +77,9 @@ $$
 Here $J$ is wake power and $D$ is energy lost from eddies to heat and condensation, both per radius and solid angle. Both fluxes vanish at $2R$. For the middle row with stirring, doubling the grid from 128 to 2,048 cells gives escaping rates 0.47469, 0.47305, 0.47127, 0.47003 and 0.46934, approaching the steady value 0.46862. Mean dispersion error outside the launch zone falls from 3.74% to 0.25%.
 
 At 1,024 cells the wakes in that run receive 2.49% of the stellar power and dissipate 2.34% as heat. The peak $P_k/P$ is 2.64%. In the steady calculation shedding supplies 97.6% of the wake power. This result is sensitive to `shed_fraction`. Single-velocity averaging of the cold stream also costs 1.29% of the stellar power, including the adjustment of fresh clouds to the moving stream. The largest cloud filling factor across the three cases is 4.43%.
+
+![Predicted velocity dispersion, turbulent pressure, driving length and change in cold flux for different sources and rates of decay](figures/cascade-wake.png)
+
+These comparisons use $A=0.0015$. In (d) the reference is now the wind with **no wake**. Setting `shed_fraction=0` lowers the peak dispersion from $0.065 v_*$ to $0.017 v_*$. Keeping both energy sources and changing `decay=0.5, growth=1` raises the peak to $0.101 v_*$. The growing scales in (c) exceed the size of the clouds that produced them. These choices of efficiency and decay are hypotheses.
 
 With `mixing=0.33`, the escaping rate changes by less than 0.001% at 1,024 cells. Both $K$ and cold mass are exactly zero inside the aligned injection boundary at $2R$. Gas variables exhibit small upstream changes. The largest final relative difference in hot density, velocity or thermal pressure from the cloud-only control is $1.1\times10^{-5}$ inside $2R$ and below $6\times10^{-14}$ inside $1.75R$.
