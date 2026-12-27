@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from .. import flux_memory
 from ..physics import GAMMA
-from . import coupling, gas, material, multifluid, rays, reactions, tube
+from . import coupling, gas, material, multifluid, occupied, rays, reactions, tube
 
 
 @dataclass(frozen=True)
@@ -101,7 +101,8 @@ def trial(p, opt, s, dt):
     if layer is not None:
         i = len(p.mesh.hot) + 1
         layer = g.edge[i:i+len(layer)]
-    rho, _, pressure, wind = gas.primitive_gas(g, U).T
+    proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement)
+    rho, _, pressure, wind = gas.primitive_gas(g, proxy).T
     good &= jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
     x = ions/U[:, :1]
     good &= jnp.all(x >= -1.e-14)
@@ -140,7 +141,8 @@ def trial(p, opt, s, dt):
     good &= s.time+dt > s.time
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
-    good &= jnp.all(gas.primitive_gas(g, U)[:, 2] > 0.)
+    proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement)
+    good &= jnp.all(gas.primitive_gas(g, proxy)[:, 2] > 0.)
     # Near thermal balance, taking the full ratio can alternate between
     # doubling the step and rejecting it. Dampen the response in log dt.
     ratio = .85*opt.change/jnp.maximum(change, 1.e-30)
@@ -168,11 +170,16 @@ def integrate(p, opt, start, stop, limit):
             p.mesh, s.contact_radius, s.layer_edges, geometry=opt.geometry)
         width = jnp.diff(g.edge)
         shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
-        rho, velocity, pressure, _ = gas.primitive_gas(g, s.U).T
+        H = None
+        proxy = s.U
+        if s.medium is not None and opt.medium.displacement:
+            H = occupied.enthalpy(g, s.medium.cold).sum(0)
+            proxy = proxy.at[:, 2].add(H)
+        rho, velocity, pressure, _ = gas.primitive_gas(g, proxy).T
         relative = abs(velocity)
         w = jnp.zeros_like(g.edge)
         if p.mesh is not None:
-            w = material.speeds(p.mesh, g, s.U)
+            w = material.speeds(p.mesh, g, proxy, H)
             relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
         sound = jnp.sqrt(GAMMA*pressure/rho)
         if s.medium is not None and s.medium.J.shape[1]:

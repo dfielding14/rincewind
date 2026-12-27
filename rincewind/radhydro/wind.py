@@ -10,7 +10,7 @@ import numpy as np
 from .. import cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, gas, grain_budget, rays, material, matter, medium as components
+from . import charge, gas, grain_budget, rays, material, matter, medium as components, occupied
 from .advance import Inputs, Options, State, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -291,7 +291,10 @@ class Wind:
         a per-cell flux ratio and a flag for clipping at the current state.
         """
         net, g = self.inputs.plasma, self.grid(state)
-        rho, v, p, tracer = gas.primitive_gas(g, state.U).T
+        U = state.U
+        if state.medium is not None:
+            g, U = occupied.intrinsic(g, U, state.medium.cold, self.options.medium.displacement)
+        rho, v, p, tracer = gas.primitive_gas(g, U).T
         x = state.ions/state.U[:, :1]
         other = {}
         if state.medium is not None:
@@ -317,6 +320,19 @@ class Wind:
             raise ValueError("Supply a Medium to follow more than one reservoir")
         return components.profile(self.inputs, self.options.medium, self.grid(state), state)
 
+    def pressure_modes(self, state, wavelength):
+        """Local complex phase speeds [cm/s] in the displacement model.
+
+        Supply wavelengths in cm. Each shell has two modes per occupied
+        stream, including diffuse gas. Multiply imaginary speeds by
+        2π/wavelength for growth rates [1/s]. See docs/displacement.md.
+        """
+        model = self.options.medium
+        if model is None or model.displacement is None:
+            raise ValueError("Pressure modes require Displacement")
+        return occupied.modes(self.grid(state), state.U, state.medium.cold,
+                              model.displacement.viscosity, wavelength)
+
     def transfers(self, state):
         """Cumulative mass, number and energy transfers in the optional medium.
 
@@ -326,6 +342,8 @@ class Wind:
         if state.medium is None:
             return {}
         result = dict(zip(components.accounts(state.medium.cloud_K), np.asarray(state.medium.totals)))
+        if state.medium.viscous_heat is not None:
+            result["viscous_heat"] = np.asarray(state.medium.viscous_heat)
         if state.medium.stripped is not None:
             for name, values in zip(components.Budget._fields, np.asarray(state.medium.stripped)):
                 result["parcel_"+name] = values
@@ -422,7 +440,8 @@ class Wind:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
             if self.options.medium is not None:
                 model = self.options.medium
-                optional = dict(cloud_K=model.internal, stripped=model.stripped)
+                optional = dict(cloud_K=model.internal, stripped=model.stripped,
+                                viscous_heat=model.displacement)
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

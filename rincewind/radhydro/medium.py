@@ -13,7 +13,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, grain_budget, matter
+from . import capture, charge, coupling, grain_budget, matter, occupied
 from .stripped import Budget, StrippedGas
 
 
@@ -29,6 +29,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
+    displacement gives gas and clouds complementary volumes at common
+    pressure and requires an effective viscosity in cm²/s.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -52,8 +54,18 @@ class Medium:
     skin_heat: float = 0.
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
+    displacement: occupied.Displacement | None = None
 
     def __post_init__(self):
+        if self.displacement is not None:
+            if not isinstance(self.displacement, occupied.Displacement):
+                raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
+            if getattr(self, "response", None) is not None:
+                raise ValueError("Displacement requires instantaneous cloud pressure equilibrium")
+            if self.clouds is None or self.turbulence is not None or self.exchange_depth != 1.:
+                raise ValueError("Displacement requires whole clouds without a diffuse Cascade")
+            if self.clouds.population != "fixed" or self.clouds.law != "fb22":
+                raise ValueError("Displacement supports fixed streams with FB22 or StrippedGas")
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:
@@ -179,6 +191,7 @@ class Components(NamedTuple):
     J: jax.Array            # signed turbulent flux moments, zero columns if disabled
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
     stripped: jax.Array | None = None  # cumulative transfers by parent
+    viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
 
 
 def record(medium, **values):
@@ -303,9 +316,16 @@ def initial(p, model, U, populations, T, cloud, eddies):
         extra = record(extra, internal_seed=Kcloud)
     if model.stripped is not None:
         extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), len(classes)//2)))
+    if model.displacement:
+        U, diffuse = occupied.release(g, U, C)
+        if np.any(diffuse <= 0.):
+            raise ValueError("Initial clouds occupy more than the available volume")
+        ions = ions*diffuse[:, None]
+        extra = extra._replace(grains=extra.grains*diffuse[:, None],
+                               viscous_heat=jnp.zeros(1+len(C)))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
-    a = matter.phases(g, U, ions, extra, model.layers)
+    a = matter.phases(g, U, ions, extra, model.layers, model.displacement)
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
         raise ValueError("Initial clouds occupy more than the available volume")
@@ -316,7 +336,7 @@ def initial(p, model, U, populations, T, cloud, eddies):
 def profile(p, model, g, s):
     """Layer properties. Values of T and density in empty layers are undefined."""
     net = p.plasma
-    a = matter.phases(g, s.U, s.ions, s.medium, model.layers)
+    a = matter.phases(g, s.U, s.ions, s.medium, model.layers, model.displacement)
     volume, radius = matter.cloud_volumes(a, s.medium, model.layers)
     x = matter.fractions(net, a)
     ne, T = matter.thermal(net, a, x)

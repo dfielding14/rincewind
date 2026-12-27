@@ -8,9 +8,9 @@ import jax
 import jax.numpy as jnp
 
 from .. import cascade, cold_flow
-from ..clouds import Exchange, Sizes
+from ..clouds import Exchange, Sizes, TEMPERATURE_RTOL
 from ..physics import GAMMA
-from . import matter
+from . import matter, occupied
 
 
 @dataclass(frozen=True)
@@ -117,7 +117,8 @@ def _rates(g, model, state, hh):
         k = cascade.energy(KL)/U[:, 0]
         length = cascade.cloud_length(KL, _safe(radius))
         mix = model.wake.mixing(_safe(radius), mix, k, length)
-    supply = jnp.where(chi[:n] > 1., 3.*m[:n]*mix[:n]/chi[:n], 0.)
+    tolerance = TEMPERATURE_RTOL if model.displacement else 0.
+    supply = jnp.where(chi[:n] > 1.+tolerance, 3.*m[:n]*mix[:n]/chi[:n], 0.)
     strip = clouds.f_mix*supply*jnp.sqrt(chi[:n])
     hot = clouds.f_cool*supply
 
@@ -140,8 +141,9 @@ def _stage(g, model, state, dt, track):
     M = U[:, 0]
     v = U[:, 1]/M
     mechanical = g.phi + .5*v*v
-    hh = GAMMA*(U[:, 2]/M - mechanical)
-    strip, hot, back, escape, radius = _rates(g, model, state, hh)
+    diffuse, donor = occupied.intrinsic(g, U, C, model.displacement)
+    hh = GAMMA*(donor[:, 2]/M - mechanical)
+    strip, hot, back, escape, radius = _rates(diffuse, model, state, hh)
     # The solver retries when peak exceeds step_fraction. Keep the trial
     # states positive so even a rejected step can pass through chemistry.
     parents, parcels = jnp.split(jnp.asarray(model.clouds.mass.masses)[:, None], 2)
@@ -156,6 +158,12 @@ def _stage(g, model, state, dt, track):
     rates = (hot+escape).sum(0)/M
     rates = jnp.maximum(rates, GAMMA*hot.sum(0)/M+heat.sum(0)/thermal)
     rates = jnp.maximum(rates, law.stirring*energy.sum(0)/(M*hh/GAMMA))
+    if model.displacement:
+        # Residual slip heats the new stream and raises the common pressure.
+        w = cold_flow.velocity(tail)
+        mixed = .5*((strip+back)*(cold_flow.velocity(core)-w)**2 + hot*(v-w)**2)
+        source = jnp.where(tail[..., 0] > 0., mixed, energy)
+        rates = jnp.maximum(rates, source.sum(0)/thermal)
     peak = dt*jnp.maximum(rate.max(), rates.max())
     limit = dt/jnp.maximum(2.*peak, 1.)
     strip, hot, back, escape = (limit*x for x in (strip, hot, back, escape))
@@ -224,6 +232,10 @@ def _finish(g, model, state, book):
     small = (core[..., 4] > 0.) & (core[..., 0] <= threshold)
     piece = jnp.where(small[..., None], core, 0.)
     born = piece[..., 0]/parcels
+    if model.displacement:
+        work = occupied.merge_work(g, state.hot, state.cold, piece, tail)
+        state = state._replace(hot=state.hot.at[:, 2].add(work.sum(0)))
+        tail = tail.at[..., 2].add(-work)
     tail = tail + piece.at[..., 4].set(born)
     C = _heat(g, jnp.concatenate((core-piece, tail)), model.layers)
     K = state.cloud_K

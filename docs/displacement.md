@@ -1,0 +1,106 @@
+# When clouds take up space
+
+Try moving some wind gas into a separate stream without changing its velocity, entropy or composition. The pressure in a closed cell should stay the same. The dilute approximation in the [coupled wind solver](radiating-clouds.md) assigns the full cell volume to diffuse gas and stores cloud enthalpy separately. As the cloud filling fraction grows from $f_1$ to $f_2$, that approximation gives $P_2/P_1=(1+\gamma f_1)/(1+\gamma f_2)$ in this experiment. The error persists even with arbitrarily short timesteps.
+
+`Displacement` is an **experimental** option that gives the streams and the wind complementary volumes. It also requires an effective viscosity for all phases. Without such a stress the equations can amplify short waves arbitrarily fast when the phases drift. The viscosity is an uncalibrated input with units of cm²/s. Try several values at fixed resolution, then refine the grid at fixed viscosity.
+
+## Try a moving wind
+
+```python
+import numpy as np
+from rincewind import radhydro as rh
+from rincewind.clouds import Clouds, Sizes
+
+R = 3.e18
+size = Sizes([1.e29, 3.e28], [1., 0.])  # parent and detached parcel masses [g]
+gas = rh.Medium(clouds=Clouds(0., 0., size, 8.e11), implicit=True,
+                stripped=rh.StrippedGas(capture=.5),
+                displacement=rh.Displacement(viscosity=1.e25))
+wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(),
+               medium=gas, material_face=4, photons=1.e43)
+seed = rh.CloudSeed([[1.e-24], [0.]], velocity=1.e6, temperature=1.e4)
+start = wind.initial(.1, 1.e6, 4.e7, ions=[0., 1.], clouds=seed)
+s = wind.advance(start, 1.e9)
+
+a = wind.phases(s)
+volume = (a["mass"]/a["density"]).sum(1)
+np.testing.assert_allclose(volume, wind.grid(s).volume)
+print("Largest filling fraction", s.medium.peak_filling)
+print("Viscous heat per stream [erg]", wind.transfers(s)["viscous_heat"])
+speeds = wind.pressure_modes(s, wavelength=R)
+growth = max(0., max(z.imag.max() for z in speeds)) * 2*np.pi/R
+print("Fastest local growth rate at that wavelength [1/s]", growth)
+```
+
+The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. At the same initial hydrogen density and temperature, a cell seeded with clouds contains less diffuse mass when displacement is enabled. To compare two runs, specify whether you are matching their pressure or their mass. Start each run with the desired volume assumption.
+
+This option supports independent FB22 classes and [stripped streams](stripped-gas.md), whole-cloud exchange, layers, internal motions, grains, and fixed or moving cells. It excludes diffuse turbulent eddies, delayed cloud pressure response, surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model.
+
+## Which energy is conserved?
+
+Let $E_h$ be the physical diffuse energy including gravity and bulk kinetic energy. Write $H=\sum_i H_i$ for cloud enthalpy, $\beta=(\gamma-1)/\gamma$, and $K_h=M_h u_h^2/2$. With displacement, the diffuse energy column in `s.U` stores $B=E_h-PV_c$. For a cell of volume $V$,
+
+$$
+P=\frac{\gamma-1}{V}(B-K_h-M_h\Phi+H), \qquad
+V_c=\frac{\beta H}{P}, \qquad
+E_h=B+\beta H, \qquad \rho_h=\frac{M_h}{V-V_c}.
+$$
+
+Adding the stream energies to $B$ counts each phase's **internal** energy exactly once. The pressure-supporting part sums to $PV/(\gamma-1)$. In the dilute model this sum is $PV(1+\gamma f)/(\gamma-1)$, which gives the pressure error in the opening example. Charge populations still account for ionization energy separately. Reactions use intrinsic densities. Opacity on the wind grid uses the absorbing area per full cell volume.
+
+Consider comoving gas condensing onto a colder stream at a rate $\dot M$. If the diffuse and cold specific enthalpies are $h_h$ and $h_c$, prompt cooling removes $(h_h-h_c)\dot M$. At fixed volume, this gives $\dot P=-(\gamma-1)(h_h-h_c)\dot M/V$. Once $h_h=h_c$, the net cooling vanishes and exchange alone leaves the pressure unchanged. A detached stream can also retain and radiate its own heat.
+
+The energy flux per unit area of the diffuse gas through a face moving at $w$ is $(B/V)(u_h-w)+Pu_h$. Each stream transports its own enthalpy plus mechanical energy. Its pressure force is $-V_i\nabla P$, and the change in its energy from pressure at a fixed radius is $V_i\,\partial_tP$. The gas receives the opposite transfers. The code solves the ordinary Euler flux problem with pressure calculated from $B+H$, then subtracts the displaced enthalpy flux. Clouds use first-order spatial transport. Check `stream_loss` and `gravity_error`, especially at stream crossings.
+
+A pressure change scales an adiabatic stream's enthalpy by $z=(P_2/P_1)^\beta$. In a fixed-mass heat update, let $p=P_2/P_1$ and $Q_i$ be the heat deposited into phase $i$. Integrating $dH_i=dQ_i+\beta H_i\,dP/P$ for constant heating rates gives
+
+$$
+H_{i,2}=zH_{i,1}+\gamma\frac{p-z}{p-1}Q_i .
+$$
+
+The heat coefficient tends to one at $p=1$. This preserves the adiabat of every unheated phase. If a temperature floor is active, the solver finds the extra heat required at the **final** common pressure and includes it in `s.floor_heat`. Reaction rates and reversible work are solved in separate steps. Reduce the step targets to check sensitivity during rapid heating or cooling.
+
+## Check an expanding sphere
+
+Let the wind and clouds expand together with $u=r/(t+t_0)$, uniform pressure and no sources, cooling or exchange. For $a=1+t/t_0$ the intrinsic densities fall as $a^{-3}$ and the pressure as $a^{-3\gamma}$. The filling fraction should stay constant. This is a [test of the coupled solver](../tests/test_displacement.py).
+
+The dilute model predicts a different result even with exact integration. Its gas pressure obeys $[1+(\gamma-1)f]\,d\ln P=-3\gamma\,d\ln a$, since the expanding clouds also give reversible work to diffuse gas occupying the full volume. Setting $y=a^3(P/P_0)^{1/\gamma}$ gives $f=f_0/y$ and
+
+$$
+y+b\ln y=1+3b\ln a, \qquad b=(\gamma-1)f_0.
+$$
+
+For $f_0=0.20$ and $a=1.18$, the dilute pressure exceeds the common adiabatic pressure by $y^\gamma-1=9.96\%$. The stress below vanishes in this analytic flow, so the test isolates the pressure and volume terms.
+
+## Why require viscosity?
+
+Write $\alpha_i=V_i/V$ and $a_i^2=\gamma P\alpha_i/\rho_i$, including the diffuse phase. Linearize a uniform, adiabatic flow without exchange. At equal speeds the pressure wave travels at $c=(\sum_i a_i^2)^{1/2}$ relative to the flow. At unequal speeds its inviscid phase speeds $\lambda$ satisfy
+
+$$
+1=\sum_i\frac{a_i^2}{(\lambda-u_i)^2}.
+$$
+
+For two phases, two roots become complex when
+$0<|u_1-u_2|<(a_1^{2/3}+a_2^{2/3})^{3/2}$.
+Growth then increases without bound with wavenumber. Finite cells can hide this instability.
+
+Here a radial stress smooths the *mean velocities* of each phase. With tube area $A$ the strain is $D_i=\sqrt{A}\,\partial_r(u_i/\sqrt{A})$. It vanishes for uniform motion in a cylinder and for $u_i\propto r$ in a sphere. The stress is $\nu (M_i/V)D_i$. The backward Euler step has insulated ends, includes the geometric impulse from this stress, and returns dissipated kinetic energy as heat. `viscous_heat` starts with the diffuse phase, followed by one value per cloud stream.
+
+For disturbances proportional to $\exp[ik(r-\lambda t)]$, the local uniform-flow equation becomes
+
+$$
+1=\sum_i\frac{a_i^2}{(\lambda-u_i)(\lambda-u_i+i\nu k)}.
+$$
+
+`wind.pressure_modes` gives the complex phase speeds of all occupied streams for $k=2\pi/\text{wavelength}$. Positive $k\,\mathrm{Im}\,\lambda$ means growth. The local growth rate is bounded by $c^2/(4\nu)$, independently of $k$. To see the bound, write the linear velocity and mass perturbations in variables where the pressure coupling is the projection $aa^\mathsf{T}/c^2$. With $x_i=(\alpha_i/a_i)\,\delta M_i/M_i$ and $y_i=(\alpha_i/a_i)\,\delta u_i/c$, the quadratic norm $Y=\|x\|^2+\|y\|^2$ obeys
+
+$$
+\frac12\dot Y\le |k|c\|x\|\|y\|-\nu k^2\|y\|^2
+\le\frac{c^2}{4\nu}Y .
+$$
+
+This is a linear bound about uniform states. Some wavelengths can still grow. The mode calculation omits gravity, cooling, radiation, sources and drag. Compare $\nu/c$ with the cell width and check growth over a range of resolved wavelengths. First-order stream transport can substantially damp even waves spanning dozens of cells. A single coarse wind calculation cannot validate an assumed cloud stress.
+
+The equations are related to [compressible two-fluid models with one pressure](https://www.sciencedirect.com/science/article/pii/S1007570411002553). [Buist and collaborators](https://ir.cwi.nl/pub/33617/33617.pdf) discuss diffusion, energy and instability in stratified incompressible flows. Neither reference calibrates $\nu$ for galactic winds.
+
+Instantaneous pressure equilibrium, isolated spherical cloud optics and the prescribed interaction laws still require independent checks, especially at large filling or long sound-crossing times. Use `rh.cloud_checks(wind, s, previous=start)` to compare the required pressure-driven surface speed with the cloud sound speed. Achieving volume and energy balance does not establish the accuracy of these other assumptions.

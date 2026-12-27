@@ -275,6 +275,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
             return cloud_skin.thermal(skin, C, g, l)
 
     geom = dict(geom)
+    cell = geom.pop("cell_volume", None)
     K = geom.get("cloud_K")
     credit = None
     if K is not None:
@@ -303,7 +304,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
                   and (model.law == "fb22" or type(model.law) in
                        (Dutta25, FB22Net, MixingParcel, TurbulentInterface)))
     growth = callable(model.law) or (cooling is not None and model.f_cool > 0. and model.f_turb > 0.)
-    equilibrate = (pure_table or isinstance(r, RadiatingRates)
+    equilibrate = cell is None and (pure_table or isinstance(r, RadiatingRates)
                    or fields is not None or wake is not None or
                    growth and (variable or cooling is None or T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)))
     used = f = jnp.ones_like(Mh)
@@ -343,6 +344,21 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         geom["cloud_K"] = remaining
     qm = jnp.column_stack((rho*(hm/Mh), vh-_sum_classes(l*slip+d)/Mh,
                            p+(GAMMA-1)*_sum_classes(heat)/geom["volume"], zh-_sum_classes(l*(zh-zc))/Mh))
+    if cell is not None:
+        # Evaluate the same midpoint law at the changed common pressure
+        # and diffuse volume. A comoving withdrawal at matched enthalpy
+        # leaves the thermodynamic states unchanged.
+        change = hc*(g-l)
+        if K is not None:
+            change += GAMMA*(remaining-K).sum(-1)
+        pressure = p+(GAMMA-1.)*_sum_classes(heat+change)/cell
+        z = (pressure/p)**(1./CP)
+        H = z*(CP*p*(cell-geom["volume"])+_sum_classes(change))
+        geom["volume"] = cell-H/(CP*pressure)
+        geom["temperature"] = T*z
+        if K is not None:
+            geom["cloud_K"] = remaining*z[:, None]
+        qm = qm.at[:, 0].set(hm/geom["volume"]).at[:, 2].set(pressure)
     Cm = C.at[..., 0].set(cm).at[..., 1].set(cm*vm)
     Cm = Cm.at[..., 3].set(cm*(zc+g*(zh-zc)/safe))
     if skin is not None:
@@ -356,7 +372,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     Cm, _, _ = change_number(Cm, .5*dt, counts, stream)
     area = _surface(model, s.shape-1., s, Cm, .5*dt*f, g, l)
     mid, r, counts = rates(qm, Cm, time+.5*dt, hm, km, area)
-    midheat = hc if skin is None else CP*mid.temperature
+    midheat = hc if skin is None and cell is None else CP*mid.temperature
     peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, midheat, counts, skin))
     G, L, D = (dt*value for value in r[:3])
     partial = dt*r.partial
@@ -380,7 +396,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         C = C.at[..., 5:].set(cmatter)
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
-    radiation = G*(hh - hc + .5*(hstar-cstar)**2)+dropout+partial
+    target = hc if cell is None else midheat
+    radiation = G*(hh - target + .5*(hstar-cstar)**2)+dropout+partial
     delta = jnp.stack((dm, dp, de, dw), axis=-1)
     C = C.at[..., :4].add(delta)
     C, added, removed = change_number(C, dt, counts, stream)
@@ -430,7 +447,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
 
 def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
               confinement, surface, track=None):
-    if geom["temperature"] is None or C.ndim < 3 or len(C) == 1:
+    if geom["temperature"] is None or C.ndim < 3 or len(C) == 1 or "cell_volume" in geom:
         return _exchange_once(U, C, q, dt, phi, model, cooling, time, geom,
                               fields, KL, wake, confinement, surface, track)[:4]
 
@@ -482,7 +499,7 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
-                   skin=None, track=None, cloud_K=None):
+                   skin=None, track=None, cloud_K=None, cell_volume=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -501,6 +518,9 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     Total energy additionally includes GAMMA*ledger.cloud_K.sum().
     Optional skin gives a fixed tuple of layer mass fractions. Each
     cloud record ends in thermal enthalpy. See docs/cloud-skin.md.
+    When cell_volume is supplied, volume gives the diffuse volume.
+    The gas energy increment applies to E_hot − P V_cloud. The caller
+    must apply the reversible pressure work. See docs/displacement.md.
     An optional linear track(record) selects passive quantities for
     ledger.received[hot or cold, quantity]. It must accept flat records
     from one or all layers. Remnants count as transfer into hot gas.
@@ -524,6 +544,10 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("Supply interface cooling fields for surface exchange")
     q = _gas(U, volume, phi, KL)
     geom = dict(volume=volume, position=position, temperature=temperature, skin=skin)
+    if cell_volume is not None:
+        if model.sectional or skin is not None or temperature is None or KL is not None:
+            raise ValueError("Volume displacement requires whole thermal streams without hot eddies")
+        geom["cell_volume"] = cell_volume
     if cloud_K is not None:
         if model.sectional or C.ndim != 3 or temperature is None:
             raise ValueError("Cloud motions need independent streams and thermal enthalpies")

@@ -59,7 +59,7 @@ With per-ion emission tables, `state.medium.interface` gives the prompt photon r
 
 ## Close the budgets
 
-The diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**, which pays for the volume it displaces on expansion. Binding energy is tallied from the ions separately. The calculations assume a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes.
+By default, the diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**. Binding energy is tallied from the ions separately. This approximation assumes a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes. The experimental [volume displacement model](displacement.md) accounts for the space occupied by the streams and requires a specified viscous stress.
 
 - `wind.residuals(state)` returns signed mass, tracer, momentum, energy, eddy energy and photon residuals. Normalize each by its supply. The residuals account for changes in binding energy, reabsorption, and energy added at a temperature floor.
 - `wind.transfers(state)` gives cumulative quantities. `mixing_loss` includes `partial_loss` from parcels radiating before they escape. `infrared` is the energy leaving as dust emission. `cloud_floor` measures floor heating in clouds. `cloud_out` in `state.medium` holds material exported from the domain.

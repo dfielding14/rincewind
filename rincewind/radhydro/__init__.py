@@ -9,3 +9,4 @@ from .projection import CircularLobe, project_halo
 from .medium import CloudSeed, Medium, CloudTurbulence
 from .support import cloud_checks
 from .stripped import StrippedGas
+from .occupied import Displacement

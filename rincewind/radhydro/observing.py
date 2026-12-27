@@ -57,7 +57,7 @@ def _ensemble(wind, g, state, stars):
     p = wind.inputs
     options = replace(wind.options, self_light=True)
     net, model = p.plasma, options.medium
-    a = matter.phases(g, state.U, state.ions, state.medium, model.layers)
+    a = matter.phases(g, state.U, state.ions, state.medium, model.layers, model.displacement)
     x = matter.fractions(net, a)
     ne, T = matter.thermal(net, a, x)
     fixed = irradiance.optics(p, model, a, state.medium)

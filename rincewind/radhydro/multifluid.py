@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from .. import cascade, cold_flow, dust, flux_memory
 from ..clouds import sphere_measure
 from ..physics import GAMMA
-from . import buoyancy, gas, grain_budget, interface, internal, matter, medium
+from . import buoyancy, gas, grain_budget, interface, internal, matter, medium, occupied
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -79,17 +79,52 @@ def _pressure(g, before, U, C, extra, model):
     return U, extra._replace(cold=cold)
 
 
-def compress(g, U, extra, previous, model):
+def compress(g, U, extra, previous, model, *, initial=None):
+    """Balance pressure work, optionally during a fixed-mass heat deposit."""
     if model.clouds is None:
         return U, extra
-    new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
+    if model.displacement:
+        C = extra.cold
+        ratio = buoyancy.pressure(g, occupied.full(g, U, C, True))/previous
+        z, mean = occupied.factors(ratio)
+        if initial is not None:
+            H = matter.layers(initial.cold[..., 5:], model.layers)[..., -1]
+            trial = matter.layers(C[..., 5:], model.layers)[..., -1]
+            work = (z-1.)[:, None]*H + (mean-1.)[:, None]*(trial-H)
+            C = internal.shift(C, work, model.layers)
+            if model.internal is not None:
+                density = ratio[:, None]*H/jnp.where(trial+work > 0., trial+work, 1.)
+                K = initial.cloud_K*density**(GAMMA-1.)
+                extra = medium.record(extra, internal_work=K-extra.cloud_K)._replace(cloud_K=K)
+            return U.at[:, 2].add(-work.sum((0, 2))), extra._replace(cold=C)
+        work = matter.enthalpy(g, C)*(z-1.)
+        new, C = U.at[:, 2].add(-work.sum(0)), C.at[..., 2].add(work)
+    else:
+        new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
     return _pressure(g, U, new, C, extra, model)
+
+
+def viscous(g, U, extra, dt, model):
+    """Heat each phase with the kinetic energy dissipated by its stress."""
+    C = extra.cold
+    P = buoyancy.pressure(g, occupied.full(g, U, C, True))
+    dp, kinetic, heat, wall = occupied.stress(g, U, C, dt*model.displacement.viscosity)
+    U = U.at[:, 1].add(dp[0]).at[:, 2].add(kinetic[0]+heat[0])
+    C = C.at[..., 1].add(dp[1:]).at[..., 2].add(kinetic[1:])
+    C = internal.shift(C, heat[1:, :, None]*jnp.asarray(model.layers), model.layers)
+    new = extra._replace(cold=C, viscous_heat=extra.viscous_heat+heat.sum(1))
+    U, new = compress(g, U, new, P, model, initial=extra)
+    change = (GAMMA-1.)*heat.sum(0)/(P*g.volume)
+    return U, new, wall.sum(), change.max()
 
 
 def kick(g, U, extra, dt, model):
     if model.clouds is None:
         return U, extra
-    new, C, _ = buoyancy.kick(g, U, extra.cold, dt)
+    proxy = occupied.full(g, U, extra.cold, model.displacement)
+    new, C, _ = buoyancy.kick(g, proxy, extra.cold, dt)
+    if model.displacement:
+        new = new.at[:, 2].set(U[:, 2])
     return _pressure(g, U, new, C, extra, model)
 
 
@@ -102,7 +137,10 @@ def wave_limit(p, opt, g, s, motion):
     if clouds.mdot:
         source = cold_flow.injection(clouds, g, p.medium.radius, geometry=opt.geometry)
         limit = jnp.minimum(limit, cold_flow.wave_limit_grid(source, g, motion, opt.cfl))
-    return jnp.minimum(limit, opt.cfl*buoyancy.limit(g, s.U, C))
+    proxy = occupied.full(g, s.U, C, opt.medium.displacement)
+    if opt.medium.displacement:
+        limit = jnp.minimum(limit, opt.cfl*occupied.crossing(g, s.U, C, motion))
+    return jnp.minimum(limit, opt.cfl*buoyancy.limit(g, proxy, C))
 
 
 def split_heat(src, cold, layers, dt):
@@ -144,9 +182,27 @@ def hydro(p, opt, s, dt, mass, power, move):
     x = jnp.concatenate((s.ions, extra.grains), axis=1)
     carriers = None if p.medium.grains is None else partial(_carriers, p, model)
     tally = None if carriers is None else partial(grain_budget.transport, p)
+    lost = peak = heating = 0.
+    streams = None
+    if model.clouds is not None:
+        src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)
+        scale = p.medium.cloud_scale
+        if scale is not None:
+            src *= jnp.interp(s.time+.5*dt, p.history[0], scale)
+        src = medium.populate(p.medium, model.layers, g, src)
+        supplied = dt*matter.inventory(net, src, model.layers)
+        if model.source_fraction:
+            C = extra.cold
+            thermal = C if model.internal is None else internal.shift(C, -GAMMA*extra.cloud_K, model.layers)
+            src, heating, injected = split_heat(src, thermal, model.layers, dt)
+        if model.internal is not None:
+            launch = model.internal.injection(src[..., 0], model.layers)
+            src = internal.shift(src, GAMMA*launch, model.layers)
+        if model.displacement:
+            streams = occupied.prepare(g, extra.cold, matter.enthalpy(g, src).sum(0), dt)
     h, ok, new, x, added, out, boost, stages, *budget = gas.step(
         g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
-        carriers=carriers, stages=True, tally=tally)
+        carriers=carriers, stages=True, tally=tally, streams=streams)
     if tally is not None:
         supply, in0, in1, out0, out1 = budget[0]
         extra = grain_budget.record(extra, phase=0, injected=supply, inner_inflow=in0,
@@ -155,25 +211,14 @@ def hydro(p, opt, s, dt, mass, power, move):
     ions, extra = x[:, :ni], extra._replace(grains=x[:, ni:])
     if model.turbulence is not None:
         new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt)
-    lost = peak = heating = 0.
     if model.clouds is not None:
-        src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)
-        scale = p.medium.cloud_scale
-        if scale is not None:
-            src *= jnp.interp(s.time+.5*dt, p.history[0], scale)
-        src = medium.populate(p.medium, model.layers, g, src)
         if tally is not None:
             supply = dt*grain_budget.layers(p, src[..., 5:]).sum((0, 1))
-        added += dt*matter.inventory(net, src, model.layers)
+        added += supplied
         C = extra.cold
-        if model.source_fraction:
-            thermal = C if model.internal is None else internal.shift(C, -GAMMA*extra.cloud_K, model.layers)
-            src, heating, injected = split_heat(src, thermal, model.layers, dt)
         if model.internal is not None:
-            launch = model.internal.injection(src[..., 0], model.layers)
             added = added.at[2].add(GAMMA*dt*launch.sum())
             extra = medium.record(extra, internal_launch=dt*launch)
-            src = internal.shift(src, GAMMA*launch, model.layers)
             src = jnp.concatenate((src, launch), axis=-1)
             C = jnp.concatenate((C, extra.cloud_K), axis=-1)
         if model.clouds.stretching:
@@ -200,12 +245,17 @@ def hydro(p, opt, s, dt, mass, power, move):
         extra = extra._replace(cold=result.C, cloud_out=extra.cloud_out+export)
         extra = medium.record(extra, stream_loss=result.merged, gravity_error=result.gravity_error)
         new, extra = kick(h, new, extra, .5*dt, model)
-        previous = buoyancy.pressure(g, s.U, at=None if move is None else h.center)
+        proxy = occupied.full(g, s.U, s.medium.cold, model.displacement)
+        previous = buoyancy.pressure(g, proxy, at=None if move is None else h.center)
         new, extra = compress(h, new, extra, previous, model)
-        previous = buoyancy.pressure(h, new)
+        previous = buoyancy.pressure(h, occupied.full(h, new, extra.cold, model.displacement))
         new, ions, extra, lost, peak, heating = interface.exchange(
             p, opt, h, new, ions, extra, s.time, dt, heating)
         new, extra = compress(h, new, extra, previous, model)
+        if model.displacement:
+            new, extra, wall, change = viscous(h, new, extra, dt, model)
+            added = added.at[1].add(wall)
+            peak = jnp.maximum(peak, change/model.clouds.step_fraction)
         if model.source_fraction:
             heating = deposit_heat(heating, extra.cold, model)
             peak = jnp.maximum(peak, injected/model.source_fraction)
