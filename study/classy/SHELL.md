@@ -46,6 +46,14 @@ Removing telescope blur could put half the UV light inside 65 pc. Start the prim
 
 Assume one wind per azimuth in the approaching cone ($\cos\theta>63/64$, about 10.14°). Both compact images then imply ≥$1.96\times10^{20}$ cool H nuclei cm⁻² at 240–640 km/s for these models. [Observers infer](https://arxiv.org/html/2605.01105v1) $1.17\times10^{20}$ for the whole outflow using the [same UV photons](NESTED.md) and an ionization correction. Saturation hides gas. In three simulated pulses the inferred ground Si II columns at these speeds are only 8–12% of their true values.
 
+## Does the same gas emit on different grids?
+
+A [separate test from launch](../../docs/first-shock.md) follows the half-million solar masses that supply nearly the entire fast Hα pulse in one bubble. Putting more cells into those masses **after** they cool preserves the pulse. Putting the same cells there from the start keeps the gas hot through 1.545 Myr. The first shock heats the coarse cell so slowly that it radiates much of the energy before it gets hot.
+
+At 1.595 Myr that one cell supplies **3.961** in the fast blue wing. Four pieces present from launch supply **0.00032**. Other parts of the bubble cool, so the light from all the swept gas actually **increases from 3.964 to 5.533**. The total cold mass increases by only 5%. These are simultaneous snapshots with uniform angular coverage, 0.992″ seeing, no dust and no clumpy wind. The age, aperture and angular distribution matter for the comparison with the galaxy.
+
+Much closer to the wind an even thinner layer cools earlier as we add cells. At the onset of rapid compression on three grids, its fast Hα contributes only 1.03, 0.53 and 0.013 through the slit. The galaxy gives 17.41 ± 0.78 in the same units. Even a view chosen to maximize this light, free of dust and slit losses, gives less than 4.07 at all three instants. These early layers sample different masses and ages on the three grids. Compare gas over both a fixed mass interval and the observed range of velocities when refining a wind.
+
 ## Did the temperature floor power the fast optical lines?
 
 Trace the light from the exposure back to each emitting direction. At polar angle $\theta$ from the observer and radius $r$ it left the gas at an age $t+r\cos\theta/c$. In the first view, all the fast Hα and [O III] light from the bubble was emitted by 1.682230 Myr, at least 120 years before the floor first added heat. In both delayed views it was emitted before the main heating spike. There the floor had already added a smaller amount of heat. The emitting gas itself was warmer than the floor.
