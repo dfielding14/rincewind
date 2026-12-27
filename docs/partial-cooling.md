@@ -87,6 +87,12 @@ Use the [solar cooling curve example](interface-law.md#allow-for-cooling-below-t
 
 The smaller cloud loses mass fast while its layer radiates most of the available heat. Both models give nearly the same radiated fraction despite a factor of 1.8 difference in capture. **Brightness alone gives little information about growth** in this example.
 
+## A wind comparison
+
+Repeat the [spherical M82 reference calculation](m82-cloud-pressure.md#a-dilute-population-can-still-expand-too-slowly) with a higher cloud injection rate of $10\,M_\odot/{\rm yr}$, six mass classes and `MixingParcel(mach=0.3, cooling_path=True)`. Use area factors of 2 and disable stretching. With 32 cells inside the source radius, enabling partial cooling raises the total interface radiation over 7 Myr from $3.20\times10^{56}$ to $3.24\times10^{56}$ erg. The increase is 0.49% of the injected hot energy, or 0.50% with half as many cells. It includes the response of the wind and the change in condensation.
+
+At 2 kpc the hot kinetic plus enthalpy flux falls by 2.4% and thermal pressure falls by 6.7%. Summing `r.partial` in the final snapshot over 0.5–2 kpc gives $1.7\times10^{40}$ erg/s. The gross masses condensed and stripped both change by less than 1%. Although the sampled cloud volume fraction stays below 0.02, 79% of the cloud mass in this interval fails the sound crossing test for pressure balance. The fixed-temperature cloud response is a larger uncertainty here than whether the escaping gas radiates.
+
 ## Accuracy and limits
 
 The [trajectory integrator](../rincewind/cloud_cooling.py) sums isobaric travel times analytically for a piecewise power law. It integrates the release for a constant cooling speed analytically and uses 20 quadrature points to account for variation in that speed. Against a 4,096-point calculation on 120 paths through the solar table at 17 escape rates, the maximum absolute error in $F$ was 0.00011. A narrow, artificial 100-fold dip in the cooling rate raised that error to 0.016. Examine narrow features and supply a refined `release` if necessary.
