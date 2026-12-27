@@ -144,9 +144,9 @@ class FiniteSpeed(unittest.TestCase):
         distance, change = response(run, control)
         self.assertAlmostEqual(distance[-1], 1./64.)
         # Coarse cells retain a small numerical precursor. See the refinement test.
-        assert_allclose(change[:, -1], [.2824, .0583], atol=.005)
+        assert_allclose(change[:, -1], [.2813, .0993], atol=.005)
         escape = np.diff(run["cold_outward"][-2:, 0])[0]/(2.*MASS)
-        self.assertAlmostEqual(escape, .18281, delta=.0003)
+        self.assertAlmostEqual(escape, .18282, delta=.0003)
         before = run["edges"][-1, 1:] <= 2.
         assert_array_equal(run["wake_turbulent_energy"][:, before], 0.)
         self.assertFalse(run["turbulent_flux_clipped"][-1].any())

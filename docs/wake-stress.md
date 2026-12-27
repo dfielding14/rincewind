@@ -86,9 +86,15 @@ In three-dimensional single-cloud tests with initial density contrast 100 and wi
 
 One test supplies the **measured** hot velocity, strain and variance along trajectories and infers the required stirring history. With the initial cloud radius for $L_w$ and $C_D=1.25$, training on the coarse adiabatic run gives $f_d=0.841$, $T=4.62$. Shortening $T$ to 1 and raising $f_d$ to 0.949 costs only 0.0011 in relative rms stress error. With $C_D=0.08$ the fit prefers no return.
 
-In full transverse slabs at the finer resolution, the first pair reduces the rms error in thermal plus axial pressure from 10.1% to 2.58% in the adiabatic wind. It leaves the error near 2% under rapid cooling. At late times in the coarse cooling run the error **increases** from 0.61% to 1.59%. A constant fraction fitted to the same adiabatic interval performs at least as well in these comparisons.
+![Errors in the hot axial fluctuation stress and total axial pressure in a single-cloud wind, with and without rapid cooling](figures/wake-stress-transfer.png)
 
-These conditional tests supply the total variance. Subtracting organized motions in cylindrical annuli leaves only 13.0% and 12.5% of that variance in the two fine runs. Even with perfectly axial fluctuations, those remainders are too small to explain the whole slab stress if the rest is taken as isotropic. The measurements motivate an axial bias and a range of return times. They do not establish that the coupled wind predicts the observed wake energy or that all the organized flow should dissipate as turbulence.
+The figure uses the **finer** adiabatic and rapidly cooling simulations. Each transverse slab spans the box and is one initial cloud radius thick. Include gas hotter than a tenth of the upstream wind temperature. On the left, divide the rms error in the hot fluctuation stress by the rms measured axial fluctuation stress. On the right, take the rms of the fractional errors in thermal plus axial pressure, weighted by the measured fluctuation energy.
+
+From $1$ to $3\,t_{\rm cc}$, the directional model reduces the total axial pressure error from 10.1% to 2.58% in the adiabatic wind. With rapid cooling the error stays near 2%. From $3.25$ to $6\,t_{\rm cc}$, the adiabatic error falls from 12.2% to 6.16%, but the cooling error **rises** from 0.92% to 2.70%. A constant axial fraction fitted to the same training interval performs at least as well in these comparisons.
+
+These conditional tests supply the total variance. At $1$–$3\,t_{\rm cc}$, subtracting organized motions in cylindrical annuli leaves only 13.0% and 12.5% of that variance in the two fine runs. Even with perfectly axial fluctuations, those remainders are too small to explain the whole slab stress if the rest is taken as isotropic. Late in both runs, downstream of the slab containing the most cold mass, the remaining motions have nearly the same axial share, 0.54. The organized motions have shares of 0.79 and 0.38 respectively. The model predicts 0.80 and 0.81 for the full variance.
+
+The measurements motivate an axial bias and a range of return times. They do not establish that the coupled wind predicts the measured wake energy or that all the organized flow should dissipate as turbulence.
 
 ## Finite-speed energy transport
 
@@ -121,6 +127,8 @@ $$
 
 The last step maximizes $\sqrt\pi(z^2-\pi)$ over $\pi$. This retains the existing factor 1.28 in the wave time step. This local calculation does not address new populations, discontinuities or a clipped state.
 
+At a shared face the [population and length fluxes](flux-memory.md) use the energy fractions of the sending cell, limited by the fractions present in the receiver. The axial share uses the same donor. In a uniform tube with a common eddy length, a signed flux can move a small change in composition while leaving $g k_s+2x$, $k$ and axial pressure uniform.
+
 ## Numerical checks
 
 Run `python -m unittest discover -s tests -p 'test_wake_*.py'`. The tests include [waves and shocks](../tests/test_wake_waves.py), material compression, conservative exchange, the new pressure bound and [a moving tube with clouds, gravity, grains and non-equilibrium ionization](../tests/test_wake_stress.py).
@@ -149,3 +157,5 @@ The last column divides the largest acoustic amplitude after one or more steps b
 In an additional 36 tests, a moving contact separates gas with different densities and axial pressure shares. The largest fractional pressure variation near the contact is $1.5\times10^{-8}$ at 128 cells and $2\times10^{-15}$ at 256 and 512 cells. Neither these controls nor the smooth wave-speed bound guarantee pressure balance or temperature accuracy in an arbitrary unresolved interface.
 
 In a steady supersonic wind crossing repeated expansions and contractions under gravity, the relative $L_1$ error in axial specific energy falls from 1.64% at 64 cells to 0.029% at 512 cells. The corresponding transverse errors fall from 0.14% to 0.0023%.
+
+A separate periodic tube test includes stellar and wake motions, heat and eddy fluxes, and all eight linear wave polarizations. At 1,024 cells the largest errors for the outer waves are 0.031% in speed and 0.13% in axial pressure. With a large imposed flux, moving the two populations with centered shares can create a spurious pressure wave from a change in composition. Upwinding the shares suppresses this effect. With nearly opposing heat and eddy fluxes, one short wave still reaches 1.98 times its initial amplitude in a linear norm of all eight perturbations. All 32 opposing-flux tests finish below 0.19 of their starting amplitudes after 1,536 steps. These tests use smooth positive backgrounds.

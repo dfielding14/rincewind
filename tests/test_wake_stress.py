@@ -86,6 +86,29 @@ class WakeStressTests(unittest.TestCase):
         self.assertGreater(biased["turbulent_power"].max(), 0.)
         assert_allclose(biased["turbulent_power"], plain["turbulent_power"]*14./17., rtol=2.e-12)
 
+    def test_signed_flux_keeps_a_pressure_balanced_mixture(self):
+        g = gas.grid(np.arange(17.), 1.)
+        m = jnp.ones(16)
+        g = g._replace(volume=m, area=jnp.ones(17), center=jnp.arange(16.)+.5)
+        model = Cascade(decay=0., mixing=.3, flux_memory=True, separate_wakes=True)
+        U = jnp.column_stack((m, 0.*m, 1.4*m, 0.*m))
+        star = .2+.02*jnp.sin(g.center)
+        wake = 1.-star
+        f = (.5-star/3.)/wake
+        KL = jnp.column_stack((star, 100.*star, wake, 100.*wake))
+        J = jnp.zeros_like(KL).at[:, 1].set(.45*np.sqrt(2./3.))
+        step = jax.jit(flux_memory.step, static_argnames="model")
+        for flux in (J, -J):
+            u, k, _, moved, _ = step(model, g, U, KL, flux, .2, axial=f)
+            after = stress.mix(model, m, KL, f, moved, .2)
+            _, scalar, *_ = step(model, g, U, KL, flux, .2)
+            assert_allclose(scalar, k, rtol=1.e-13)
+            # S/3 + f W is constant per unit K. An inconsistent transfer
+            # of S and f would create pressure gradients in the interior.
+            self.assertGreater(abs(k[5, 0]-star[5]), 1.e-5)
+            assert_allclose(k[:, 0]/3.+after*k[:, 2], .5*(k[:, 0]+k[:, 2]), rtol=1.e-13)
+            assert_allclose(u[1:-1, 2], 1.4, rtol=1.e-13)
+
     def test_instant_return_selects_original_solver(self):
         with self.assertRaises(ValueError):
             rh.Medium(stress=rh.WakeStress(.8, 1.))

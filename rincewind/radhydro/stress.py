@@ -66,14 +66,16 @@ def deposit(model, axial, mass, KL, source, dt):
 def mix(model, mass, KL, axial, transfer, dt):
     """Move axial variance only with wake energy on already open faces."""
     before, _ = cascade.decay(model, mass, KL, .5*dt)
+    K = before[:, 2]
+    if model.flux_memory:
+        total = cascade.energy(before)
+        f = before[:, ::2]/jnp.where(total > 0., total, 1.)[:, None]
+        share, _ = flux_memory.shares(f, transfer[1:-1, 1])
+        moved = transfer[:, 1]*jnp.pad(share[:, 1], 1)
+        return flux_memory.carry(axial, K, moved)
     shared = cascade._overlap(before)
     active = shared.sum(1)
     moved = transfer[:, 1]*jnp.pad(shared[:, 1]/jnp.where(active > 0., active, 1.), 1)
-    K = before[:, 2]
-    if model.flux_memory:
-        # Directional inventories bound both outgoing transfers. Keep
-        # the same one-face range as the explicit energy transport.
-        return flux_memory.carry(axial, K, moved)
     # Implicit donor fractions also cover transport through a cell of
     # smaller inventory than the flux. The two end faces are insulated.
     left, right = jnp.maximum(moved[:-1], 0.), jnp.maximum(-moved[1:], 0.)

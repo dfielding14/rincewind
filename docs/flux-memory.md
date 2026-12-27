@@ -77,9 +77,21 @@ $$
 
 Each direction sends at most its own inventory. Update gas energy with $F_e+F_k$ and eddy inventories with $F_k,F_{kL}$. Internal transfers telescope exactly. For a steady weak linear gradient on a uniform grid, $W/R=D/(D+\sigma\Delta r/2)$ cancels the leading excess diffusion from upwinding. The flux equation uses $R$ and a local implicit relaxation with $1-h^2$ factored as $(1+h_{\rm old})(1-h_{\rm new})$. A scalar quadratic gives the new imbalance. This discretization is first order for flux transport. A closed face clears the memory in both adjacent cells, adding damping at shocks and boundaries. An active region only two cells wide would retain no memory.
 
-With two drivers, carry the flux of each $kL_j$ with weight $f_j$ in the cell. At a face put $w_j=\min(f_{j,l},f_{j,r})$ and $w=\sum w_j$. Multiply $R,G$ and the inventory bound by $w$. Population $j$ receives $w_j/w$ times the transfers of $k$ and $kL_j$, with zero transfer if $w=0$. This retains the [restriction on mixing different origins](cascade.md#transport-with-separate-wakes). Each outgoing half inventory sends at most the fraction $w_j W\Delta t/(w f_j M)\le1$. A local bound on outgoing $(kL_j\pm d_{kL_j})/(k\pm d_k)$ keeps each length in the range of the contributing streams.
+With two eddy populations, a change in composition alone moves at $j_k/k$ relative to the gas. The sign of $F_k$ selects the donor at each face. Let $f_{j,\mathrm D},f_{j,\mathrm R}$ be the donor and receiver energy fractions. Use
 
-For smooth positive fractions, the transport equation for $f_j$ has relative speed $j_k/k$, inside the eddy signal speeds. Fraction gradients drive the length moments without entering the principal pressure block. The shared nominal response time uses the energy-weighted length. Neither turbulence model carries an independent radial mass or ion flux through this mechanism.
+$$
+a_j=\min(f_{j,\mathrm D},2f_{j,\mathrm R}),\quad
+p_j=\frac{a_j}{\sum_i a_i},\quad
+b=\min\left(\sum_j a_j,\ \sum_j\min(f_{j,\mathrm R},2f_{j,\mathrm D})\right).
+$$
+
+Population $j$ carries $p_j$ times the computed fluxes of $k$ and $kL_j$. Block a face with $b=0$. Otherwise multiply the single-population $R,G$ by $b$ and cap $R$ so that $R\Delta t\,p_j\le \min(M_l,M_r)\min(f_{j,l},f_{j,r})$ in every shared channel. Each outgoing half inventory can then supply its transfer even when the energy and length moment move in opposite directions. Bounding $(kL_j\pm d_{kL_j})/(k\pm d_k)$ locally keeps a length in the range of contributing lengths.
+
+In smooth gas the face fractions equal the donor fractions and $b=1$. Across sharp jumps, the factor two is a numerical choice that limits how much a rare population can carry. No eddy energy enters a cell from a population absent there. The overlap $b$ is independent of the flux direction, though the inventory cap and length flux weights can switch abruptly. Signed transport needs this choice of donor. Near equal stellar and wake shares the symmetric minimum used in [ordinary diffusion](cascade.md#transport-with-separate-wakes) gives a centered composition flux. At constant $C=F_k\Delta t/K$ a mode of grid wavenumber $\theta$ would gain a factor $\sqrt{1+C^2\sin^2\theta}$ per step. The donor update has squared gain $1-2|C|(1-|C|)(1-\cos\theta)\le1$ for $|C|\le1$.
+
+For example, take equal mean populations, uniform $k=e=1.5$, $\sigma=1$, $j_k=-j_e=0.8k$, unit grid spacing and a time step of 0.15. Use zero decay and a very long flux relaxation time. A composition wave of wavelength four cells and amplitude $10^{-7}$ grows by a factor of 38.87 in 512 centered steps. Using the donor, its amplitude falls to 0.0225 of the initial value in 32 steps and reaches roundoff by 512. The total energy and pressure stay uniform.
+
+The fraction speed lies inside the eddy signal speeds. With isotropic pressure, fraction gradients drive the length moments without entering the principal pressure block. [Directional wakes](wake-stress.md) require an additional bound on the pressure carried by the fluxes. The shared nominal response time uses the energy-weighted length. Neither turbulence model carries an independent radial mass or ion flux through this mechanism.
 
 Inspect the following fields in `simulate` output or `Wind.profile(state)`.
 
@@ -122,7 +134,7 @@ python -m examples.stellar_precursor --cells 1024 --figure stellar-relaxation
 
 ![Response of stellar dispersion and thermal temperature ahead of a cloud source to added power in cloud wakes](figures/stellar-relaxation.png)
 
-The two-scale example has a cold source of $0.20\dot M_\star$ between $2R_\star$ and $2.25R_\star$. In each pair the control uses `Wake(fraction=0)`. The figure shows individual cells at $t=20R_\star/v_\star$ on a 1,024-cell mesh. Both transport laws leave the upstream **wake** inventory exactly zero. The difference arises in the heat and the stellar eddies.
+The two-scale figure and table here use an earlier centered population flux. The example has a cold source of $0.20\dot M_\star$ between $2R_\star$ and $2.25R_\star$. In each pair the control uses `Wake(fraction=0)`. The figure shows individual cells at $t=20R_\star/v_\star$ on a 1,024-cell mesh. Both transport laws leave the upstream **wake** inventory exactly zero. The difference arises in the heat and the stellar eddies.
 
 The table gives percentage changes in dispersion and temperature relative to the control in the last upstream cell, which approaches the launch surface as the resolution increases. The escaping cold rates are in units of $\dot M_\star$, averaged over the last two crossing times. The diffusion reference in both tables comes from the [upstream wind study](cascade-tests.md#a-stirred-upstream-wind), repeated here at 1,024 cells.
 

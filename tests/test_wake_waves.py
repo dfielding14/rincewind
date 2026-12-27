@@ -1,5 +1,6 @@
 """Planar pressure waves with no wake decay or return to isotropy."""
 
+from dataclasses import replace
 from functools import partial
 import unittest
 
@@ -9,7 +10,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from rincewind.cascade import Cascade
-from rincewind import radhydro as rh
+from rincewind import flux_memory, radhydro as rh
 from rincewind.radhydro import gas, multifluid
 
 
@@ -142,6 +143,55 @@ class WakeWaveTests(unittest.TestCase):
         b, _ = self.evolve(wake, end)
         assert_allclose(b.U[:, :2], a.U[:, :2], atol=1.e-10, rtol=1.e-7)
         assert_allclose(b.U[:, 2]-b.medium.KL[:, 2], a.U[:, 2], atol=1.e-12, rtol=1.e-7)
+
+    def test_flux_memory_fast_mode_and_grid_wave(self):
+        w, blank = self.wind, self.blank
+        model = w.options.medium
+        cascade = replace(model.turbulence, flux_memory=True, mixing=1./3.)
+        opt = replace(w.options, medium=replace(model, turbulence=cascade))
+        grid = w.inputs.grid
+        x = grid.center
+        # Background energies per gram in heat, stellar eddies and wake.
+        g, e, star, wake, f = 2./3., .08, .60, .32, .7
+        k, a = star+wake, f*wake
+        beta, sigma2 = (g*star+2.*a)/k, g*k
+        c2 = (1.+g)*g*(e+star)+6.*a
+        D = g*g*e+beta**2*k
+        # At zero background flux the frozen outer speeds are ±sqrt(z).
+        z = .5*(c2+sigma2+np.sqrt((c2-sigma2)**2+4.*D*sigma2))
+        c = np.sqrt(z)
+        self.assertGreater(c, 1.05*np.sqrt(c2))
+        self.assertLess(c, flux_memory.SIGNAL*np.sqrt(c2))
+        pulse = 1.e-5*np.exp(-.5*((x-.4)/.06)**2)
+        for short in (False, True):
+            d = pulse*(-1.)**np.arange(len(x)) if short else pulse
+            # Right-moving eigenvector of the undamped pressure equations.
+            de = g*e*z/(z-sigma2)*d
+            dk = beta*k*z/(z-sigma2)*d
+            ks = (k+dk)*star/k*(1.+(g-beta)*d)
+            ka = (k+dk)*a/k*(1.+(2.-beta)*d)
+            start = seed(w, blank, 1.+d, c*d, e+de+ks, ka, k+dk-ks-ka)
+            KL = start.medium.KL.copy()
+            KL[:, 0] = start.U[:, 0]*ks
+            KL[:, 1::2] = 1.e6*KL[:, ::2]  # long response time
+            J = np.zeros_like(KL)
+            J[:, :2] = (grid.volume*sigma2/c)[:, None]*np.column_stack((de, dk))
+            start = start._replace(medium=start.medium._replace(KL=KL, J=J))
+            end = .2/c
+            s, tr = jax.device_get(propagate(w.inputs, opt, start, end, .49/flux_memory.SIGNAL))
+            self.assertEqual(s.time, end)
+            self.assertEqual(s.rejected, 0)
+            assert_allclose(s.U.sum(0)+s.out[:4], start.U.sum(0), atol=2.e-13, rtol=2.e-13)
+            if short:
+                norm = np.sqrt(np.mean(d*d)*((z/c2)**2+z/c2))
+                self.assertLess(tr[:, -1].max(), norm)
+                self.assertLess(tr[-1, -1], .02*norm)
+            else:
+                pressure = fields(grid, s)[3] - g*(e+star)-2.*a
+                fourier = np.exp(-2j*np.pi*x)
+                amplitude = (pressure@fourier)/(z*(d@fourier))
+                assert_allclose(-np.angle(amplitude)/(2.*np.pi*end), c, rtol=.008)
+                assert_allclose(abs(amplitude), 1., atol=.02)
 
     def test_blast_with_wake_dominated_internal_energy(self):
         w = self.wind

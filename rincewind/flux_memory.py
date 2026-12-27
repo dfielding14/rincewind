@@ -33,6 +33,18 @@ def carry(axial, energy, moved):
     return jnp.where(wake > 0., jnp.clip(x, 0., 1.), 1./3.)
 
 
+def shares(f, power):
+    """Donor fractions on shared channels. Bound reverse moment transfers."""
+    forward = power[:, None] >= 0.
+    lo, hi = f[:-1], f[1:]
+    donor, receiver = jnp.where(forward, lo, hi), jnp.where(forward, hi, lo)
+    weights = jnp.minimum(donor, 2.*receiver)
+    total = weights.sum(1)
+    # Keep the heat conductance continuous if the eddy flux reverses.
+    support = jnp.minimum(total, jnp.minimum(receiver, 2.*donor).sum(1))
+    return _ratio(weights, total[:, None]), support
+
+
 def _index(f, axial):
     """Axial turbulent pressure per unit turbulent energy density."""
     return None if axial is None else (2./3.)*f[:, 0]+2.*axial*f[:, 1]
@@ -97,9 +109,6 @@ def _waves(model, g, U, KL, J, dt, allowed, axial=None):
     active = shared.sum(1)
     share = _ratio(shared, active[:, None])
     carrier = _ratio(cap[:, 1], jnp.maximum(k[:-1], k[1:]))
-    supply = jnp.minimum(mass[:-1], mass[1:])*active
-    carrier *= _ratio(supply, jnp.maximum(supply, dt*carrier))
-
     # y +/- d are the directional inventories per mass. Reject excess
     # imbalance after cooling, advection or abrupt changes of driving.
     scale = (mass*jnp.sqrt(2.*k/3.))[:, None]/_compression(mass/g.volume, J.shape[1])
@@ -113,9 +122,24 @@ def _waves(model, g, U, KL, J, dt, allowed, axial=None):
     d /= jnp.maximum(1., h/INTERIOR)[:, None]
     bound = INTERIOR*y[:, 2:]
     d = d.at[:, 2:].set(jnp.clip(d[:, 2:], -bound, bound))
+    drive = d[:-1]+d[1:]-jnp.diff(y, axis=0)
+    supply = jnp.minimum(mass[:-1], mass[1:])
+    if f.shape[1] > 1:
+        # A pressureless composition mode moves at j_k/k. Upwind
+        # both the population and its axial fraction at that speed.
+        share, support = shares(f, drive[:, 1])
+        weight = _ratio(support, active)
+        carrier, link, cap = carrier*weight, link*weight, cap*weight[:, None]
+        # In counterflow the length moment may have the other donor.
+        # dt*carrier*share must fit the inventory M*f on either side.
+        fraction = _ratio(shared, share)
+        supply *= jnp.min(jnp.where(share > 0., fraction, 1.), axis=1)
+    else:
+        supply *= active
+    carrier *= _ratio(supply, jnp.maximum(supply, dt*carrier))
     # Correct the leading excess in slow diffusion from spatial upwinding.
     rate = carrier*_ratio(2.*link, carrier+2.*link)
-    power = .5*rate[:, None]*(d[:-1]+d[1:]-jnp.diff(y, axis=0))
+    power = .5*rate[:, None]*drive
     return y, d, scale, carrier, share, jnp.minimum(h, INTERIOR), clipped, cap, power
 
 
