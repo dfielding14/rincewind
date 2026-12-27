@@ -37,6 +37,7 @@ class Medium:
     interface_light: bool = True
     implicit: bool = False
     cloud_trace: float = 0.
+    scattering: bool = False
 
     def __post_init__(self):
         weights = self.layers
@@ -102,7 +103,8 @@ class Setup(NamedTuple):
 TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_loss",
           "projection_loss", "stream_loss", "gravity_error", "wake", "dropout",
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
-          "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K")
+          "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
+          "scattering_work", "escaped_light", "shielded_light")
 
 
 class Components(NamedTuple):
@@ -126,6 +128,8 @@ def record(medium, **values):
 def setup(model, net, radius, g, curve):
     """Keep small options static and large physical tables on the device."""
     grains = model.dust
+    if model.scattering and grains is None:
+        raise ValueError("Scattering needs a dust mixture")
     if grains is not None:
         if curve is not None:
             raise ValueError("Use per-ion cooling to account for grain depletion")

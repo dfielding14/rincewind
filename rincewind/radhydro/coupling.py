@@ -22,6 +22,7 @@ class Field(NamedTuple):
     light_boundary: jax.Array | None = None
     dust_power: jax.Array | None = None
     dust_force: jax.Array | None = None
+    scattering: tuple | None = None
 
 
 def transport(grid, chords, opacity, stars, wind, background, stored=None, dt=None):
@@ -149,7 +150,7 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
             field = radiation(grid, net, chords, rho, y, ne, at,
                               stars, background, options.self_light, stored, dt, screen)
         else:
-            field = sweep(y, ne, at)
+            field = sweep(y, ne, at, incident)
         # Bound both the sensitivity of ion fractions and the photon dose.
         # For slow reactions dt limits the response even if rates vary rapidly.
         change = abs(field.flux-incident) @ net.sigma.T
@@ -212,6 +213,8 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
         return (y[2] > options.field_tol) & (y[-1] < limit)
 
     y, field, error, _, _, count = jax.lax.while_loop(again, repeat, first)
+    if field.scattering is not None:
+        error = jnp.maximum(error, field.scattering.error)
     return y, field, error, count
 
 

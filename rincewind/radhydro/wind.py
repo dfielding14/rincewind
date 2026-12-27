@@ -161,6 +161,8 @@ class Wind:
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         model = setup = None
         if medium is not None:
+            if medium.scattering and mode == "cie":
+                raise ValueError("Scattering needs a radiation field")
             if medium.implicit and mode != "nei":
                 raise ValueError("Implicit temperature and charge evolution requires NEI")
             model, setup = components.setup(medium, plasma, radius, g, curve)
@@ -189,7 +191,10 @@ class Wind:
         if mesh is not None:
             g = material.grid(mesh, self.inputs.grid.edge[len(mesh.hot)])
             paths = rays.geometry(rays.split(g, mesh.source).edge, mesh.annuli)
-        return rays.isotropic(paths, self.inputs.background)
+        sky = self.inputs.background
+        if self.options.medium is not None and self.options.medium.scattering:
+            sky = np.tile(sky, 2)
+        return rays.isotropic(paths, sky)
 
     def initial(self, nH, temperature, velocity=0., *, ions=None, time=0.,
                 clouds=None, eddies=None):
@@ -317,10 +322,18 @@ class Wind:
         change = 0.
         if state.stored is not None:
             change = rays.inventory(state.stored)-rays.inventory(self._background_light())
+        paired = self.options.medium is not None and self.options.medium.scattering
+        stored_energy = 0.
+        if paired and state.stored is not None:
+            change, shifted = np.split(change, 2)
+            stored_energy = shifted @ net.photon
         light = change+escaped+intercepted+state.shielded-external-emitted
         result = dict(mass=mass, momentum=momentum-impulse, wind=wind,
                       energy=energy+stored+radiated-absorbed-assigned-state.floor_heat,
                       photons=light)
+        if paired:
+            result["light_energy"] = (stored_energy + absorbed + losses["escaped_light"]
+                                      + losses["shielded_light"] - (external+emitted) @ net.photon)
         if state.light_boundary is not None:
             result["light_momentum"] = state.light_boundary[3:].sum(0)*(net.photon/rays.C)
         if state.medium is not None:

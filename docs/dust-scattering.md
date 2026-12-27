@@ -4,6 +4,27 @@
 
 **Forces and images have different accuracy requirements.** Small deflections do little to accelerate the gas but can move a photon out of a star cluster's image. The approximation here targets absorbed power and the force on each flow component.
 
+## Enable scattering in a wind
+
+Absorption alone is the default. To redistribute scattered light and include its force in NEI or PIE, supply a plasma with refractory elements and a source spectrum in photons/s. Include nonionizing groups to capture optical and UV pressure. For example,
+
+```python
+from rincewind import dust
+from rincewind.radhydro import Medium, Wind
+
+model = Medium(dust=dust.mixture(net, sizes=8, mixing=True),
+               ambient_dust=1., scattering=True)
+wind = Wind(edges, radius, net, medium=model, photons=stars)
+```
+
+Here only ambient gas starts with grains. Supply clouds or set `wind_dust` to seed other material. Tighten `field_tol` to check convergence. In an example with 48 shells, 24 annuli, 12 groups and three layers per cloud, a fixed-population field calculation on one CPU core took 6–7 ms with scattering and 1–2 ms without, excluding compilation. Albedo, opacity and the previous field all affect the cost.
+
+- `state.photons` counts true absorptions only. `state.energy[1]` includes both absorbed energy and scattering work. `wind.transfers(state)` reports `scattering_work`, `escaped_light` and `shielded_light` in erg. `wind.residuals(state)["light_energy"]` checks their balance with external and intrinsic photon sources and light still in flight.
+- With spherical `light_travel=True`, each ray inventory has twice as many columns. The first half counts photons. Multiply the second half by `net.photon` to get erg in flight. Both halves move through the same optical depths and survive a checkpoint.
+- `intensity` adds a `scattered` contribution to the instantaneous snapshot. It represents only light redistributed isotropically. The `stars`, `wind` and `background` terms include the exactly forward fraction. See the image errors below before interpreting these as observed intensities.
+
+[Coupled tests](../tests/test_radhydro_scattering.py) check moving spherical shells, an open lobe, a stationary screen, the implicit thermal solver and the analytical recoil of an optically thick cloud.
+
 ## What is redistributed?
 
 For each photon group, let $A$ be the total absorption area of ions and grains, $C_s$ the grain scattering area and $g$ the mean cosine of the deflection. Use the [transport scattering area](dust-optics.md) $S=(1-g)C_s$ of the current grain distribution. For $0\le g\le1$, this treats fraction $g$ of scattered photons as traveling exactly forward. The rest scatter isotropically. Attenuate rays with $A+S$ and return the $S$ part to the radiation field. This preserves the first angular moment of a single scattering, as in [Rab et al. (2018), §2.3.1](https://arxiv.org/pdf/1711.07249#page=5). It does not retain higher moments of the phase function. For negative $g$, the reduced isotropic opacity still matches momentum loss in a thin beam but has no interpretation as a forward fraction.

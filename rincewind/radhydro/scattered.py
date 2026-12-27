@@ -1,7 +1,11 @@
 """Coherent transport scattering in independent photon groups."""
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
+
+from . import coupling, rays
 
 
 def redistribute(area, primary, emit, *, tol=1.e-7, limit=128, guess=None, velocity=None):
@@ -69,3 +73,68 @@ def redistribute(area, primary, emit, *, tol=1.e-7, limit=128, guess=None, veloc
     active = jnp.where(jnp.any(supply > 0.), 1., 0.)
     n, _, field, error = jax.lax.while_loop(repeat, step, (0, source, primary, active))
     return field, error, n
+
+
+class Budget(NamedTuple):
+    error: jax.Array
+    work: jax.Array        # signed power per moving phase
+    escaped: jax.Array     # total outgoing power
+    shielded: jax.Array    # power taken by the fixed screen
+
+
+def pair(x):
+    """Transport number and energy / nominal photon energy in parallel."""
+    return jnp.concatenate((x, x), axis=-1)
+
+
+def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
+    """Scatter in the wind and inside clumps, with the same total extinction."""
+    from .irradiance import exposure
+    from .reactions import _midpoint
+
+    photon = p.plasma.photon
+    weights = opt.medium.layers
+    k = len(photon)
+    _, volume, diameter, paths, area = fixed
+    extinction = source.area + area
+    eta = pair(source.eta)
+
+    def sweep(stars, wind, sky, old, own):
+        light, outer = coupling.transport(g, chords, pair(source.opacity),
+                                          stars, wind, sky, old, dt)
+        factor = eta/g.volume[:, None, None]
+        scalar = factor*light.path[:, None] + own
+        radial = factor*light.radial[:, None]
+        return scalar, radial, light, outer
+
+    first = sweep(pair(stars), pair(source.wind), pair(p.background), stored, pair(source.own))
+    empty = jax.tree.map(jnp.zeros_like, stored)
+    dark = jnp.zeros(2*k)
+
+    def emit(q):
+        own = jnp.zeros_like(q)
+        if opt.medium.clouds is not None:
+            _, local = exposure(weights, volume, diameter, paths,
+                                pair(extinction[:, 1:]), q[:, 1:])
+            own = own.at[:, 1:].set(local)
+        return sweep(dark, (eta*q).sum(1), dark, empty, own)
+
+    def velocity(radial):
+        kick = dt*((extinction*radial[..., k:]) @ (photon/rays.C))
+        v = _midpoint(weights, a.mass, a.velocity, kick)
+        return v[..., None]/rays.C*(jnp.arange(2*k) >= k)
+
+    guess = None if incident is None else pair(incident.reshape(area.shape))
+    total, error, _ = redistribute(pair(area), first, emit, guess=guess,
+                                   tol=opt.field_tol, velocity=velocity)
+    flux, radial, light, outer = total
+    work = (area*radial[..., k:]*velocity(radial)[..., k:]) @ photon
+    screened = 0. if p.screen is None else (p.screen*light.path[:, k:]).sum(0) @ photon
+    budget = Budget(error, work, light.escaped[k:] @ photon, screened)
+    boundary = light.boundary
+    if boundary is not None:
+        # Exit faces count photons. Axial momentum uses the shifted energy.
+        boundary = jnp.concatenate((boundary[:3, :k], boundary[3:, k:]))
+    beam = rays.Light(light.path[:, :k], light.radial[:, k:], light.escaped[:k],
+                      light.stored, boundary)
+    return flux[..., :k], flux[..., k:], radial[..., k:], beam, outer[:k], budget

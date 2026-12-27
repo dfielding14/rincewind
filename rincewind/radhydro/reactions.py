@@ -39,6 +39,10 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release):
     power, work = jnp.zeros_like(flux), 0.
     if field.dust_force is not None:
         power, work = field.dust_power, field.dust_force*v
+    if field.scattering is not None:
+        s = field.scattering
+        extra = medium.record(extra, scattering_work=dt*s.work,
+                              escaped_light=dt*s.escaped, shielded_light=dt*s.shielded)
     _, solids = matter.unpack(net, a.material)
     ne, T = matter.thermal(net, a, y)
     heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work)

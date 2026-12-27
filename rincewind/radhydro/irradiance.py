@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from .. import dust
 from ..radiation.clouds import sphere_weights
-from . import charge, coupling, layers, matter, rays
+from . import charge, coupling, layers, matter, rays, scattered
 
 
 class Sources(NamedTuple):
@@ -20,22 +20,26 @@ class Sources(NamedTuple):
     area: jax.Array       # ion + dust absorption area before shielding
     eta: jax.Array        # exposure to external light
     own: jax.Array        # scalar photon flux born inside the same cloud
-    opacity: jax.Array    # effective absorption per cm on the radial mesh
+    opacity: jax.Array    # effective extinction per cm on the radial mesh
     wind: jax.Array       # photons/s entering the global field
 
 
 def optics(p, model, a, extra):
-    """Geometry and grain absorption remain fixed during a chemistry solve."""
+    """Geometry and grain optics remain fixed during a chemistry solve."""
     area = jnp.zeros((*a.mass.shape, len(p.plasma.photon)))
+    scatter = None
     if p.medium.grains is not None:
         _, state = matter.unpack(p.plasma, a.material)
-        area = dust.opacities(p.medium.grains, state).absorption
+        cross = dust.opacities(p.medium.grains, state)
+        area = cross.absorption
+        if model.scattering:
+            scatter = cross.transport
     volume, radius = matter.cloud_volumes(a, extra, model.layers)
     paths = None
     if model.clouds is not None and len(model.layers) > 1:
         volume0 = jnp.where(volume > 0., volume, jnp.asarray(model.layers))
         paths = jax.vmap(jax.vmap(lambda v: layers.geometry(v, xp=jnp)))(volume0)
-    return area, volume, 2.*radius, paths
+    return area, volume, 2.*radius, paths, scatter
 
 
 def exposure(weights, volume, diameter, paths, area, photons):
@@ -55,12 +59,13 @@ def exposure(weights, volume, diameter, paths, area, photons):
 
 def sources(p, opt, g, a, extra, fixed, y, ne, at):
     """True absorption and escaped emissivity of the shell ensemble."""
-    grain, volume, diameter, paths = fixed
+    grain, volume, diameter, paths, scatter = fixed
     net = p.plasma
     number = net.weight*y
     pairs = number*(a.mass.ravel()*ne)[:, None]
     gas = (a.mass.ravel()[:, None]*number) @ net.sigma
     area = gas.reshape(grain.shape)+grain
+    extinction = area if scatter is None else area+scatter
     lost = (pairs*charge.linear(net.power, at)).sum(axis=1)
     number *= a.density.ravel()[:, None]
     lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number, ne)
@@ -70,10 +75,10 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     eta, own = jnp.ones_like(grain), jnp.zeros_like(grain)
     if opt.medium.clouds is not None:
         f, local = exposure(opt.medium.layers, volume, diameter, paths,
-                            area[:, 1:], emitted[:, 1:])
+                            extinction[:, 1:], emitted[:, 1:])
         eta = eta.at[:, 1:].set(f)
         own = own.at[:, 1:].set(local)
-    k = (eta*area).sum(1)/g.volume[:, None]
+    k = (eta*extinction).sum(1)/g.volume[:, None]
     opacity = k if p.screen is None else k+p.screen
     wind = (eta*emitted).sum(1)+extra.interface
     return Sources(lost, emitted, area, eta, own, opacity, wind)
@@ -84,21 +89,32 @@ def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, i
     net, grains = p.plasma, fixed[0]
     k = len(net.photon)
     source = sources(p, opt, g, a, extra, fixed, y, ne, at)
-    light, outer = coupling.transport(g, chords, source.opacity, stars,
-                                      source.wind, p.background, stored, dt)
-    field = source.eta*(light.path/g.volume[:, None])[:, None]+source.own
-    radial = source.eta*(light.radial/g.volume[:, None])[:, None]
-    energy = source.area*field
+    scatter = fixed[-1]
+    budget = None
+    if scatter is None:
+        light, outer = coupling.transport(g, chords, source.opacity, stars,
+                                          source.wind, p.background, stored, dt)
+        field = source.eta*(light.path/g.volume[:, None])[:, None]+source.own
+        radial = source.eta*(light.radial/g.volume[:, None])[:, None]
+        radiant = field
+    else:
+        field, radiant, radial, light, outer, budget = scattered.solve(
+            p, opt, g, chords, a, fixed, source, dt, stars, stored, incident)
+    counts = source.area*field
     impulse = radial*(net.photon/rays.C)
+    power = (source.area*radiant) @ net.photon
+    force = (source.area*impulse).sum(-1)
+    if budget is not None:
+        force += (scatter*impulse).sum(-1)
+        power += budget.work
     emitted = source.intrinsic.sum((0, 1))+extra.interface.sum(0)
-    ledger = jnp.stack((stars+outer, emitted, energy.sum((0, 1)), light.escaped))
+    ledger = jnp.stack((stars+outer, emitted, counts.sum((0, 1)), light.escaped))
     shielded = 0. if p.screen is None else (p.screen*light.path).sum(0)
-    dust_power = grains*field*net.photon
+    dust_power = grains*radiant*net.photon
     return coupling.Field(field.reshape(-1, k), source.lost,
-                          (energy @ net.photon).ravel(),
-                          (source.area*impulse).sum(-1).ravel(), ledger,
-                          light.stored, shielded, light.boundary,
-                          dust_power, (grains*impulse).sum(-1))
+                          power.ravel(), force.ravel(), ledger, light.stored,
+                          shielded, light.boundary, dust_power,
+                          (grains*impulse).sum(-1), budget)
 
 
 def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
@@ -112,14 +128,15 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
         return coupling.dark(g, net, rho, pressure, x, p.curve,
                              volume=volume, depleted=depleted)
     fixed = optics(p, opt.medium, a, extra)
-    grains, vol, diameter, _ = fixed
+    grains, vol, diameter, _, scatter = fixed
     dx = matter.flatten(jnp.broadcast_to(diameter[..., None], vol.shape))
     column = rho*jnp.column_stack((jnp.diff(g.edge), dx)).ravel()
     k = len(net.photon)
     incident = jnp.concatenate((flux[:, None], extra.flux), axis=1).reshape(-1, k)
-    steady = grains.reshape(-1, k)/jnp.where(volume > 0., volume, 1.)[:, None]
+    extinction = grains if scatter is None else grains+scatter
+    steady = extinction.reshape(-1, k)/jnp.where(volume > 0., volume, 1.)[:, None]
 
-    def sweep(y, ne, at):
+    def sweep(y, ne, at, incident):
         return field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at,
                      incident=incident)
 

@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import charge, irradiance, matter, rays
+from . import charge, irradiance, matter, rays, scattered, tube
 from .advance import forcing
 from .projection import CircularLobe
 
@@ -52,7 +52,7 @@ def columns(wind, state, impact, *, view=None, by_phase=False):
     return distance @ density.sum(axis=1)
 
 
-def _ensemble(wind, g, state):
+def _ensemble(wind, g, state, stars):
     """Effective opacity and emissivity including gas and dust in clumps."""
     p = wind.inputs
     options = replace(wind.options, self_light=True)
@@ -64,7 +64,20 @@ def _ensemble(wind, g, state):
     source = irradiance.sources(p, options, g, a, state.medium, fixed,
                                 x.reshape(-1, len(net.weight)), ne.ravel(),
                                 charge.interval(net.logT, T.ravel()))
-    return source.opacity, source.wind/g.volume[:, None]
+    diffuse = None
+    if model.scattering:
+        chords = p.chords
+        if p.mesh is not None and options.geometry is not None:
+            chords = tube.paths(g, options.geometry, len(chords.mu), chords.faces)
+        elif p.mesh is not None:
+            split = rays.split(g, p.mesh.source)
+            chords = rays.geometry(split.edge, p.mesh.annuli), split
+        flux, *_, budget = scattered.solve(
+            p, options, g, chords, a, fixed, source, 0., stars, None, None)
+        if not budget.error <= options.field_tol:
+            raise ValueError("Scattered light did not converge in this snapshot")
+        diffuse = (source.eta*fixed[-1]*flux).sum(1)/g.volume[:, None]
+    return source.opacity, source.wind/g.volume[:, None], diffuse
 
 
 @partial(jax.jit, static_argnames=("reverse",))
@@ -92,6 +105,9 @@ def intensity(wind, state, impact, *, view=None):
     """Instantaneous emerging intensity [photons/cm²/s/sr] by origin.
 
     Each of stars, wind and background has shape (sightlines, groups).
+    With scattering, the extra 'scattered' term is the isotropized part.
+    The other terms include the exactly forward fraction. This approximation
+    can give large errors for a narrow beam or a scattered-light image.
     The transfer through this snapshot uses no retardation. Wind emission
     is included even when its feedback was disabled. An independent CIE
     cooling curve defines no spectrum, so that option is excluded. For
@@ -110,9 +126,11 @@ def intensity(wind, state, impact, *, view=None):
     _, _, stars = forcing(p.history, state.time)
     at = charge.interval(net.logT, q["temperature"])
     emitted = charge.spectrum(net, at, n*q["ne"][:, None])
+    diffuse = None
     if state.medium is not None:
-        opacity, emitted = _ensemble(wind, g, state)
+        opacity, emitted, diffuse = _ensemble(wind, g, state, stars)
     reverse = None
+    parent = slice(None)
     if view is not None:
         ds, parent, source = view._stellar_paths(g, impact, wind.geometry.R)
         opacity, emitted = opacity[parent], emitted[parent]
@@ -122,8 +140,13 @@ def intensity(wind, state, impact, *, view=None):
         volume = g.volume[sub.parent]*sub.fraction
         source = sub.stars/jnp.where(volume > 0., volume, 1.)
         opacity, emitted = opacity[sub.parent], emitted[sub.parent]
+        parent = sub.parent
         ds = lengths(sub, impact)
     else:
         ds, source = lengths(g, impact), g.source/g.volume
     result = _intensity(ds, opacity, source[:, None]*stars, emitted, p.background, reverse=reverse)
-    return dict(zip(("stars", "wind", "background"), np.asarray(result)))
+    result = dict(zip(("stars", "wind", "background"), np.asarray(result)))
+    if diffuse is not None:
+        beam = _intensity(ds, opacity, diffuse[parent], emitted, p.background, reverse=reverse)
+        result["scattered"] = np.asarray(beam[0])
+    return result

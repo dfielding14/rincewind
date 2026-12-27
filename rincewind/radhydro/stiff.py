@@ -120,7 +120,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
         dose = (abs(delta)*(absorbed+emitted)).sum(1)/target
         error = jnp.maximum(jnp.maximum(abs(balance), dose), abs(z-y).max(1))
         error = jnp.max(weight*error)
-        if getattr(field, "scattering", None) is not None:
+        if field.scattering is not None:
             error = jnp.maximum(error, field.scattering.error)
         step = (heat+correction-target)/(target+slope)
         dlogT = jnp.maximum(lower-x[:, -1], jnp.clip(step, -1., 1.))
