@@ -27,7 +27,7 @@ At $t=0.05$ the shock compresses the gas by a factor of four. By $t=0.20$ the pe
 With Python 3.11 or newer and [uv](https://docs.astral.sh/uv/), run the following from a terminal. In an existing checkout, start in its root directory and skip the first two commands.
 
 ```sh
-git clone https://github.com/dfielding14/rincewind.git
+git clone --branch physics/integrated https://github.com/dfielding14/rincewind.git
 cd rincewind
 uv venv --python 3.12
 uv pip install --python .venv/bin/python -e . git+https://github.com/dfielding14/dbfplot.git

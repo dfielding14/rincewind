@@ -83,6 +83,8 @@ else:
 
 The probabilities are about 0.648 and 0.961. The cloud loses mass. Check that `enthalpy + binding + emitted - absorbed` stays constant in erg/g. Multiply `ions` by `net.weight` to get the number of nuclei in each stage per gram.
 
+Now try a residence time of 20,000 years. The reacting parcel takes only 435 years to reach 10,000 K. Hydrogen is still 66% ionized when it arrives. The equilibrium path takes 2,980 years to reach the same temperature, where only 0.18% of H is ionized. The two estimates of $p$ are 0.979 and 0.862. **They predict opposite signs of mass exchange.** A temperature threshold allows ionized material to count as returned. It can still store a great deal of ionization energy.
+
 To analyze a wind use `net = wind.inputs.plasma`. Make each donor from `phase["temperature"][i, j]` and `phase["fractions"][i, j]`, where `phase = wind.phases(state)`. Repeat with zero flux, the local diffuse flux `phase["flux"][i, 0]` and the shielded flux in the chosen layer `j`. Use the actual diffuse thermal pressure in that shell. The full ion table, charge exchange and density-dependent line rates are used when supplied.
 
 For a dusty sample, also pass `grains=(wind.inputs.medium.grains, population)` to `parcel.follow`. Weight the grain inventories in the same proportion as the ions.

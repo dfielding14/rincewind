@@ -9,7 +9,7 @@ A strong adiabatic shock in a monatomic gas raises the density by a factor of fo
 Use a terminal with [uv](https://docs.astral.sh/uv/). If you already have a checkout, start in its root directory and skip the first two commands.
 
 ```sh
-git clone https://github.com/dfielding14/rincewind.git
+git clone --branch physics/integrated https://github.com/dfielding14/rincewind.git
 cd rincewind
 uv venv --python 3.12
 uv pip install --python .venv/bin/python -e . git+https://github.com/dfielding14/dbfplot.git
