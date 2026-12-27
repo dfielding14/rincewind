@@ -23,7 +23,7 @@ b_i = \beta\,\frac{\sqrt{(v_h-v_i)^2+(\sigma_i/a)^2}}{R_i\sqrt{\chi_i}}
 \max\!\left(0,1-\frac{2m_d}{m_i}\right).
 $$
 
-Here $\beta$ is `fragment_efficiency`, $\sigma_i$ is the ambient rms turbulent speed in `s.sigma` (zero by default) and $a=0.6$. With `TurbulentInterface`, breakup uses that law's efficiency and ambient Mach floor. The daughter floor $m_d$ is `destroy_fraction` times the **smallest** launch mass. Splitting stops at twice this floor, or wherever the ambient gas is no hotter than the cloud. The hot–cold exchange law governs subsequent mass gain or loss of the fragments.
+Here $\beta$ is `fragment_efficiency`, $\sigma_i$ is the ambient rms turbulent speed in `s.sigma` (zero by default) and $a=0.6$. With `TurbulentInterface` or `MixingParcel`, breakup uses that law's efficiency and ambient Mach floor. The daughter floor $m_d$ is `destroy_fraction` times the **smallest** launch mass. Splitting stops at twice this floor, or wherever the ambient gas is no hotter than the cloud. The hot–cold exchange law governs subsequent mass gain or loss of the fragments.
 
 [Ghosh et al. (2026), Fig. 3 and Eq. 5](https://arxiv.org/pdf/2510.03552#page=7) used this modified crushing time to describe the boundary between mass growth and destruction in turbulent winds. Using it for binary splitting, the equal daughter masses and the taper are **uncalibrated assumptions**. Applying an exchange law measured for a whole fragmenting cloud to every daughter may count the same increase in surface area twice.
 

@@ -78,3 +78,24 @@ class CloudArea(unittest.TestCase):
             else:
                 np.testing.assert_allclose(b.surface, sphere_measure(c))
                 self.assertGreater(b.surface.sum(), B.sum())
+
+    def test_balanced_exchange_saturates(self):
+        # Comoving turbulence with cooling chosen so G=L, hence R=1.
+        # The Riccati equation is dx/dt = 1 - a*x*(1+x).
+        gas = self.gas.at[:, 1].set(0.).at[:, 2].add(-50.*self.gas[:, 0])
+        model = self.model
+        field = lambda s: dict(inv_cool=2./3., sigma=2.)
+        rate = .01 * 2.**.25 * 10./11.
+        a = 4.*rate/3.
+        root = (np.sqrt(1.+4./a)-1.)*.5
+        decay = np.exp(-a*(1.+2.*root)*20.)
+        exact = root*(1.-decay)/(1.+decay*root/(root+1.))
+
+        def step(i, state):
+            C, area = state
+            _, C, b, _ = exchange_cells(gas, C, self.volume, 0., .02, model,
+                                        fields=field, surface=area)
+            return C, b.surface
+        C, area = jax.lax.fori_loop(0, 1000, step, (self.cold, sphere_measure(self.cold)))
+        np.testing.assert_allclose(C[:, 0], 1., rtol=1.e-10)
+        np.testing.assert_allclose(area-1., exact, rtol=1.e-5)

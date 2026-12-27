@@ -11,7 +11,9 @@ Does condensation stop when a cloud catches up with the wind? How fast does a su
 | `ng24-loss` | Replace just the stripping law with that of Nikolis & Gronke (2024) | Large relative Mach number |
 | `fb22-net` | Cancel the smaller of the two opposing transfers from both rates | Growth and loss comparable |
 
-All four choices use the same explicit ram-pressure force, donor velocities and energy budget. The laws return **shell totals** $G,L\ge 0$ in mass per time and signed force $F$ in momentum per time. They do not create cloud seeds or change the cloud count directly. Choose a separate [population model](population.md) for fragmentation or coagulation.
+Also try [turbulent-interface and mixing-parcel](interface-law.md) for turbulent winds. The latter can follow the [changing area of a cloud](cloud-area.md).
+
+All four choices in the table use the same explicit ram-pressure force, donor velocities and energy budget. The laws return **shell totals** $G,L\ge 0$ in mass per time and signed force $F$ in momentum per time. They do not create cloud seeds or change the cloud count directly. Choose a separate [population model](population.md) for fragmentation or coagulation.
 
 ```python
 from dataclasses import replace
