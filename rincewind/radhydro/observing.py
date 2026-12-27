@@ -101,7 +101,7 @@ def _intensity(distance, k, stars, wind, sky, reverse=None):
     return near
 
 
-def intensity(wind, state, impact, *, view=None):
+def intensity(wind, state, impact, *, view=None, transmission=False):
     """Instantaneous emerging intensity [photons/cm²/s/sr] by origin.
 
     Each of stars, wind and background has shape (sightlines, groups).
@@ -112,6 +112,8 @@ def intensity(wind, state, impact, *, view=None):
     is included even when its feedback was disabled. An independent CIE
     cooling curve defines no spectrum, so that option is excluded. For
     a tube use (x, y) in cm and view=CircularLobe(...), as in columns.
+    Set transmission=True to include the fraction of incident light
+    reaching the observer, e.g. when another lobe lies behind this one.
     """
     p = wind.inputs
     if p.curve is not None:
@@ -149,4 +151,7 @@ def intensity(wind, state, impact, *, view=None):
     if diffuse is not None:
         beam = _intensity(ds, opacity, diffuse[parent], emitted, p.background, reverse=reverse)
         result["scattered"] = np.asarray(beam[0])
+    if transmission:
+        depth = np.asarray(ds).T @ np.asarray(opacity)
+        result["transmission"] = np.exp(-depth if view is not None else -2*depth)
     return result
