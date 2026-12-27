@@ -36,13 +36,16 @@ class TurbulentInterface:
         if not isfinite(self.efficiency) or self.efficiency <= 0.:
             raise ValueError("efficiency must be positive and finite")
 
-    def speed(self, s):
-        """Effective crushing speed including any ambient Mach floor."""
+    def ambient(self, s):
+        """Ambient rms speed including the configured Mach floor."""
         sigma = s.sigma
         if self.mach:
             floor = self.mach*jnp.sqrt(GAMMA*s.temperature*s.temperature_ratio)
             sigma = jnp.where(sigma >= 0., jnp.maximum(sigma, floor), jnp.nan)
-        return crushing_speed(s.slip, sigma, self.efficiency)
+        return sigma
+
+    def speed(self, s):
+        return crushing_speed(s.slip, self.ambient(s), self.efficiency)
 
     def mixing_rate(self, s, model):
         """Inverse eddy time. Rebuild it so ambient motions enter only once."""
@@ -64,11 +67,25 @@ class MixingParcel(TurbulentInterface):
     """
 
     residence: float = 5.
+    stretch: float = 0.
 
     def __post_init__(self):
         super().__post_init__()
         if not isfinite(self.residence) or self.residence <= 0.:
             raise ValueError("residence must be positive and finite")
+        if not isfinite(self.stretch) or self.stretch < 0.:
+            raise ValueError("stretch must be nonnegative and finite")
+
+    def stretch_rate(self, s, grow, loss):
+        """Production of excess area relative to spheres [1/time]."""
+        sigma = self.ambient(s)
+        eddy = sigma*jnp.cbrt(s.radius/jnp.maximum(s.radius, s.driving_length))
+        cold = jnp.sqrt(GAMMA*s.temperature)
+        mixed = cold*s.temperature_ratio**.25
+        agitation = jnp.hypot(s.slip, eddy)
+        limit = jnp.hypot(cold, jnp.minimum(sigma, mixed))
+        fraction = grow/jnp.where(grow+loss > 0., grow+loss, 1.)
+        return self.stretch*fraction*jnp.minimum(agitation, limit)/s.radius
 
     def __call__(self, s, model, cooling):
         mix = self.mixing_rate(s, model)
@@ -81,6 +98,8 @@ class MixingParcel(TurbulentInterface):
         # Hot supply uses area times ambient density. Parcel enthalpy
         # fixes the mass ratio even when density and temperature contrasts differ.
         supply = 3*s.M/s.chi * rate
+        if self.stretch:
+            supply *= s.shape
         hot = model.f_cool*supply
         cold = model.f_mix*supply*jnp.sqrt(s.temperature_ratio)
         return Exchange(hot*(cool/total), cold*(escape/total), s.drag)

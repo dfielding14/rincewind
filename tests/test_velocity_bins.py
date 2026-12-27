@@ -11,6 +11,7 @@ import numpy as np
 from rincewind import kinetic
 from rincewind.clouds import Clouds, Sizes, local
 from rincewind.cold_flow import transport_step, velocity
+from rincewind.population import Sectional
 from rincewind.radial import volumes
 
 
@@ -100,6 +101,15 @@ class VelocityBins(unittest.TestCase):
             with self.assertRaises(ValueError):
                 base.resolve_velocity(bad)
 
+    def test_rebin_pools_only_streams_in_the_same_rectangle(self):
+        sizes = Sizes([1., 4.], [1., 0.]).resolve_velocity([0.])
+        model = Clouds(0., 0., sizes, .1, population="sectional")
+        c = jnp.array([row(4., -2.), row(4., 1.), row(1., 2.), row(4., 3.)])[:, None]
+        result, loss = kinetic.rebin(c, model)
+        np.testing.assert_allclose(result[:, 0], [np.zeros(5), row(1., 2.), row(4., -2.),
+                                                row(4., 2., count=2.)])
+        np.testing.assert_allclose(loss, 4.)
+
     def test_daughters_and_unequal_mass_products(self):
         sizes = Sizes([1., 3., 4.], [1., 0., 0.]).resolve_velocity([0., 1.])
         model = Clouds(0., 0., sizes, .1, population=rates(.4, 1.))
@@ -111,6 +121,30 @@ class VelocityBins(unittest.TestCase):
         np.testing.assert_allclose(c[7, 0], row(4.3, v, .02))
         np.testing.assert_allclose(events.collision_loss, .02*.5*(1.1*3.2/4.3)*5.**2)
         np.testing.assert_allclose(events.projection_loss, 0., atol=1.e-14)
+
+    def test_split_matches_full_pair_update(self):
+        sizes = Sizes([1., 2., 4.], [1., 0., 0.]).resolve_velocity([0.])
+        split = Sectional(fragment_efficiency=.5)
+        model = Clouds(0., 0., sizes, .1, population=split)
+        c = jnp.array([row(m, v*m, wind=.1*m) for m in sizes.pivots for v in (-1., 1.)])[:, None]
+        # A material tracer and an extensive surface moment accompany each donor.
+        c = jnp.concatenate((c, .3*c[..., :1], c[..., :1]**(2/3)), axis=-1)
+        fields = states(model, jnp.ones(1))
+
+        def generic(s, model, cooling):
+            return split(s, model, cooling)
+        generic.sectional = True
+
+        fast = kinetic.advance(c, .02, model, None, fields)
+        full = kinetic.advance(c, .02, replace(model, population=generic), None, fields)
+        self.assertGreater(fast[1].projection_loss[0], 0.)
+        for a, b in zip(jax.tree.leaves(fast), jax.tree.leaves(full)):
+            np.testing.assert_allclose(a, b, atol=1.e-14, rtol=1.e-14)
+        no_events = replace(model, population=Sectional())
+        same, ledger, peak = kinetic.advance(c, .02, no_events, None, fields)
+        np.testing.assert_array_equal(same, c)
+        self.assertEqual(peak, 0.)
+        np.testing.assert_array_equal(ledger, 0.)
 
     def test_counterstreams_without_mergers(self):
         coarse, pooled, ok = crossing(False)
@@ -155,3 +189,31 @@ class VelocityBins(unittest.TestCase):
         np.testing.assert_array_equal(events.projection_loss[-1], 0.)
         np.testing.assert_array_equal(after[:, :-1, 4] > 0., after[:, :-1, 0] > 0.)
         np.testing.assert_allclose(after[..., 2], after[..., 0]*(2.5*T+.5*v*v), atol=0., rtol=1.e-14)
+
+    def test_rare_partner_resolved_over_a_long_step(self):
+        m, v, T = 1.e37, 3.e7, 1.e12
+        sizes = Sizes([m, 2*m, 3*m], [1., 0., 0.])
+        K = 1.e47*jnp.array([[0., 1., 0.], [1., 0., 0.], [0., 0., 0.]])
+        model = Clouds(0., 0., sizes, T, population=rates(0., K[..., None]))
+        c = jnp.array([row(m, v, 1.e-300, hc=2.5*T), row(2*m, -v, hc=2.5*T), np.zeros(5)])[:, None]
+        fields = states(model, jnp.array([1.e60]))
+        step = jax.jit(lambda c: kinetic._stage(c, fields(c, 0.), 1.e12, model, None))
+        c, events, _ = step(c)
+        np.testing.assert_allclose(events.coagulate, 1.e-301, atol=0., rtol=2.e-15)
+        np.testing.assert_allclose(c[2, 0], row(3*m, -v/3, 1.e-301, hc=2.5*T), atol=0., rtol=1.e-13)
+
+    def test_opposite_cgs_momenta_on_a_bin_edge(self):
+        # Fusing the multiply and add in mi*vi + mj*vj can put the two
+        # ordered halves of an exactly stationary product on opposite sides.
+        m, v, T = 1.13e37, 2.35e7, 1.e12
+        sizes = Sizes([m, 2*m], [1., 0.]).resolve_velocity([0.])
+        K = jnp.zeros((4, 4, 1)).at[0, 1].set(1.e47).at[1, 0].set(1.e47)
+        model = Clouds(0., 0., sizes, T, population=rates(0., K))
+        c = jnp.array([row(m, -v, hc=2.5*T), row(m, v, hc=2.5*T), np.zeros(5), np.zeros(5)])[:, None]
+        fields = states(model, jnp.array([1.e60]))
+        stage = jax.jit(lambda c: kinetic._stage(c, fields(c, 0.), 1.e12, model, None))
+        after, events, _ = stage(c)
+        np.testing.assert_array_equal(after[2], 0.)
+        np.testing.assert_allclose(velocity(after)[3]/v, 0., atol=2.e-16)
+        np.testing.assert_allclose(after[3, 0, [0, 2, 4]], [.2*m, .5*m*T, .1], rtol=1.e-13)
+        np.testing.assert_allclose(events.collision_loss, .1*m*v*v)

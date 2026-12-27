@@ -7,6 +7,7 @@ import jax.numpy as jnp
 
 from .clouds import _checked
 from .cold_flow import velocity
+from .population import Sectional
 
 
 class Events(NamedTuple):
@@ -18,18 +19,25 @@ class Events(NamedTuple):
     projection_loss: jax.Array
 
 
-def hazards(s, model, cooling):
-    """Split frequency and merger frequency with each partner bin, per cloud."""
+def _no_pairs(model):
+    return type(model.population) is Sectional and model.population.stick_probability == 0.
+
+
+def hazards(s, model, cooling, *, dt=1.):
+    """Split and per-partner merger frequencies, optionally scaled by dt."""
     if s.volume is None:
         raise ValueError("Sectional rates require cell volumes")
     split, kernel = model.population(s, model, cooling)
     floor = model.destroy_fraction*model.mass.masses[0]
     split = _checked(split, s.present & (s.mass > 2.*floor))
+    if _no_pairs(model):
+        return dt*split, kernel  # Identically zero for this built-in law.
     kernel = _checked(kernel, s.present[:, None] & s.present[None, :])
     reverse = kernel.swapaxes(0, 1)
     mean = .5*(kernel+reverse)
-    kernel = jnp.where(abs(kernel-reverse) <= 1.e-12*mean, mean, jnp.nan)
-    return split, (kernel/s.volume)*s.N[None, :]
+    # Multiply by the partner count last. N/V can underflow in cgs.
+    pair = jnp.where(abs(kernel-reverse) <= 1.e-12*mean, dt*(mean/s.volume), jnp.nan)
+    return dt*split, pair*s.N[None, :]
 
 
 def _bin(mass, v, model):
@@ -55,22 +63,42 @@ def rebin(C, model):
     return result.at[dest, n, 2].add(-loss), loss.sum(0)
 
 
+def _split_stage(C, fraction, daughter, v):
+    """Each parent sends material to just one daughter bin."""
+    n = jnp.arange(C.shape[1])
+    keep = (1.-fraction[..., None])*C
+    moved = fraction[..., None]*C
+    count = moved[..., 4]
+    after = keep.at[daughter, n].add(moved.at[..., 4].set(2.*count))
+    mean = velocity(after)
+    loss = .5*keep[..., 0]*(v-mean)**2
+    loss = loss.at[daughter, n].add(.5*moved[..., 0]*(v-mean[daughter, n])**2)
+    zero = jnp.zeros_like(count[0])
+    events = Events(count.sum(0), zero, zero, loss.sum(0))
+    return after.at[..., 2].add(-loss), events, fraction.max()
+
+
 def _stage(C, s, dt, model, cooling):
-    split, partner = hazards(s, model, cooling)
-    split, partner = dt*split, dt*partner
+    split, partner = hazards(s, model, cooling, dt=dt)
     # A cgs product may have finite mass even if its count underflows.
     # Leave both parents intact and allow for the RK half-weights.
     tiny = 8*jnp.finfo(C.dtype).tiny
     split = jnp.where(split*s.N < tiny, 0., split)
-    small = .5*partner*s.N[:, None] < tiny
-    partner = jnp.where(small | small.swapaxes(0, 1), 0., partner)
-    spent = split+partner.sum(1)
     # An unresolved transport tail may retain momentum after N underflows.
     v = velocity(C)
     daughter = _bin(.5*s.mass, v, model)
+    if _no_pairs(model):
+        return _split_stage(C, split, daughter, v)
+    small = .5*partner*s.N[:, None] < tiny
+    partner = jnp.where(small | small.swapaxes(0, 1), 0., partner)
+    spent = split+partner.sum(1)
     pair_mass = s.mass[:, None]+s.mass[None, :]
-    p = s.mass*v
+    p = C[..., 1]/jnp.where(s.N > 0., s.N, 1.)
     product = _bin(pair_mass, (p[:, None]+p[None, :])/pair_mass, model)
+    if model.mass.velocity_edges is not None:
+        # At a bin edge rounding can depend on the order of the parents.
+        # Both halves of a merger must enter one bin. Break ties upward.
+        product = jnp.maximum(product, product.swapaxes(0, 1))
     i, n = jnp.arange(len(C))[:, None], jnp.arange(C.shape[1])
 
     # Fraction of the mass of each donor going to each destination. An
@@ -98,6 +126,9 @@ def _stage(C, s, dt, model, cooling):
 
 def advance(C, dt, model, cooling, states):
     """Two-stage SSP Runge–Kutta for the moments in each occupied bin."""
+    if _no_pairs(model) and not model.population.fragment_efficiency:
+        zero = jnp.zeros(C.shape[1], dtype=C.dtype)
+        return C, Events(zero, zero, zero, zero), jnp.zeros((), dtype=C.dtype)
     trial, a, left = _stage(C, states(C, 0.), dt, model, cooling)
     end, b, right = _stage(trial, states(trial, dt), dt, model, cooling)
     events = jax.tree.map(lambda x, y: .5*(x+y), a, b)
