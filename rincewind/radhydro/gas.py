@@ -126,7 +126,7 @@ def fluxes(g, U, reservoir=None):
     return F, force
 
 
-def advect(g, net, ions, mass, flow, dt, reservoir=None):
+def advect(g, net, ions, mass, flow, dt, reservoir=None, *, normalize=None):
     """Reconstruct fractions at faces, normalizing each element separately."""
     x = ions/mass[:, None]
     gradient = jnp.diff(x, axis=0)/jnp.diff(g.center)[:, None]
@@ -136,6 +136,8 @@ def advect(g, net, ions, mass, flow, dt, reservoir=None):
 
     def extrapolate(r):
         y = jnp.maximum(x+(r-g.center)[:, None]*slope, 0.)
+        if normalize is not None:
+            return normalize(y, x)
         return y / (y @ net.members)[:, net.element]
 
     lo, hi = extrapolate(g.edge[:-1]), extrapolate(g.edge[1:])
@@ -151,14 +153,16 @@ def advect(g, net, ions, mass, flow, dt, reservoir=None):
 
 
 def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None,
-         reservoir=None):
+         reservoir=None, *, carriers=None, stages=False):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
     Ions hold shell mass times fraction within each element. The fifth
     budget entry tracks advected ionization potential energy. Inject mass
     at rest or comoving with the gas. 'power' specifies thermal injection.
     With a reservoir, return separate signed exports at the inner and
-    outer faces. By default return their sum.
+    outer faces. By default return their sum. Optional carriers supply the
+    flux and injection fractions of ions plus grains. Return the intermediate
+    grid, gas and both mass fluxes when advecting additional invariants.
     """
     def stage(g, u, populations, original=None):
         if move is None:
@@ -168,8 +172,11 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
             h, F, force, valid = move(g, u, dt, original)
         source = g.source[:, None] * jnp.array([mass_rate, 0., power, mass_rate])
         source = source.at[:, 2].add(source[:, 0]*g.phi)
-        J = advect(g, net, populations, u[:, 0], F[:, 0], dt, reservoir)
-        mix = populations/u[:, :1] if injected is None else injected
+        if carriers is None:
+            J = advect(g, net, populations, u[:, 0], F[:, 0], dt, reservoir)
+            mix = populations/u[:, :1] if injected is None else injected
+        else:
+            J, mix = carriers(g, populations, u[:, 0], F[:, 0], dt)
         j = source[:, :1]*mix
         s = source.at[:, 1].add(force)
         boost = jnp.zeros(2)
@@ -179,16 +186,19 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
             kinetic = .5*momentum*velocity
             boost = jnp.stack((momentum.sum(), kinetic.sum()))
             s = s.at[:, 1].add(momentum).at[:, 2].add(kinetic)
-        added = jnp.append(s.sum(axis=0), j.sum(axis=0) @ net.binding)
+        ni = len(net.weight)
+        added = jnp.append(s.sum(axis=0), j[:, :ni].sum(axis=0) @ net.binding)
+        exported = J[:, :ni]
         if reservoir is None:
-            escaped = jnp.append(F[-1]-F[0], (J[-1]-J[0]) @ net.binding)
+            escaped = jnp.append(F[-1]-F[0], (exported[-1]-exported[0]) @ net.binding)
         else:
-            escaped = jnp.stack((-jnp.append(F[0], J[0] @ net.binding),
-                                 jnp.append(F[-1], J[-1] @ net.binding)))
+            escaped = jnp.stack((-jnp.append(F[0], exported[0] @ net.binding),
+                                 jnp.append(F[-1], exported[-1] @ net.binding)))
         return (h, valid, u + dt*(F[:-1]-F[1:]+s),
-                populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost)
+                populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost, F[:, 0])
 
-    g, first, a, x, src, out, boost = stage(grid, U, ions)
-    h, second, b, y, src2, out2, boost2 = stage(g, a, x, grid)
-    return (h, first & second, .5*(U+b), .5*(ions+y),
-            .5*dt*(src+src2), .5*dt*(out+out2), .5*dt*(boost+boost2))
+    g, first, a, x, src, out, boost, f = stage(grid, U, ions)
+    h, second, b, y, src2, out2, boost2, f2 = stage(g, a, x, grid)
+    result = (h, first & second, .5*(U+b), .5*(ions+y),
+              .5*dt*(src+src2), .5*dt*(out+out2), .5*dt*(boost+boost2))
+    return (*result, (g, a, f, f2)) if stages else result

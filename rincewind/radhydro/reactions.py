@@ -1,0 +1,112 @@
+"""Conservative radiation, chemistry and grain updates for all phases."""
+
+import jax.numpy as jnp
+
+from .. import dust
+from ..physics import GAMMA
+from ..radiation.atoms import K_B
+from . import buoyancy, irradiance, matter, medium, multifluid
+
+
+def _grains(p, a, dt):
+    """Transfer atoms to or from grains. Neutralization leaves as IR."""
+    model, net = p.medium.grains, p.plasma
+    if model is None:
+        return a, 0.
+    ions, grains = matter.unpack(net, a.material)
+    _, T = matter.thermal(net, a, matter.fractions(net, a))
+    cold = 0. if T.shape[1] == 1 else (jnp.arange(T.shape[1]) > 0).astype(float)
+    ions, grains, release = dust.react(model, net, ions, grains, dt,
+                                      a.density*net.nuclei[0], T, cold=cold)
+    material = jnp.concatenate((ions, *grains), axis=-1)
+    return a._replace(material=material), release.sum()
+
+
+def _midpoint(weights, mass, v, impulse):
+    """Each cloud moves as a whole, even when only its skin absorbs photons."""
+    cold = matter.streams(mass[:, 1:], weights)
+    force = matter.streams(impulse[:, 1:], weights).sum(-1)
+    total = cold.sum(-1)
+    dv = force/jnp.where(total > 0., total, 1.)
+    cold_dv = matter.flatten(jnp.broadcast_to(dv[..., None], cold.shape))
+    return v+.5*jnp.column_stack((impulse[:, 0]/mass[:, 0], cold_dv))
+
+
+def _infrared(p, a, y, field, v, flux, extra, dt, release):
+    model, net = p.medium.grains, p.plasma
+    if model is None:
+        return extra, 0.
+    power, work = jnp.zeros_like(flux), 0.
+    if field.dust_force is not None:
+        power, work = field.dust_power, field.dust_force*v
+    _, solids = matter.unpack(net, a.material)
+    ne, T = matter.thermal(net, a, y)
+    heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work)
+    extra = medium.record(extra, dust_absorbed=dt*power, dust_heat=dt*heat,
+                          infrared=dt*ir.sum()+release)
+    return extra, dt*ir
+
+
+def _deposit(U, extra, weights, material, ni, flux, impulse, energy, heat):
+    """Add the same recoil to the energy and momentum of each moving stream."""
+    U = U.at[:, 1].add(impulse[:, 0]).at[:, 2].add(energy[:, 0])
+    C = extra.cold
+    kick = matter.streams(impulse[:, 1:], weights).sum(-1)
+    work = matter.streams(energy[:, 1:], weights).sum(-1)
+    C = C.at[..., 1].add(kick).at[..., 2].add(work)
+    layers = jnp.concatenate((material[:, 1:], heat[:, 1:, None]), axis=-1)
+    record = matter.streams(layers, weights)
+    C = C.at[..., 5:].set(record.reshape(C[..., 5:].shape))
+    extra = extra._replace(cold=C, grains=material[:, 0, ni:], flux=flux[:, 1:])
+    return U, material[:, 0, :ni], extra
+
+
+def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
+    net, weights = p.plasma, opt.medium.layers
+    previous = buoyancy.pressure(g, U)
+    a = matter.phases(g, U, ions, extra, weights)
+    a, release = _grains(p, a, dt)
+    m = a.mass
+    y, field, error, count = irradiance.solve(p, opt, g, chords, a, extra, dt, stars, flux, stored)
+    y = y.reshape(*m.shape, len(net.weight))
+    light = field.flux.reshape(*m.shape, len(net.photon))
+    number = m[..., None]*y
+    ni = len(net.weight)
+    old = a.material[..., :ni]
+    binding = (number-old) @ net.binding
+    material = a.material.at[..., :ni].set(number)
+    impulse = dt*field.force.reshape(m.shape)
+    v = _midpoint(weights, m, a.velocity, impulse)
+    kinetic = v*impulse
+    extra, ir = _infrared(p, a, y, field, v, light, extra, dt, release)
+    emitted = dt*field.lost.reshape(m.shape)+ir
+    absorbed = dt*field.absorbed.reshape(m.shape)
+    transient = opt.mode == "nei"
+    energy = absorbed-emitted-(binding if transient else 0.)
+    heat = a.heat+energy-kinetic
+
+    # A temperature floor is an external source of heat. Report its cost.
+    floors = jnp.full(m.shape[1], GAMMA*opt.medium.cloud_floor).at[0].set(opt.temperature_floor)
+    minimum = K_B/(GAMMA-1.)*floors*(number @ (net.weight+net.electrons))
+    cost = jnp.where(floors > 0., jnp.maximum(minimum-heat, 0.), 0.)
+    heat += cost
+    energy += cost
+    extra = medium.record(extra, cloud_floor=cost[:, 1:])
+    change = abs(heat-a.heat)/jnp.where(a.heat > 0., a.heat, 1.)
+    if transient:
+        electrons = abs((number-old) @ net.electrons)/net.nuclei.sum()
+        change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
+    assigned = 0. if transient else binding.sum()
+    budget = jnp.stack((emitted.sum()+release, absorbed.sum(), impulse.sum(),
+                        kinetic.sum(), assigned))
+    U, ions, extra = _deposit(U, extra, weights, material, ni, light, impulse, energy, heat)
+    U, extra = multifluid.compress(g, U, extra, previous, opt.medium)
+    final = matter.phases(g, U, ions, extra, weights)
+    volume = (final.mass[:, 1:]/final.density[:, 1:]).sum(1)
+    peak = jnp.maximum(extra.peak_filling, jnp.max(volume/g.volume))
+    extra = extra._replace(peak_filling=peak)
+    valid = jnp.all((final.heat > 0.) | (m == 0.)) & jnp.all(m >= 0.)
+    valid &= (peak < 1.) & jnp.all(extra.KL >= 0.) & jnp.all(jnp.isfinite(extra.cold))
+    valid &= jnp.all(material >= 0.) & jnp.all(jnp.isfinite(material))
+    field = field._replace(flux=light[:, 0])
+    return U, ions, extra, field, change.max(), budget, cost.sum(), error, count, valid

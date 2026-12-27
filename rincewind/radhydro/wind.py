@@ -7,10 +7,10 @@ from pathlib import Path
 import jax
 import numpy as np
 
-from .. import checkpoint
+from .. import cascade, checkpoint
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, gas, rays, material
+from . import charge, gas, rays, material, matter, medium as components
 from .advance import Inputs, Options, State, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -93,7 +93,8 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, material_cells=0, focus=None, reservoir=None, geometry=None, tube=None):
+                 material_face=None, material_cells=0, focus=None, reservoir=None,
+                 geometry=None, tube=None, medium=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -154,11 +155,15 @@ class Wind:
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         if reservoir is not None:
             reservoir = boundary(plasma, g.edge, reservoir)
+        model = setup = None
+        if medium is not None:
+            model, setup = components.setup(medium, plasma, radius, g, curve)
         self.inputs = jax.device_put(
-            Inputs(g, plasma, chords, source, background, injected, curve, screen, mesh, reservoir))
+            Inputs(g, plasma, chords, source, background, injected, curve, screen,
+                   mesh, reservoir, setup))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor),
-                               geometry=geometry)
+                               geometry=geometry, medium=model)
 
     @property
     def geometry(self):
@@ -172,7 +177,8 @@ class Wind:
             paths = rays.geometry(rays.split(g, mesh.source).edge, mesh.annuli)
         return rays.isotropic(paths, self.inputs.background)
 
-    def initial(self, nH, temperature, velocity=0., *, ions=None, time=0.):
+    def initial(self, nH, temperature, velocity=0., *, ions=None, time=0.,
+                clouds=None, eddies=None):
         """Shell gas with n_H [cm^-3], T [K], v [cm/s] and optional ion fractions.
 
         The default charges balance the optically thin external background.
@@ -193,6 +199,14 @@ class Wind:
         internal = K_B*T*(x @ net.electrons + net.nuclei.sum())/(GAMMA-1)
         U = np.column_stack((M, M*v, M*(internal+.5*v*v+g.phi), np.zeros(n)))
         populations = np.asarray(M[:, None]*x)
+        model = self.options.medium
+        extra, carried = None, 0.
+        if model is not None:
+            U, populations, extra = components.initial(
+                self.inputs, model, U, populations, T, clouds, eddies)
+            carried = matter.inventory(net, extra.cold, model.layers)
+        elif clouds is not None or eddies is not None:
+            raise ValueError("Choose a Medium before supplying clouds or eddies")
         zero = np.zeros(5)
         mesh = self.inputs.mesh
         radius = 0. if mesh is None else g.edge[len(mesh.hot)]
@@ -202,16 +216,17 @@ class Wind:
             boundary = np.zeros((5, len(net.photon)))
         return jax.device_put(State(
             light_boundary=boundary,
+            medium=extra,
             contact_radius=np.float64(radius),
             layer_edges=None if mesh is None else mesh.layer,
             boundary=None if self.inputs.reservoir is None else np.zeros((2, 5)),
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
-            initial=inventory(net, U, populations), source=zero, boost=np.zeros(2), out=zero,
+            initial=inventory(net, U, populations)+carried, source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
             steps=np.int64(0), rejected=np.int64(0), sweeps=np.int64(0),
             stored=stored, floor_heat=np.float64(0.)))
 
-    def initial_flow(self, profile, *, time=0.):
+    def initial_flow(self, profile, *, time=0., clouds=None, eddies=None):
         """Sample a cgs (rho, v, P) profile with collisional equilibrium ions.
 
         Radiation and chemical evolution begin on advance, so the initial
@@ -222,7 +237,8 @@ class Wind:
         T, ions = collisional(net, q)
         floor = self.options.temperature_floor
         T = np.where(np.isclose(T, floor, atol=0., rtol=1.e-8), floor, T)
-        return self.initial(q[:, 0]*net.nuclei[0], T, q[:, 1], ions=ions, time=time)
+        return self.initial(q[:, 0]*net.nuclei[0], T, q[:, 1], ions=ions, time=time,
+                            clouds=clouds, eddies=eddies)
 
     def advance(self, state, stop, *, limit=100000):
         """Return a new state at absolute time stop [s]. The input is unchanged."""
@@ -247,15 +263,38 @@ class Wind:
         net, g = self.inputs.plasma, self.grid(state)
         rho, v, p, tracer = gas.primitive_gas(g, state.U).T
         x = state.ions/state.U[:, :1]
-        ne, T = charge.thermal(net, rho, p, x)
+        other = {}
+        if state.medium is not None:
+            other["total_pressure"] = p
+            p = p-(GAMMA-1.)*state.medium.KL[:, 0]/g.volume
+            other["k"], other["length"] = cascade.fields(state.U[:, 0], state.medium.KL)
+        ne, T = charge.thermal(net, rho, p, x, depleted=state.medium is not None)
         return jax.device_get(dict(radius=g.center, density=rho, velocity=v, pressure=p,
                                    temperature=T, wind=tracer, ne=ne, nH=rho*net.nuclei[0],
-                                   fractions=x, flux=state.flux))
+                                   fractions=x, flux=state.flux, **other))
+
+    def phases(self, state):
+        """Per-shell diffuse and cloud-layer properties. Phase zero is diffuse."""
+        if state.medium is None:
+            raise ValueError("Supply a Medium to follow more than one reservoir")
+        return components.profile(self.inputs, self.options.medium, self.grid(state), state)
+
+    def transfers(self, state):
+        """Cumulative mass, number and energy transfers in the optional medium."""
+        if state.medium is None:
+            return {}
+        return dict(zip(components.TOTALS, np.asarray(state.medium.totals)))
 
     def residuals(self, state):
         """Signed conservation residuals in grams, g cm/s, erg and photon counts."""
         net = self.inputs.plasma
         inventory_now = inventory(net, state.U, state.ions)
+        if state.medium is not None:
+            cold = matter.inventory(net, state.medium.cold, self.options.medium.layers)
+            inventory_now += np.asarray(cold+state.medium.cloud_out)
+            losses = self.transfers(state)
+            inventory_now[2] += sum(losses[k] for k in
+                                    ("projection_loss", "stream_loss", "gravity_error"))
         mass, momentum, energy, wind, stored = inventory_now-state.initial-state.source+state.out
         radiated, absorbed, impulse, _, assigned = state.energy
         external, emitted, intercepted, escaped = state.photons
@@ -287,6 +326,8 @@ class Wind:
         data = state._asdict()
         if data.pop("stored") is not None:
             data.update(zip(("inward", "outward", "cavity"), state.stored))
+        if data.pop("medium") is not None:
+            data.update(("medium."+k, v) for k, v in state.medium._asdict().items())
         data = {k: v for k, v in data.items() if v is not None}
         with checkpoint.atomic(Path(path)) as out:
             np.savez(out, signature=self._signature, **data)
@@ -299,4 +340,7 @@ class Wind:
             values = {k: data[k] for k in State._fields if k in data}
             if self.options.light_travel:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
+            if self.options.medium is not None:
+                keys = components.Components._fields
+                values["medium"] = components.Components(*(data["medium."+k] for k in keys))
             return jax.device_put(State(**values))

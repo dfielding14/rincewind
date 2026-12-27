@@ -1,0 +1,91 @@
+"""Radiative losses of an unresolved hot–cold interface in cgs."""
+
+from functools import partial
+
+import jax.numpy as jnp
+
+from .. import cloud_sources
+from ..physics import GAMMA
+from ..radiation.atoms import K_B
+from . import charge, coupling, gas, matter, medium
+
+
+def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives):
+    """Temperature and gas abundance at the geometric mean kinetic temperature."""
+    ni = len(net.weight)
+    x = matter.layers(hot_passives, weights)[..., :ni].sum(-2)
+    y = matter.layers(cold_passives, weights)[..., :ni].sum(-2)
+    y = jnp.where(y.sum(-1, keepdims=True) > 0., y, x)
+    particles = K_B*(net.weight+net.electrons)
+    Th, Tc = p_over_rho/(x @ particles), cold/(y @ particles)
+    # Isobaric mixing in the constant molecular weight limit.
+    f = 1./(1.+jnp.sqrt(Th/Tc))
+    mixed = y+f[..., None]*(x-y)
+    return jnp.sqrt(Th*Tc), mixed, Tc, y
+
+
+def _cooling(p, T, pressure, reference, *, spectrum=False):
+    """CIE inverse cooling time or photon yield per erg of interface loss."""
+    net = p.plasma
+    at = charge.interval(net.logT, T.ravel())
+    x = charge.linear(p.medium.collisional, at)
+    if p.medium.grains is not None:
+        abundance = reference.reshape(x.shape) @ net.members
+        x *= abundance[:, net.element]
+    P = jnp.broadcast_to(pressure, T.shape).ravel()
+    rho = P/(K_B*T.ravel()*(x @ (net.weight+net.electrons)))
+    number = rho[:, None]*(x*net.weight)
+    pairs = number*(rho*(x @ net.electrons))[:, None]
+    loss = (pairs*charge.linear(net.power, at)).sum(1)
+    loss += coupling.neutral_loss(net, at, number)
+    if p.curve is not None:
+        loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T.ravel()), *p.curve, left=0.)
+    if spectrum:
+        rates = charge.spectrum(net, at, pairs)
+        yield_ = rates/jnp.where(loss > 0., loss, 1.)[:, None]
+        return yield_.reshape((*T.shape, len(net.photon)))
+    return ((GAMMA-1.)*loss/P).reshape(T.shape)
+
+
+def cooling_times(p, weights, s):
+    T, x, Tc, y = _mixed(p.plasma, weights, s.pressure/s.rho, s.temperature,
+                          s.passive_hot, s.passive_cold)
+    return dict(inv_cool=_cooling(p, T, s.pressure, x),
+                inv_cold=_cooling(p, Tc, s.confining, y))
+
+
+def exchange(p, opt, g, U, ions, extra, time, dt):
+    """Exchange at common pressure. Normalized emission adds no extra loss."""
+    net, model = p.plasma, opt.medium
+    weights = model.layers
+    C = extra.cold
+    Tc = cloud_sources.cloud_temperature(C, g.phi, model.clouds)
+    material = jnp.concatenate((ions, extra.grains), axis=-1)
+    passive = matter.distribute(material, jnp.zeros(len(ions)), weights)
+    hot = jnp.concatenate((U, passive), axis=-1)
+    KL = None if model.turbulence is None else extra.KL
+    after, cold, book, peak = cloud_sources.exchange_cells(
+        hot, C, g.volume, g.phi, dt, model.clouds, position=g.center, time=time,
+        temperature=Tc, fields=partial(cooling_times, p, weights),
+        KL=KL, wake=model.wake, confinement=True)
+    material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
+    light = jnp.zeros_like(extra.interface)
+    if opt.self_light and model.interface_light:
+        thermal = U.at[:, 2].add(-extra.KL[:, 0])
+        rho, _, P, _ = gas.primitive_gas(g, thermal).T
+        hot0 = passive/U[:, :1]
+        cold0 = C[..., 5:]/jnp.where(C[..., :1] > 0., C[..., :1], 1.)
+        T, x, _, _ = _mixed(net, weights, P/rho, Tc, hot0, cold0)
+        photons = _cooling(p, T, P, x, spectrum=True)
+        light = (photons*(book.radiation/dt)[..., None]).sum(axis=0)
+    extra = medium.record(extra, growth=book.grow, shedding=book.loss,
+                          splits=book.fragment, mergers=book.coagulate,
+                          mixing_loss=book.radiation, collision_loss=book.collision_loss,
+                          projection_loss=book.projection_loss, wake=book.wake_energy,
+                          dropout=book.dropout)
+    ni = len(net.weight)
+    extra = extra._replace(KL=extra.KL if KL is None else book.KL,
+                           cold=matter.partition(g, cold, weights),
+                           grains=material[:, ni:], interface=light)
+    lost = book.radiation.sum()+book.collision_loss.sum()
+    return after[:, :4], material[:, :ni], extra, lost, peak/model.clouds.step_fraction

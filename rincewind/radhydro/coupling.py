@@ -20,6 +20,8 @@ class Field(NamedTuple):
     stored: tuple | None = None
     shielded: jax.Array | float = 0.
     light_boundary: jax.Array | None = None
+    dust_power: jax.Array | None = None
+    dust_force: jax.Array | None = None
 
 
 def transport(grid, chords, opacity, stars, wind, background, stored=None, dt=None):
@@ -63,11 +65,11 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
                  force, budget, light.stored, shielded, light.boundary)
 
 
-def dark(grid, net, rho, pressure, x, curve):
+def dark(grid, net, rho, pressure, x, curve, *, volume=None, depleted=False):
     """Collisional equilibrium with an optional cooling curve per n_H squared."""
     zero = jnp.zeros_like(x)
-    y, error = charge.at_pressure(net, rho, pressure, x, (zero, zero))
-    ne, T = charge.thermal(net, rho, pressure, y)
+    y, error = charge.at_pressure(net, rho, pressure, x, (zero, zero), depleted=depleted)
+    ne, T = charge.thermal(net, rho, pressure, y, depleted=depleted)
     if curve is None:
         at = charge.interval(net.logT, T)
         loss = ne*rho*jnp.sum(y*net.weight*charge.linear(net.power, at), axis=1)
@@ -75,7 +77,8 @@ def dark(grid, net, rho, pressure, x, curve):
     else:
         loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T), *curve, left=0.)
     n, k = len(T), len(net.photon)
-    field = Field(jnp.zeros((n, k)), grid.volume*loss, jnp.zeros(n),
+    volume = grid.volume if volume is None else volume
+    field = Field(jnp.zeros((n, k)), volume*loss, jnp.zeros(n),
                   jnp.zeros(n), jnp.zeros((4, k)))
     return y, field, error, 0
 
@@ -108,16 +111,18 @@ def predict_flux(net, column, opacity, y, rates, incident, actual):
 
 
 def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
-                background, stored=None, screen=None):
+                background, stored=None, screen=None, *, sweep=None,
+                volume=None, column=None, depleted=False):
     """Iterate opacity, emissivity and photo rates to a consistent photon field."""
-    ne0, T0 = charge.thermal(net, rho, pressure, x)
+    ne0, T0 = charge.thermal(net, rho, pressure, x, depleted=depleted)
+    volume = grid.volume if volume is None else volume
     at0 = charge.interval(net.logT, T0)
     transient = options.mode == "nei"
     predict = transient and stored is None
     frequency = 1/dt if transient else 1.e-40
     up = ne0[:, None] * charge.linear(net.impact, at0)
     if predict:
-        column = rho*jnp.diff(grid.edge)
+        column = rho*jnp.diff(grid.edge) if column is None else column
         neutral = slice(0, 3, 2)
         once = slice(1, 4, 2)
         alpha = charge.linear(net.alpha[:, once], at0)
@@ -133,14 +138,17 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
         rates = charge.photo(net, incident)
         if transient:
             # Freeze T and n_e during this short, implicit chemistry step.
-            y = charge.advance(net, x, ne0, at0, rates, dt, extra)
+            y = charge.advance(net, x, ne0, at0, rates, dt, extra, depleted=depleted)
             ne, at, error = ne0, at0, 0.
         else:
-            y, error = charge.at_pressure(net, rho, pressure, x, rates, extra)
-            ne, T = charge.thermal(net, rho, pressure, y)
+            y, error = charge.at_pressure(net, rho, pressure, x, rates, extra, depleted=depleted)
+            ne, T = charge.thermal(net, rho, pressure, y, depleted=depleted)
             at = charge.interval(net.logT, T)
-        field = radiation(grid, net, chords, rho, y, ne, at,
-                          stars, background, options.self_light, stored, dt, screen)
+        if sweep is None:
+            field = radiation(grid, net, chords, rho, y, ne, at,
+                              stars, background, options.self_light, stored, dt, screen)
+        else:
+            field = sweep(y, ne, at)
         # Bound both the sensitivity of ion fractions and the photon dose.
         # For slow reactions dt limits the response even if rates vary rapidly.
         change = abs(field.flux-incident) @ net.sigma.T
@@ -156,7 +164,7 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
             scale = (frequency+up+rates[0]+rates[1]+extra[0]+extra[1]
                      + ne[:, None]*charge.linear(net.alpha, at))
             error = jnp.maximum(error, jnp.max(change/scale))
-            field = field._replace(lost=field.lost+grid.volume*updated[2])
+            field = field._replace(lost=field.lost+volume*updated[2])
             if not transient:
                 # In cool gas the partners can alternately gain and lose
                 # an electron. Accelerate only a slow equilibrium solve.

@@ -1,0 +1,120 @@
+"""Transport, pressure forces and local exchange on the wind's moving grid."""
+
+from functools import partial
+
+import jax.numpy as jnp
+
+from .. import cascade, cold_flow, dust
+from . import buoyancy, gas, interface, matter, medium
+
+
+def _carriers(p, model, g, material, mass, flow, dt):
+    """Use one mass flux for the plasma and its solids, including inflow."""
+    net, grains = p.plasma, p.medium.grains
+    ni = len(net.weight)
+
+    def normalize(face, center):
+        ions, grains_here = matter.unpack(net, face)
+        total = ions @ net.members
+        available = 1.-dust.solid(grains, net, grains_here)
+        valid = jnp.all((available >= 0.) & ((total > 0.) | (available == 0.)), axis=1)
+        factor = available/jnp.where(total > 0., total, 1.)
+        face = face.at[:, :ni].set(ions*factor[:, net.element])
+        return jnp.where(valid[:, None], face, center)
+
+    boundary = p.reservoir
+    if boundary is not None:
+        fill = matter.seed(net, grains, boundary.ions, model.ambient_dust)
+        boundary = boundary._replace(ions=fill)
+    flux = gas.advect(g, net, material, mass, flow, dt, boundary, normalize=normalize)
+    x = p.injected
+    if x is None:
+        # Copy local charges but use the specified wind depletion.
+        ions = material[:, :ni]
+        total = (ions @ net.members)[:, net.element]
+        x = jnp.where(total > 0., ions/jnp.where(total > 0., total, 1.),
+                      (net.electrons == 0.).astype(float))
+    return flux, matter.seed(net, grains, x, model.wind_dust)
+
+
+def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
+    """Two-stage adiabatic transport, direct stellar stirring and dissipation."""
+    mid, u, flow, flow2 = stages
+    source = .5*dt*power*model.fraction
+    before = extra.KL+cascade.inject(g.source*source, model.length)
+    kl, e1, w1 = cascade.advect(g, U, before, flow, dt, mid.volume, reservoir=True)
+    kl, e2, w2 = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
+                                 added_mass=dt*mid.source*mass, reservoir=True)
+    kl += cascade.inject(mid.source*source, model.length)
+    new, kl, _, heat = cascade.step(model, h, new, kl, dt)
+    extra = medium.record(extra, dissipated=heat, stellar_K=2*source,
+                          eddy_work=.5*(w1+w2), eddy_export=.5*(e1[0]+e2[0]))
+    return new, extra._replace(KL=kl)
+
+
+def _pressure(g, before, U, C, extra, model):
+    if model.turbulence is not None:
+        KL = buoyancy.eddies(g, before, U, extra.KL)
+        extra = medium.record(extra, eddy_work=KL[:, 0]-extra.KL[:, 0])
+        extra = extra._replace(KL=KL)
+    return U, extra._replace(cold=matter.partition(g, C, model.layers))
+
+
+def compress(g, U, extra, previous, model):
+    if model.clouds is None:
+        return U, extra
+    new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
+    return _pressure(g, U, new, C, extra, model)
+
+
+def kick(g, U, extra, dt, model):
+    if model.clouds is None:
+        return U, extra
+    new, C, _ = buoyancy.kick(g, U, extra.cold, dt)
+    return _pressure(g, U, new, C, extra, model)
+
+
+def wave_limit(p, opt, g, s, motion):
+    clouds = opt.medium.clouds
+    if clouds is None:
+        return jnp.inf
+    C = s.medium.cold
+    limit = cold_flow.wave_limit_grid(C, g, motion, opt.cfl)
+    if clouds.mdot:
+        source = cold_flow.injection(clouds, g, p.medium.radius, geometry=opt.geometry)
+        limit = jnp.minimum(limit, cold_flow.wave_limit_grid(source, g, motion, opt.cfl))
+    return jnp.minimum(limit, opt.cfl*buoyancy.limit(g, s.U, C))
+
+
+def hydro(p, opt, s, dt, mass, power, move):
+    """Advance all reservoirs before the shared radiation and chemistry solve."""
+    g, net, model = p.grid, p.plasma, opt.medium
+    U, extra = kick(g, s.U, s.medium, .5*dt, model)
+    x = jnp.concatenate((s.ions, extra.grains), axis=1)
+    carriers = None if p.medium.grains is None else partial(_carriers, p, model)
+    h, ok, new, x, added, out, boost, stages = gas.step(
+        g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
+        carriers=carriers, stages=True)
+    ni = len(net.weight)
+    ions, extra = x[:, :ni], extra._replace(grains=x[:, ni:])
+    if model.turbulence is not None:
+        new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt)
+    lost = peak = 0.
+    if model.clouds is not None:
+        src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)
+        src = medium.populate(p.medium, model.layers, g, src)
+        result = cold_flow.transport_grid(extra.cold, g, h, dt, src, hc=None,
+                                          sink=g.edge[0] > 0., source_phi=g.phi)
+        ok &= result.ok
+        added += dt*matter.inventory(net, src, model.layers)
+        added = added.at[1].add(result.force)
+        export = matter.inventory(net, result.outward, model.layers)
+        extra = extra._replace(cold=result.C, cloud_out=extra.cloud_out+export)
+        extra = medium.record(extra, stream_loss=result.merged, gravity_error=result.gravity_error)
+        new, extra = kick(h, new, extra, .5*dt, model)
+        previous = buoyancy.pressure(g, s.U, at=None if move is None else h.center)
+        new, extra = compress(h, new, extra, previous, model)
+        previous = buoyancy.pressure(h, new)
+        new, ions, extra, lost, peak = interface.exchange(p, opt, h, new, ions, extra, s.time, dt)
+        new, extra = compress(h, new, extra, previous, model)
+    return h, ok, new, ions, added, out, boost, extra, lost, peak

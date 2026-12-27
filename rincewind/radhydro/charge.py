@@ -6,10 +6,11 @@ import jax.numpy as jnp
 from ..radiation.atoms import K_B
 
 
-def thermal(net, density, pressure, x):
+def thermal(net, density, pressure, x, *, depleted=False):
     """Electron density [cm^-3] and kinetic temperature [K] at charge x."""
     ne = density*(x @ net.electrons)
-    T = pressure / (K_B*(ne+density*net.nuclei.sum()))
+    nuclei = x @ net.weight if depleted else net.nuclei.sum()
+    T = pressure / (K_B*(ne+density*nuclei))
     return ne, T
 
 

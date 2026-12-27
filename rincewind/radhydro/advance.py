@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from ..physics import GAMMA
-from . import coupling, gas, material, rays, tube
+from . import coupling, gas, material, multifluid, rays, reactions, tube
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class Options:
     max_step: float = float("inf")
     temperature_floor: float = 0.
     geometry: object | None = None
+    medium: object | None = None
 
 
 class State(NamedTuple):
@@ -47,6 +48,7 @@ class State(NamedTuple):
     layer_edges: jax.Array | None = None
     boundary: jax.Array | None = None
     light_boundary: jax.Array | None = None
+    medium: tuple | None = None
 
 
 class Inputs(NamedTuple):
@@ -60,6 +62,7 @@ class Inputs(NamedTuple):
     screen: jax.Array | None
     mesh: material.Mesh | None = None
     reservoir: gas.Reservoir | None = None
+    medium: tuple | None = None
 
 
 def forcing(history, time):
@@ -81,8 +84,13 @@ def trial(p, opt, s, dt):
     if p.mesh is not None:
         move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass,
                        reservoir=p.reservoir, geometry=opt.geometry)
-    g, good, U, ions, added, out, boost = gas.step(
-        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir)
+    extra = s.medium
+    if extra is None:
+        g, good, U, ions, added, out, boost = gas.step(
+            g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir)
+    else:
+        g, good, U, ions, added, out, boost, extra, lost, peak = multifluid.hydro(
+            p, opt, s, dt, mass, power, move)
     boundary = s.boundary
     if p.reservoir is not None:
         boundary = boundary + out
@@ -97,11 +105,8 @@ def trial(p, opt, s, dt):
     x = ions/U[:, :1]
     good &= jnp.all(x >= -1.e-14)
     x = jnp.maximum(0., x)
-    if opt.mode == "cie":
-        y, field, error, count = coupling.dark(g, net, rho, pressure, x, p.curve)
-    else:
-        chords = p.chords
-        stored = s.stored
+    chords, stored = p.chords, s.stored
+    if opt.mode != "cie":
         if p.mesh is not None and opt.geometry is not None:
             chords = tube.paths(g, opt.geometry, len(chords.mu))
         elif p.mesh is not None:
@@ -110,14 +115,25 @@ def trial(p, opt, s, dt):
             if stored is not None:
                 old = rays.split(p.grid, p.mesh.source)
                 stored = rays.remap(stored, old.edge, source.edge, p.mesh.annuli)
-        y, field, error, count = coupling.illuminated(
-            g, net, chords, opt, rho, pressure, x, s.flux, dt, stars,
-            p.background, stored, p.screen)
-    U, ions, change, budget = coupling.update(g, net, U, ions, y, dt, field, opt.mode == "nei")
     floor_heat = s.floor_heat
-    if opt.temperature_floor > 0.:
-        U, heat = coupling.minimum_temperature(g, net, U, ions, opt.temperature_floor)
-        floor_heat += heat.sum()
+    if extra is None:
+        if opt.mode == "cie":
+            y, field, error, count = coupling.dark(g, net, rho, pressure, x, p.curve)
+        else:
+            y, field, error, count = coupling.illuminated(
+                g, net, chords, opt, rho, pressure, x, s.flux, dt, stars,
+                p.background, stored, p.screen)
+        U, ions, change, budget = coupling.update(g, net, U, ions, y, dt, field, opt.mode == "nei")
+        if opt.temperature_floor > 0.:
+            U, heat = coupling.minimum_temperature(g, net, U, ions, opt.temperature_floor)
+            floor_heat += heat.sum()
+    else:
+        U, ions, extra, field, change, budget, heat, error, count, ok = reactions.apply(
+            p, opt, g, chords, U, ions, extra, dt, stars, s.flux, stored)
+        budget = budget.at[0].add(lost)
+        floor_heat += heat
+        change = jnp.maximum(change, peak*opt.change)
+        good &= ok
     good &= s.time+dt > s.time
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
@@ -130,7 +146,7 @@ def trial(p, opt, s, dt):
     if light_boundary is not None:
         light_boundary += dt*field.light_boundary
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
-                     light_boundary=light_boundary,
+                     light_boundary=light_boundary, medium=extra,
                      contact_radius=radius, layer_edges=layer,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost, boundary=boundary,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
@@ -151,6 +167,7 @@ def integrate(p, opt, start, stop, limit):
         shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
         rho, velocity, pressure, _ = gas.primitive_gas(g, s.U).T
         relative = abs(velocity)
+        w = jnp.zeros_like(g.edge)
         if p.mesh is not None:
             w = material.speeds(p.mesh, g, s.U)
             relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
@@ -160,6 +177,8 @@ def integrate(p, opt, start, stop, limit):
         speed = jnp.sqrt(2*power/jnp.maximum(mass, 1.e-30))
         wind = jnp.where(mass > 0., shortest/speed, jnp.inf)
         dt = jnp.minimum(opt.cfl*jnp.minimum(crossing, wind), s.cap)
+        if s.medium is not None:
+            dt = jnp.minimum(dt, multifluid.wave_limit(p, opt, g, s, w))
         # Midpoint forcing integrates each linear piece exactly. Resolve
         # even a short burst whose endpoints both have zero luminosity.
         ages = p.history[0]

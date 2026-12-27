@@ -1,0 +1,198 @@
+"""Optional physics in a cgs wind. Each new reservoir is extensive."""
+
+from dataclasses import dataclass, replace
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from .. import cascade
+from ..clouds import Clouds
+from ..feedback import Wake
+from ..physics import GAMMA
+from ..radiation.atoms import K_B
+from . import charge, matter
+
+
+@dataclass(frozen=True)
+class Medium:
+    """Pressure-confined clouds, isotropic eddies and comoving grains.
+
+    Layers gives the count or relative cloud mass fractions, center first.
+    For integer counts, thin outer layers resolve the illuminated skin.
+    Dust factors scale the initial depletion separately in each source.
+    """
+
+    clouds: Clouds | None = None
+    turbulence: cascade.Cascade | None = None
+    wake: Wake | None = None
+    dust: object = None
+    layers: int | tuple = 1
+    cloud_floor: float = 0.       # K
+    cloud_ions: tuple | None = None
+    ambient_dust: float = 0.
+    wind_dust: float = 0.
+    cloud_dust: float = 1.
+    interface_light: bool = True
+
+    def __post_init__(self):
+        weights = self.layers
+        if isinstance(weights, (int, np.integer)):
+            if weights < 1:
+                raise ValueError("Choose at least one cloud layer")
+            weights = np.diff(np.linspace(0., 1., weights+1)**2)[::-1]
+        weights = np.asarray(weights, float)
+        if (weights.ndim != 1 or not weights.size or not np.isfinite(weights.sum())
+                or not (weights > 0.).all()):
+            raise ValueError("Supply positive finite cloud layer masses")
+        object.__setattr__(self, "layers", tuple(weights/weights.sum()))
+        if self.cloud_ions is not None:
+            object.__setattr__(self, "cloud_ions", tuple(self.cloud_ions))
+        if self.wake is not None and (self.clouds is None or self.turbulence is None):
+            raise ValueError("A cloud wake needs both clouds and turbulent energy")
+        if not 0. <= self.cloud_floor < np.inf:
+            raise ValueError("Need a nonnegative cloud temperature floor in kelvin")
+        if not all(0. <= f <= 1. for f in (self.ambient_dust, self.wind_dust, self.cloud_dust)):
+            raise ValueError("Seed dust fractions must be between zero and one")
+
+
+@dataclass(frozen=True)
+class CloudSeed:
+    """Initial shell-averaged density [g/cm³] per stream, speed [cm/s] and T [K].
+
+    Arrays broadcast over (stream, shell). With temperature=None, use the
+    specific enthalpy of the source. The source also sets the composition.
+    """
+
+    density: object
+    velocity: object = 0.
+    temperature: object = None
+
+
+class Setup(NamedTuple):
+    radius: float
+    grains: tuple | None
+    composition: jax.Array
+    collisional: jax.Array | None
+
+
+# Integrated over the domain and time. Entries are energies in erg except
+# for the two gross mass transfers (g) and the two counts.
+TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_loss",
+          "projection_loss", "stream_loss", "gravity_error", "wake", "dropout",
+          "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
+          "stellar_K", "eddy_work", "eddy_export")
+
+
+class Components(NamedTuple):
+    cold: jax.Array
+    KL: jax.Array
+    grains: jax.Array       # hot grain mass and number
+    flux: jax.Array         # last photon field in every cloud layer
+    interface: jax.Array    # last prompt emission in photons/s per band
+    totals: jax.Array
+    peak_filling: float
+    cloud_out: jax.Array
+
+
+def record(medium, **values):
+    """Add named transfers to the cumulative budgets."""
+    delta = jnp.stack([jnp.sum(values.get(key, 0.)) for key in TOTALS])
+    return medium._replace(totals=medium.totals+delta)
+
+
+def setup(model, net, radius, g, curve):
+    """Keep small options static and large physical tables on the device."""
+    grains = model.dust
+    if grains is not None:
+        if curve is not None:
+            raise ValueError("Use per-ion cooling to account for grain depletion")
+        if (grains.nuclei.shape[-1] != len(net.nuclei)
+                or not np.array_equal(grains.photon, net.photon)):
+            raise ValueError("Build the dust mixture for this plasma and photon grid")
+    clouds = model.clouds
+    x = (net.electrons == 0.).astype(float)
+    if model.cloud_ions is not None:
+        x = np.asarray(model.cloud_ions, float)
+        if (x.shape != net.weight.shape or np.any(x < 0.)
+                or not np.allclose(x @ net.members, 1., rtol=0., atol=1.e-12)):
+            raise ValueError("Supply cloud ion fractions summing to one per element")
+    material = matter.seed(net, grains, x, model.cloud_dust)
+    cie = None
+    if clouds is not None:
+        for c in clouds.classes():
+            if c.mdot and (radius*c.launch_inner >= g.edge[-1] or radius*c.launch_outer <= g.edge[0]):
+                raise ValueError("Each active cloud source must overlap the wind grid")
+        T = 10.**net.logT
+        cie = charge.equilibrium(net, T, np.ones_like(T), np.zeros((len(T), len(net.photon))))
+    return replace(model, dust=None), Setup(radius, grains, material, cie)
+
+
+def populate(setup, weights, grid, state):
+    """Assign the source composition and enthalpy to each layer."""
+    carriers = state[..., :1]*setup.composition
+    record = matter.distribute(carriers, matter.enthalpy(grid, state), weights)
+    return jnp.concatenate((state, record), axis=-1)
+
+
+def initial(p, model, U, populations, T, cloud, eddies):
+    """Partition the reservoirs without changing the diffuse temperature."""
+    setup, net, g = p.medium, p.plasma, p.grid
+    n, ni = populations.shape
+    matter0 = matter.seed(net, setup.grains, populations, model.ambient_dust)
+    ions = matter0[:, :ni]
+    particles = net.weight + net.electrons
+    reduced = K_B*T*((ions-populations) @ particles)/(GAMMA-1.)
+    KL = jnp.zeros((n, 2))
+    if eddies is not None:
+        if model.turbulence is None:
+            raise ValueError("Choose a Cascade to evolve initial eddies")
+        v, length = [np.broadcast_to(x, n) for x in eddies]
+        if not np.all(np.isfinite([v, length])) or np.any(v < 0.) or np.any(length <= 0.):
+            raise ValueError("Supply nonnegative rms speeds and positive eddy sizes")
+        KL = cascade.inject(.5*U[:, 0]*v**2, length)
+    U = jnp.asarray(U).at[:, 2].add(reduced+KL[:, 0])
+    classes = () if model.clouds is None else model.clouds.classes()
+    shape = len(classes), n
+    source = jnp.zeros((*shape, 5))
+    if cloud is not None:
+        if not classes:
+            raise ValueError("Choose a Clouds model for initial clouds")
+        m = np.broadcast_to(cloud.density, shape)*g.volume
+        v = np.broadcast_to(cloud.velocity, shape)
+        specific = model.clouds.temperature
+        if cloud.temperature is not None:
+            specific = K_B*np.asarray(cloud.temperature)*(setup.composition[:ni] @ particles)
+        h = GAMMA/(GAMMA-1.)*np.broadcast_to(specific, shape)
+        if np.any(m < 0.) or np.any(h <= 0.) or not np.all(np.isfinite([m, v, h])):
+            raise ValueError("Check cloud density, velocity and temperature")
+        count = m/np.asarray([c.mass for c in classes])[:, None]
+        source = jnp.stack((m, m*v, m*(h+.5*v*v+g.phi), jnp.zeros_like(m), count), -1)
+    C = populate(setup, model.layers, g, source)
+    bands = len(net.photon)
+    extra = Components(C, KL, matter0[:, ni:],
+                       jnp.zeros((n, len(classes)*len(model.layers), bands)),
+                       jnp.zeros((n, bands)), jnp.zeros(len(TOTALS)), 0., jnp.zeros(5))
+    a = matter.phases(g, U, ions, extra, model.layers)
+    peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
+    if peak >= 1.:
+        raise ValueError("Initial clouds occupy more than the available volume")
+    return U, ions, extra._replace(peak_filling=peak)
+
+
+def profile(p, model, g, s):
+    """Layer properties. Values of T and density in empty layers are undefined."""
+    net = p.plasma
+    a = matter.phases(g, s.U, s.ions, s.medium, model.layers)
+    volume, radius = matter.cloud_volumes(a, s.medium, model.layers)
+    x = matter.fractions(net, a)
+    ne, T = matter.thermal(net, a, x)
+    ions, grains = matter.unpack(net, a.material)
+    flux = jnp.concatenate((s.flux[:, None], s.medium.flux), axis=1)
+    fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
+                  ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
+                  ions=ions, dust_mass=grains.mass, grain_count=grains.number,
+                  cloud_radius=radius, filling=volume.sum(axis=(0, 2))/g.volume,
+                  elements=matter.elements(net, p.medium.grains, a.material))
+    return jax.device_get(fields)

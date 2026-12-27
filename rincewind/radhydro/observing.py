@@ -1,12 +1,13 @@
 """Pencil beams through a snapshot of the wind."""
 
+from dataclasses import replace
 from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import charge, rays
+from . import charge, irradiance, matter, rays
 from .advance import forcing
 from .projection import CircularLobe
 
@@ -29,19 +30,41 @@ def lengths(grid, impact):
     return np.diff(np.sqrt(np.maximum((r-b)*(r+b), 0.)), axis=0)
 
 
-def columns(wind, state, impact, *, view=None):
+def columns(wind, state, impact, *, view=None, by_phase=False):
     """Column density [cm^-2], indexed by sightline and ionic stage.
 
     For spheres a background sightline crosses both sides of each shell.
     For a central point source use half the b=0 column. For tubes supply
     (x, y) sky points in cm and view=CircularLobe(...). Only that lobe
-    contributes. The screen is excluded.
+    contributes. The screen is excluded. For clouds this is the mean
+    column over sightlines. Set by_phase=True for a middle phase axis.
     """
     g, net = wind.grid(state), wind.inputs.plasma
     _check_view(g, view)
     distance = 2*lengths(g, impact).T if view is None else view.paths(g, impact)[0]
-    density = np.asarray(state.ions*net.weight/g.volume[:, None])
-    return distance @ density
+    population = state.ions[:, None]
+    if state.medium is not None:
+        cold = matter.layers(state.medium.cold[..., 5:], wind.options.medium.layers)
+        population = jnp.concatenate((population, matter.flatten(cold[..., :len(net.weight)])), 1)
+    density = np.asarray(population*net.weight/g.volume[:, None, None])
+    if by_phase:
+        return np.einsum("rn,npi->rpi", distance, density)
+    return distance @ density.sum(axis=1)
+
+
+def _ensemble(wind, g, state):
+    """Effective opacity and emissivity including gas and dust in clumps."""
+    p = wind.inputs
+    options = replace(wind.options, self_light=True)
+    net, model = p.plasma, options.medium
+    a = matter.phases(g, state.U, state.ions, state.medium, model.layers)
+    x = matter.fractions(net, a)
+    ne, T = matter.thermal(net, a, x)
+    fixed = irradiance.optics(p, model, a, state.medium)
+    source = irradiance.sources(p, options, g, a, state.medium, fixed,
+                                x.reshape(-1, len(net.weight)), ne.ravel(),
+                                charge.interval(net.logT, T.ravel()))
+    return source.opacity, source.wind/g.volume[:, None]
 
 
 @partial(jax.jit, static_argnames=("reverse",))
@@ -87,6 +110,8 @@ def intensity(wind, state, impact, *, view=None):
     _, _, stars = forcing(p.history, state.time)
     at = charge.interval(net.logT, q["temperature"])
     emitted = charge.spectrum(net, at, n*q["ne"][:, None])
+    if state.medium is not None:
+        opacity, emitted = _ensemble(wind, g, state)
     reverse = None
     if view is not None:
         ds, parent, source = view._stellar_paths(g, impact, wind.geometry.R)
