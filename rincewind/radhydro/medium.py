@@ -33,6 +33,8 @@ class Medium:
     Use 1/3 to match the initial acoustic response of a uniform sphere.
     line_width enables line trapping in uniform clouds and specifies the
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
+    capture_lines includes collisional de-excitation on the optically thin
+    isobaric path of mixed gas. It requires a fine-structure line table.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -58,6 +60,7 @@ class Medium:
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
+    capture_lines: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if self.response is not None:
@@ -119,6 +122,8 @@ class Medium:
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
         law = None if self.clouds is None else self.clouds.law
+        if self.capture_lines and not capture.enabled(law):
+            raise ValueError("capture_lines requires a cloud cooling path")
         if (not 0. <= self.slip_heat <= 1. or
                 (self.slip_heat and not capture.enabled(law))):
             raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")
@@ -215,6 +220,8 @@ def setup(model, net, radius, g, curve):
     if grains is not None:
         if curve is not None:
             raise ValueError("Use per-ion cooling to account for grain depletion")
+        if model.capture_lines and np.any(grains.nuclei[:, :2] != 0.):
+            raise ValueError("capture_lines requires undepleted hydrogen and helium")
         if (grains.nuclei.shape[-1] != len(net.nuclei)
                 or not np.array_equal(grains.photon, net.photon)):
             raise ValueError("Build the dust mixture for this plasma and photon grid")
@@ -247,7 +254,7 @@ def setup(model, net, radius, g, curve):
             collisions = ShockLoss(jnp.log10(theta), power)
     path = None
     if clouds is not None and capture.enabled(clouds.law):
-        path = capture.table(net, curve)
+        path = capture.table(net, curve, lines=model.capture_lines)
     return replace(model, dust=None), Setup(radius, grains, material, cie, collisions,
                                           capture=path)
 
