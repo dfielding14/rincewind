@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose
 from scipy.optimize import brentq
 
 from rincewind.physics import GAMMA
-from rincewind.radhydro import hydrogen, solar_cooling
+from rincewind.radhydro import Wind, hydrogen, solar_cooling
 from rincewind.radhydro.inflow import cooling_flow
 from rincewind.radiation.atoms import K_B, M_H
 
@@ -29,6 +29,23 @@ def equilibrium(net, T):
 
 
 class SonicInflow(unittest.TestCase):
+    def test_evolving_tabulated_inflow(self):
+        # H sets the pressure. A prescribed solar curve tests the coupling
+        # to an independent loss table with a sharp cooling layer.
+        R = 200*PC
+        edges = np.r_[np.geomspace(INNER, R, 49)[:-1], np.geomspace(R, OUTER, 75)]
+        net, curve = hydrogen(), solar_cooling()
+        for S in (.1, 10.):
+            flow, mdot = cooling_flow(INNER, OUTER, VC, S*R, net, curve)
+            w = Wind(edges, R, net, mode="cie", cie_curve=curve, reservoir=flow,
+                     potential=lambda r: VC**2*(np.log(r/OUTER)-1.), annuli=4)
+            s = w.advance(w.initial_flow(flow), .3*3.15576e13)
+            q = w.profile(s)
+            rate = -4*np.pi*q["radius"]**2*q["density"]*q["velocity"]
+            assert_allclose(rate/mdot, 1., atol=.012)
+            assert_allclose(s.boundary[:, 0]/(mdot*s.time), [1., -1.], atol=.01)
+            self.assertLess(abs(w.residuals(s)["energy"])/(mdot*VC**2*s.time), 1.e-9)
+
     def test_solar_loss_and_sonic_point(self):
         # Use H for an independently invertible equation of state.
         net = hydrogen()
