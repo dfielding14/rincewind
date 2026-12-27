@@ -67,7 +67,7 @@ def split_clouds(edges, C, mix, gravity, geometry=None):
     child = np.asarray(C)[..., None, :]*weights[..., None]
     if vc:
         child[..., 2] += child[..., 0]*vc**2*log_ratio
-    return child.reshape(*C.shape[:-2], -1, 5), loss
+    return child.reshape(*C.shape[:-2], -1, C.shape[-1]), loss
 
 
 def check_gas(state, gravity, geometry=None, clouds=None):
@@ -78,7 +78,7 @@ def check_gas(state, gravity, geometry=None, clouds=None):
             or not 2.**-24 < state.fraction <= 1.):
         raise ValueError("Invalid gas state or time limits in checkpoint refinement")
     if clouds is not None:
-        mass, mom, energy, wind, count = np.moveaxis(np.asarray(state.C), -1, 0)
+        mass, mom, energy, wind, count = np.moveaxis(np.asarray(state.C)[..., :5], -1, 0)
         v = mom/np.where(mass > 0, mass, 1.)
         gas = mass*(GAMMA/(GAMMA-1)*clouds.temperature + .5*v**2)
         binding = mass*np.asarray(potential(centers(state.x, geometry), *gravity))
@@ -161,7 +161,7 @@ class Refinement:
         shapes = dict(x=(old+1,), U=(old, like.U.shape[1]), rad=(old,), caps=(old,))
         clouds = self.setup.get("clouds")
         if clouds is not None:
-            shapes.update(C=like.C.shape[:-2]+(old, 5), mix_shell_radiated=(old,))
+            shapes.update(C=like.C.shape[:-2]+(old, like.C.shape[-1]), mix_shell_radiated=(old,))
         template = like._replace(**{k: np.empty(s) for k, s in shapes.items()})
         leaves, tree = jax.tree.flatten(template)
         if len(leaves) != len(self.leaves) or any(

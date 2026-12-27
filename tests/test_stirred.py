@@ -55,3 +55,26 @@ class StirredWind(unittest.TestCase):
                                    atol=1.e-12*run["turbulent_wakes"][-1])
         np.testing.assert_allclose(run["residual"], 0., atol=1.e-11)
         self.assertLess(max(check_budgets(run).values()), 1.e-10)
+
+    def test_refine_a_stretched_cloud_and_turbulent_wind(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from rincewind.bubble import bubble
+        from rincewind.cloud_laws import MixingParcel
+        from rincewind.clouds import Clouds
+        from rincewind.feedback import Wake
+        from rincewind.refine import refine
+
+        clouds = Clouds(.001, .3, 1.e-5, .01, launch_inner=.8, law=MixingParcel(stretch=1.))
+        with TemporaryDirectory() as tmp:
+            parent = Path(tmp)/"parent"
+            coarse = bubble(.1, 50., 5., n=16, end=.05, frames=1, checkpoint=parent,
+                            clouds=clouds, wake=Wake(), confinement=True,
+                            turbulence=Cascade(fraction=.1, length=.1))
+            fine = refine(parent/"00001.npz", n=32, end=.06, frames=1, checkpoint=Path(tmp)/"fine")
+        for key in ("cloud_surface", "turbulent_energy"):
+            np.testing.assert_allclose(fine[key][0].reshape(-1, 2).sum(axis=1), coarse[key][-1])
+            self.assertGreater(fine[key][-1].sum(), 0.)
+        np.testing.assert_allclose(fine["turbulent_residual"], 0., atol=1.e-11)
+        np.testing.assert_allclose(fine["residual"], 0., atol=1.e-9)
