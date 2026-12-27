@@ -108,7 +108,24 @@ With `material_cells > 0` the solver [matches the pressure and speed on both sid
 
 Choose the layer by the **mass** the shock will sweep up. For initially stationary gas of uniform density $\rho_0$, let $R$ be the initial wind boundary and $R_s$ the largest shock radius of interest. The swept mass is about $4\pi\rho_0(R_s^3-R^3)/3$. An outer shock that leaves the marked mass can cool into an unresolved sheet. Gas that has already cooled into a single marked cell also stays in that cell. Subdivide the initial mass and rerun from launch to check the density, opacity and line flux. Very narrow cells can make the timestep short.
 
-In a bubble test inspired by J1416+1223, changing the mesh at 1 Myr restored the thermal pressure of the inner cold gas. An estimate from its acceleration agreed within 2% of the driving pressure at 1.10 Myr. The amount of gas that had already cooled still depended on the earlier mesh. [See the comparison with Hα and silicon](https://github.com/dfielding14/rincewind/blob/study/classy/study/classy/SHELL.md).
+### Test the cold mass before interpreting its spectrum
+
+![At the wind boundary, one grid incorporates hot gas into the cold cell. A grid that follows fixed masses keeps most of this gas hot.](figures/shell-mass.png)
+
+Restart two 320-cell simulations of a bubble inspired by J1416+1223 at 0.625 Myr. Height in this figure counts ambient mass outward from the wind boundary. In the left column the grid concentrates cells near the boundary. In the right column the first 120 swept cells keep their masses. By 1.125 Myr there are **3.28 and 0.627 million solar masses** below 30,000 K, respectively. A separate integration of the temperature and ion fractions of individual mass intervals predicts **0.627 million** using the measured pressure of the hot wind. In each run all this cold gas occupies a single cell.
+
+![Pressure and light absorbed by two cooling layers in matched restarts with different numbers of cells](figures/shell-pressure.png)
+
+Pressure provides a second check. For each fixed mass label $M$, infer the pressure gradient from the measured acceleration of the gas, the gravitational acceleration $-g$ and the radiation force per unit mass $a_{\rm rad}$.
+
+$$
+\frac{\partial P}{\partial M}
+=-\frac{1}{4\pi r^2}\left(\left.\frac{\partial v}{\partial t}\right|_M+g-a_{\rm rad}\right).
+$$
+
+Start with the pressure at the wind boundary and integrate through the swept gas. Compare the resulting pressure with the thermal pressure in the same mass. The plot shows two matched restarts, one at 1.00 Myr and one at 1.375 Myr. At 1.10 Myr the inner cold gas needs nearly the full wind pressure. Following it with moving cells cuts the pressure shortfall from 88% to less than 1% on a 320-cell mesh. Behind the shock at 1.475 Myr, the gas needs only about one quarter of the wind pressure. With moving cells and subdivision of the cooling layer the shortfall here drops from 14% at 320 cells to 2.5% at 530.
+
+Start following the gas **before it cools**. A later change of mesh can recover the pressure while retaining earlier errors in cold mass. Also check the width of the ionized layer. Even winds with nearly the same shell radius and Hα luminosity can differ greatly in their high-velocity emission. [Compare Hα and silicon in J1416](https://github.com/dfielding14/rincewind/blob/study/classy/study/classy/SHELL.md).
 
 ## Atomic tables
 
