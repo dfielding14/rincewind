@@ -108,7 +108,7 @@ def trial(p, opt, s, dt):
     chords, stored = p.chords, s.stored
     if opt.mode != "cie":
         if p.mesh is not None and opt.geometry is not None:
-            chords = tube.paths(g, opt.geometry, len(chords.mu))
+            chords = tube.paths(g, opt.geometry, len(chords.mu), chords.faces)
         elif p.mesh is not None:
             source = rays.split(g, p.mesh.source)
             chords = rays.geometry(source.edge, p.mesh.annuli), source
