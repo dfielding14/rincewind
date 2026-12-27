@@ -1,4 +1,4 @@
-"""Euler flow and advected ionic fractions on spherical shells (cgs)."""
+"""Euler flow and advected ionic fractions in spherical shells or tubes (cgs)."""
 
 from typing import NamedTuple
 
@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .. import radial
+from ..geometry import Flared, Fluted, Tabulated
 from ..physics import GAMMA
 from ..riemann import primitive
 
@@ -18,6 +19,7 @@ class Grid(NamedTuple):
     phi: np.ndarray
     face_phi: np.ndarray
     source: np.ndarray
+    moment: np.ndarray | None = None
 
 
 class Reservoir(NamedTuple):
@@ -27,14 +29,31 @@ class Reservoir(NamedTuple):
     ions: np.ndarray
 
 
-def grid(edges, radius, potential=None):
+def tube_cells(x, geometry, xp):
+    """Area, volume, centroid and first moment of the wall force."""
+    a = geometry.area(x, xp)
+    v, first, _ = geometry.moments(x[:-1], x[1:], xp)
+    r = first/v
+    # Integrate (x-r) dA by parts, including cells spanning a throat.
+    moment = (x[1:]-r)*a[1:] + (r-x[:-1])*a[:-1] - v
+    return a, v, r, moment
+
+
+def grid(edges, radius, potential=None, *, geometry=None):
     """A volume-filling source of radius R, normalized on the modeled gas."""
     x = np.asarray(edges, float)
     if (x.ndim != 1 or len(x) < 3 or not np.isfinite(x).all()
             or not np.all(np.diff(x) > 0) or not 0 <= x[0] < radius <= x[-1]):
         raise ValueError("Need increasing shell radii [cm] bracketing the source")
-    r = np.asarray(radial.centers(x))
-    a, v = 4*np.pi*x**2, np.asarray(radial.volumes(x))
+    moment = None
+    if geometry is None:
+        r = np.asarray(radial.centers(x))
+        a, v = 4*np.pi*x**2, np.asarray(radial.volumes(x))
+    else:
+        if not isinstance(geometry, (Flared, Fluted, Tabulated)) or geometry.R != radius:
+            raise ValueError("Use a Flared, Fluted or Tabulated geometry with R equal to radius")
+        a, v, r, moment = tube_cells(x, geometry, np)
+    # All supported tubes have A proportional to r² inside the source.
     source = np.diff(np.minimum(x/radius, 1.)**3)
 
     def phi(r):
@@ -43,7 +62,7 @@ def grid(edges, radius, potential=None):
             raise ValueError("Need finite potential [erg/g] at the centers and faces")
         return y
 
-    return Grid(x, r, a, v, phi(r), phi(x), source/source.sum())
+    return Grid(x, r, a, v, phi(r), phi(x), source/source.sum(), moment)
 
 
 def primitive_gas(g, U):
@@ -75,7 +94,7 @@ def sink_state(g, q, face):
 
 
 def reconstruct(g, U, reservoir=None):
-    """Face states and integrated pressure force for a spherical cell."""
+    """Face states and integrated pressure force in a cell."""
     q = primitive_gas(g, U)
     offset, dphi, balanced = radial.halo_offsets(q, g.phi, g.face_phi)
     left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
@@ -85,7 +104,8 @@ def reconstruct(g, U, reservoir=None):
     # For hydrostatic cells the face offsets already include gravity.
     force = (g.area[1:]*(q[:, 2]+offset[1, :, 2])
              - g.area[:-1]*(q[:, 2]+offset[0, :, 2]))
-    force += dp*(2*g.volume-g.center*jnp.diff(g.area))
+    moment = 2*g.volume-g.center*jnp.diff(g.area) if g.moment is None else g.moment
+    force += dp*moment
     return left, right, force, q, dphi, balanced
 
 
