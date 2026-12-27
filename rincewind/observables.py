@@ -60,6 +60,18 @@ def bin_edges(values, name):
     return x
 
 
+def cloud_pressure(run, frame, thermal):
+    """Pressure confining the clouds (code units). Eddy support is opt-in."""
+    if not run.get("cloud_confinement", False):
+        return thermal
+    if "pressure_total" not in run:
+        raise ValueError("cloud_confinement requires pressure_total")
+    p = np.asarray(run["pressure_total"][frame], float)
+    if p.shape != thermal.shape or not np.all(np.isfinite(p) & (p > 0.)):
+        raise ValueError("Expected a positive finite pressure_total per shell")
+    return p
+
+
 class Snapshot(NamedTuple):
     """Shell integrals, primitives and current cloud geometry in code units."""
 
@@ -73,6 +85,7 @@ class Snapshot(NamedTuple):
     position: np.ndarray
     time: float
     geometry: object = None
+    cloud_pressure: np.ndarray | None = None
 
     def check_view(self, view):
         """A tube area alone gives no off-axis path lengths or velocities."""
@@ -88,6 +101,7 @@ def snapshot(run, frame=-1, *, cloud_class=None):
     For multiple classes supply a zero-based index or cloud_class='all'.
     'all' keeps a leading class axis on cold_U, radius and vc, even for a
     single population. Gas and mesh arrays are shared by all classes.
+    q[:, 2] is thermal. cloud_pressure includes any enabled eddy support.
     """
     if "cold_U" not in run and "cold_classes" not in run:
         raise ValueError("A coupled run with cold_U or cold_classes is required")
@@ -121,9 +135,10 @@ def snapshot(run, frame=-1, *, cloud_class=None):
         raise ValueError("Cloud mass and count must both be positive or both be zero")
     m = np.divide(M, N, out=np.zeros_like(M), where=present)
     vc = np.divide(C[..., 1], M, out=np.zeros_like(M), where=present)
-    radius = np.cbrt(3/(4*np.pi)*m*T/q[:, 2])
+    p = cloud_pressure(run, frame, q[:, 2])
+    radius = np.cbrt(3/(4*np.pi)*m*T/p)
     t = float(run["t"][frame]) if "t" in run else 0.
     tube = from_run(run)
     if isinstance(tube, Fluted) and tube.factor == 1. and tube.omega == SPHERE:
         tube = None
-    return Snapshot(x, q, C, T, radius, vc, volumes(x, tube), centers(x, tube), t, tube)
+    return Snapshot(x, q, C, T, radius, vc, volumes(x, tube), centers(x, tube), t, tube, p)
