@@ -142,6 +142,9 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     def repeat(state):
         z, field, _, count, _, x, r = state
         guess = _mix(x, r)
+        # Clipping an extrapolated negative H I fraction to zero makes an
+        # opaque skin transparent. Use the local unaccelerated update there.
+        guess = jnp.where(guess[:, :1] < 0., x[0]+r[0], guess)
         y = jnp.maximum(guess[:, :-1]/scale, 0.)
         amount = y @ net.members
         factor = total/jnp.where(amount > 0., amount, 1.)
