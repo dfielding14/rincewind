@@ -100,3 +100,25 @@ class ImplicitTests(unittest.TestCase):
         mass = np.array([[1., 1.e-5, 1.e-15, 1.e-12, 1.e-22]])
         model = Medium(layers=2, cloud_trace=1.e-8)
         assert_allclose(stiff.weights(mass, model), [[1., 1., 1., 1.e-4, 1.e-4]])
+
+    def test_rapid_exchange_preserves_free_electrons(self):
+        # Equal transfer rates and binding energies give constant electron
+        # count and thermal energy. The charge contrast decays exponentially.
+        from test_radhydro_charge import inputs
+
+        rates = inputs()
+        rates["threshold"][2] = rates["threshold"][0]
+        k, nH, h, he = 1.e-9, 1.e4, .1, .11
+        up = np.zeros((2, 5, 2))
+        up[:, 2, 0] = k
+        rates.update(cx_ion=up, cx_rec=np.roll(up, 1, axis=1))
+        net = plasma(rates, np.zeros((2, 5, 2)))
+        w = Wind([0., 1.e17, 2.e17], 1.e17, net, medium=Medium(implicit=True))
+        s = w.initial(nH, 1.e5, ions=[1.-h, h, 1.-he, he, 0.])
+        dt = 1.e6/(k*nH)
+        q = w.phases(self.step(w, s, dt))
+        eq = (h+.1*he)/1.1
+        target = eq+(h-eq)/(1.+1.1*k*nH*dt)
+        assert_allclose(q["fractions"][:, 0, 1], target, rtol=1.e-9)
+        assert_allclose(q["ne"][:, 0], nH*(h+.1*he), rtol=1.e-9)
+        assert_allclose(q["temperature"][:, 0], 1.e5, rtol=1.e-9)

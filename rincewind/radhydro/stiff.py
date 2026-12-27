@@ -92,7 +92,8 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
         if net.exchange is not None:
             other = exchange.reactions(net.exchange, rho[:, None]*(y*net.weight), at)
             field = field._replace(lost=field.lost+m/rho*other[2])
-        z = charge.advance(net, x0, ne, at, charge.photo(net, field.flux), dt, other,
+        rates = charge.photo(net, field.flux)
+        z = charge.advance(net, x0, ne, at, rates, dt, other,
                            depleted=grains is not None)
         impulse = dt*field.force.reshape(a.mass.shape)
         v = reactions._midpoint(model.layers, a.mass, a.velocity, impulse)
@@ -119,12 +120,23 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
         correction = (delta*(absorbed-emitted)).sum(1)
         dose = (abs(delta)*(absorbed+emitted)).sum(1)/target
         error = jnp.maximum(jnp.maximum(abs(balance), dose), abs(z-y).max(1))
+        ions = z-y
+        if other is not None:
+            # Exchange conserves free electrons. Resolve its slow drift even
+            # when rapid transfer leaves successive populations nearly equal.
+            free = rates[0]+2.*rates[1]+ne[:, None]*charge.linear(net.impact-net.alpha, at)
+            drift = ((z-x0) @ net.electrons - dt*((z*free) @ net.weight))/net.nuclei[0]
+            error = jnp.maximum(error, abs(drift))
+            # Enforce the common charge equation on H for the next guess.
+            shift = drift/(1.+dt*(free[:, 0]-free[:, 1]))
+            ions = ions.at[:, 0].add(shift).at[:, 1].add(-shift)
+            correction += shift*(net.binding[1]+cv*T*net.weight[1])
         error = jnp.max(weight*error)
         if field.scattering is not None:
             error = jnp.maximum(error, field.scattering.error)
         step = (heat+correction-target)/(target+slope)
         dlogT = jnp.maximum(lower-x[:, -1], jnp.clip(step, -1., 1.))
-        r = jnp.column_stack(((z-y)*scale, dlogT))
+        r = jnp.column_stack((ions*scale, dlogT))
         return z, field, error, b, jnp.where(m[:, None] > 0., r, 0.)
 
     def repeat(state):
