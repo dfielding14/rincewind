@@ -9,7 +9,7 @@ import numpy as np
 
 from .. import cascade
 from ..cloud_internal import CloudTurbulence
-from ..clouds import Clouds, sphere_measure
+from ..clouds import Clouds, retained_fraction, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -226,6 +226,7 @@ class Components(NamedTuple):
     cloud_V: jax.Array | None = None   # actual volume per stream, shell and layer [cm³]
     viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
     axial: jax.Array | None = None     # axial energy fraction of the diffuse wake
+    retained_mass: jax.Array | None = None  # surviving launch material [stream, cell], g
 
 
 def record(medium, **values):
@@ -351,6 +352,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
+    if model.clouds is not None and model.clouds.retained_mass:
+        extra = extra._replace(retained_mass=C[..., 0])
     if model.stress is not None and model.stress.return_time:
         extra = extra._replace(axial=jnp.full(n, 1./3.))
     if Kcloud is not None:
@@ -402,15 +405,21 @@ def profile(p, model, g, s):
     ions, grains = matter.unpack(net, a.material)
     flux = jnp.concatenate((s.flux[:, None], s.medium.flux), axis=1)
     area = 4.*jnp.pi*radius**2*s.medium.cold[..., 4]
+    shape = 1.
     if model.clouds is not None and model.clouds.stretching:
         spheres = sphere_measure(s.medium.cold)
-        area *= s.medium.surface/jnp.where(spheres > 0., spheres, 1.)
+        shape = jnp.maximum(1., s.medium.surface/jnp.where(spheres > 0., spheres, 1.))
+    if s.medium.retained_mass is not None and hasattr(model.clouds.law, "mixing_area"):
+        fraction = retained_fraction(s.medium.cold, s.medium.retained_mass)
+        shape = model.clouds.law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
                   ions=ions, dust_mass=grains.mass, grain_count=grains.number,
-                  cloud_radius=radius, interface_area=area,
+                  cloud_radius=radius, interface_area=area*shape,
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
+    if s.medium.retained_mass is not None:
+        fields["cloud_retained_mass"] = s.medium.retained_mass
     if model.internal is not None:
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]

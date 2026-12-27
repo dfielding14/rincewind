@@ -166,7 +166,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         position=g.center, time=time,
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
         cloud_density=density, volume_credit=gap, cell_volume=cell,
-        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
+        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track,
+        retained_mass=extra.retained_mass)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
     if extra.axial is not None:
@@ -223,7 +224,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         peak = jnp.maximum(peak, change)
     extra = extra._replace(KL=extra.KL if KL is None else book.KL,
                            surface=extra.surface if surface is None else book.surface,
-                           cold=cold,
+                           cold=cold, retained_mass=book.retained_mass,
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
     change = jnp.maximum(peak, transfer)/model.clouds.step_fraction

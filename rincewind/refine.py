@@ -14,7 +14,7 @@ from . import checkpoint as files, stirred
 from .bubble import R_in, R_star, R_t, bubble
 from .cascade import Cascade
 from .cli import run_and_save
-from .clouds import Clouds
+from .clouds import Clouds, split_moments
 from .geometry import from_run
 from .physics import GAMMA, potential
 from .radial import centers, primitives, volumes
@@ -86,7 +86,8 @@ def check_gas(state, gravity, geometry=None, clouds=None, turbulence=None):
             or not 2.**-24 < state.fraction <= 1.):
         raise ValueError("Invalid gas state or time limits in checkpoint refinement")
     if clouds is not None:
-        mass, mom, energy, wind, count = np.moveaxis(np.asarray(state.C)[..., :5], -1, 0)
+        C, moments = split_moments(np.asarray(state.C), clouds)
+        mass, mom, energy, wind, count = np.moveaxis(C, -1, 0)
         v = mom/np.where(mass > 0, mass, 1.)
         gas = mass*(GAMMA/(GAMMA-1)*clouds.temperature + .5*v**2)
         binding = mass*np.asarray(potential(centers(state.x, geometry), *gravity))
@@ -95,6 +96,7 @@ def check_gas(state, gravity, geometry=None, clouds=None, turbulence=None):
                 or not np.isfinite(state.mix_shell_radiated).all() or np.any(state.mix_shell_radiated < 0)
                 or np.any(mass < 0) or np.any(count < 0) or np.any((mass > 0) != (count > 0))
                 or np.any((mass == 0) & (mom != 0)) or np.any(state.C[..., 5:] < 0)
+                or (clouds.retained_mass and np.any(moments["retained_mass"] > (1.+1.e-12)*mass))
                 or np.any(wind < -1.e-10*mass) or np.any(wind > (1+1.e-10)*mass)
                 or not np.all(abs(energy-gas-binding) <= tolerance)):
             raise ValueError("Invalid cloud state in checkpoint refinement")

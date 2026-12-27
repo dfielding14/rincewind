@@ -467,6 +467,7 @@ class Wind:
                 optional = dict(cloud_K=model.internal, stripped=model.stripped,
                                 cloud_V=model.response, viscous_heat=model.displacement)
                 optional["axial"] = model.stress if model.stress and model.stress.return_time else None
+                optional["retained_mass"] = model.clouds if model.clouds and model.clouds.retained_mass else None
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

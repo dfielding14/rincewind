@@ -6,7 +6,7 @@ from functools import partial
 import jax.numpy as jnp
 
 from .. import cascade, cold_flow, dust, flux_memory
-from ..clouds import sphere_measure
+from ..clouds import pack_moments, sphere_measure, split_moments
 from ..physics import GAMMA
 from . import buoyancy, gas, grain_budget, interface, internal, matter, medium, occupied, response, stress
 
@@ -319,16 +319,16 @@ def hydro(p, opt, s, dt, mass, power, move):
         if model.internal is not None:
             src = jnp.concatenate((src, launch), axis=-1)
             C = jnp.concatenate((C, extra.cloud_K), axis=-1)
-        if model.clouds.stretching:
-            C = jnp.concatenate((C, extra.surface[..., None]), axis=-1)
-            src = jnp.concatenate((src, sphere_measure(src)[..., None]), axis=-1)
+        C = pack_moments(C, model.clouds, extra)
+        src = pack_moments(src, model.clouds)
         result = cold_flow.transport_grid(C, g, h, dt, src, hc=None, sink=g.edge[0] > 0.,
                                           source_phi=g.phi, faces=tally is not None)
         ok &= result.ok
+        C, moments = split_moments(result.C, model.clouds)
         if model.clouds.stretching:
-            surface = jnp.maximum(result.C[..., -1], sphere_measure(result.C))
-            extra = extra._replace(surface=surface)
-            result = result._replace(C=result.C[..., :-1], outward=result.outward[..., :-1])
+            moments["surface"] = jnp.maximum(moments["surface"], sphere_measure(C))
+        extra = extra._replace(**moments)
+        result = result._replace(C=C, outward=result.outward[..., :C.shape[-1]])
         if model.internal is not None:
             n = len(model.layers)
             extra = medium.record(extra, internal_export=result.outward[..., -n:])
