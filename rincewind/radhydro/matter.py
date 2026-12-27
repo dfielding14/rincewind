@@ -13,7 +13,8 @@ import jax.numpy as jnp
 from .. import cascade, cold_flow, dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import gas
+from . import gas, occupied
+from .occupied import enthalpy
 
 
 def seed(net, grains, x, amount):
@@ -58,11 +59,6 @@ def distribute(carriers, heat, weights):
     return expanded.reshape(*record.shape[:-1], len(weights)*record.shape[-1])
 
 
-def enthalpy(g, C):
-    """Total energy minus bulk kinetic and potential energy of each stream."""
-    return C[..., 2] - C[..., 0]*(g.phi + .5*cold_flow.velocity(C)**2)
-
-
 def partition(g, C, weights):
     """Preserve the ratios of layer enthalpies after work or mass transfer."""
     record = layers(C[..., 5:], weights)
@@ -103,10 +99,11 @@ class Phases(NamedTuple):
     material: jax.Array      # extensive, ions followed by grain masses and counts
 
 
-def phases(g, U, ions, medium, weights):
+def phases(g, U, ions, medium, weights, displacement=False):
     """Reconstruct thermodynamic states in pressure-confined cloud layers."""
     C = medium.cold
     record = layers(C[..., 5:], weights)
+    g, U = occupied.intrinsic(g, U, C, displacement)
     rho, v, P, _ = gas.primitive_gas(g, U).T
     energy = P*g.volume/(GAMMA-1.)-cascade.energy(medium.KL)
     thermal = (GAMMA-1.)*energy/g.volume

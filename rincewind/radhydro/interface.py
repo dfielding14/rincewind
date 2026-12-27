@@ -8,7 +8,8 @@ import jax.numpy as jnp
 from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, capture, charge, coupling, gas, grain_budget, internal, matter, medium, response, stripped
+from . import (buoyancy, capture, charge, coupling, gas, grain_budget, internal,
+               matter, medium, occupied, response, stripped)
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -126,6 +127,9 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
             clouds = replace(clouds, f_mix=0., f_cool=0.)
             fields = None
     C = extra.cold
+    H = matter.enthalpy(g, C).sum(0) if model.displacement else None
+    cell = g.volume if model.displacement else None
+    g, U = occupied.intrinsic(g, U, C, model.displacement)
     gap, density = None, None
     if extra.cloud_V is not None:
         ambient = buoyancy.pressure(g, U)[:, None]
@@ -152,7 +156,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         hot, C, g.volume, g.phi, dt, clouds, cooling=p.medium.collisions,
         position=g.center, time=time,
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
-        cloud_density=density, volume_credit=gap,
+        cloud_density=density, volume_credit=gap, cell_volume=cell,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
@@ -209,4 +213,6 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
     change = jnp.maximum(peak, transfer)/model.clouds.step_fraction
+    if H is not None:
+        after = after.at[:, 2].add(-occupied.BETA*H)
     return after[:, :4], material[:, :ni], extra, lost, change, heating

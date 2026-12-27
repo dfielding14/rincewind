@@ -13,7 +13,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, capture, charge, coupling, grain_budget, matter, response, trapping
+from . import buoyancy, capture, charge, coupling, grain_budget, matter, occupied, response, trapping
 from .stripped import Budget, StrippedGas
 
 
@@ -33,6 +33,8 @@ class Medium:
     Use 1/3 to match the initial acoustic response of a uniform sphere.
     line_width enables line trapping in uniform clouds and specifies the
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
+    displacement gives gas and clouds complementary volumes at common
+    pressure and requires an effective viscosity in cm²/s.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -58,6 +60,7 @@ class Medium:
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
+    displacement: occupied.Displacement | None = None
 
     def __post_init__(self):
         if self.response is not None:
@@ -65,8 +68,15 @@ class Medium:
                 raise ValueError("Choose a positive finite cloud response time in sound crossings")
             if self.clouds is None or self.clouds.sectional:
                 raise ValueError("Cloud response requires independent cloud streams")
-            if getattr(self, "displacement", None) is not None:
+            if self.displacement is not None:
                 raise ValueError("Cloud response requires the dilute volume approximation")
+        if self.displacement is not None:
+            if not isinstance(self.displacement, occupied.Displacement):
+                raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
+            if self.clouds is None or self.turbulence is not None or self.exchange_depth != 1.:
+                raise ValueError("Displacement requires whole clouds without a diffuse Cascade")
+            if self.clouds.population != "fixed" or self.clouds.law != "fb22":
+                raise ValueError("Displacement supports fixed streams with FB22 or StrippedGas")
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:
@@ -199,6 +209,7 @@ class Components(NamedTuple):
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
     stripped: jax.Array | None = None  # cumulative transfers by parent
     cloud_V: jax.Array | None = None   # actual volume per stream, shell and layer [cm³]
+    viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
 
 
 def record(medium, **values):
@@ -337,9 +348,18 @@ def initial(p, model, U, populations, T, cloud, eddies):
     if model.stripped is not None:
         count = len(classes) - model.stripped.ratios.parents(len(classes))
         extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), count)))
+    if model.displacement:
+        U, diffuse = occupied.release(g, U, C)
+        if np.any(diffuse <= 0.):
+            i = int(np.argmin(diffuse))
+            raise ValueError(f"Initial clouds exhaust the available volume in shell {i}, "
+                             f"r={float(g.center[i]):.6g} cm")
+        ions = ions*diffuse[:, None]
+        extra = extra._replace(grains=extra.grains*diffuse[:, None],
+                               viscous_heat=jnp.zeros(1+len(C)))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
-    a = matter.phases(g, U, ions, extra, model.layers)
+    a = matter.phases(g, U, ions, extra, model.layers, model.displacement)
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
         raise ValueError("Initial clouds occupy more than the available volume")
@@ -350,7 +370,7 @@ def initial(p, model, U, populations, T, cloud, eddies):
 def profile(p, model, g, s):
     """Layer properties. Values of T and density in empty layers are undefined."""
     net = p.plasma
-    a = matter.phases(g, s.U, s.ions, s.medium, model.layers)
+    a = matter.phases(g, s.U, s.ions, s.medium, model.layers, model.displacement)
     volume, radius = matter.cloud_volumes(a, s.medium, model.layers)
     x = matter.fractions(net, a)
     ne, T = matter.thermal(net, a, x)

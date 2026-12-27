@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, grain_budget, internal, irradiance, matter, medium, multifluid, response
+from . import buoyancy, grain_budget, internal, irradiance, matter, medium, multifluid, occupied, response
 
 
 def _grains(p, a, dt):
@@ -80,8 +80,10 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     from . import stiff
 
     net, weights = p.plasma, opt.medium.layers
-    previous = buoyancy.pressure(g, U)
-    a = matter.phases(g, U, ions, extra, weights)
+    finite = opt.medium.displacement
+    initial = extra if finite else None
+    previous = buoyancy.pressure(g, occupied.full(g, U, extra.cold, finite))
+    a = matter.phases(g, U, ions, extra, weights, finite)
     original = a.material
     a, release = _grains(p, a, dt)
     if p.medium.grains is not None:
@@ -130,6 +132,14 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         enthalpy = heat
     else:
         extra, cost, enthalpy, heat = internal.radiate(extra, weights, a.heat, heat, minimum, floors)
+    has_floor = opt.medium.cloud_floor or opt.temperature_floor
+    if finite and has_floor:
+        # Retain the fixed-pressure temperature change for timestep control,
+        # but deposit only the heat required after pressure equilibration.
+        K = None if initial.cloud_K is None else internal.phase(initial.cloud_K)
+        needed = occupied.floor(a.heat, K, energy-kinetic, minimum)
+        enthalpy += needed-cost
+        cost = needed
     energy += cost
     # Sub-floor injection or an equilibrium ion assignment can require
     # a finite floor boost even in the limit dt -> 0.
@@ -148,15 +158,15 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     # A finite response already funded V_old dP and both floors in the
     # coupled heat equation. Pressure balance uses a separate correction.
     if rate is None:
-        U, extra = multifluid.compress(g, U, extra, previous, opt.medium)
-    final = matter.phases(g, U, ions, extra, weights)
-    if rate is None and opt.medium.clouds is not None and (opt.medium.cloud_floor or opt.temperature_floor):
+        U, extra = multifluid.compress(g, U, extra, previous, opt.medium, initial=initial)
+    final = matter.phases(g, U, ions, extra, weights, finite)
+    if rate is None and not finite and opt.medium.clouds is not None and has_floor:
         missing = jnp.where(floors > 0., jnp.maximum(minimum-final.heat, 0.), 0.)
         if opt.medium.internal is not None:
             extra, missing, _, _ = internal.radiate(extra, weights, final.heat, final.heat, minimum, floors)
         U, extra = _supply(U, extra, weights, missing)
         cost += missing
-        final = matter.phases(g, U, ions, extra, weights)
+        final = matter.phases(g, U, ions, extra, weights, finite)
     extra = medium.record(extra, cloud_floor=cost[:, 1:])
     # Cooling can collapse a newly formed stream within this step.
     # Check the dilute-volume assumption on both sides of the heat update.

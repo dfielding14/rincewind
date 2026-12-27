@@ -10,3 +10,4 @@ from .medium import CloudSeed, Medium, CloudTurbulence
 from .support import cloud_checks
 from .stripped import StrippedGas
 from .ratios import MixingRatios
+from .occupied import Displacement

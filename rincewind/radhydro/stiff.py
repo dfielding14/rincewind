@@ -7,7 +7,7 @@ from .. import cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, exchange, internal, irradiance, matter, reactions, response
+from . import charge, exchange, internal, irradiance, matter, occupied, reactions, response
 
 
 def weights(mass, model):
@@ -85,18 +85,30 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         confining = a.pressure.ravel() + a.density.ravel()*(GAMMA-1.)*k
         bound = cloud_internal.lower(k, cp*confining/a.density.ravel())
 
+    if model.displacement:
+        # a.heat can include deferred launch or interface energy.
+        # Recover the original heat and enthalpy from the initial pressures.
+        base = (cv/K_B)*a.pressure.ravel()/a.density.ravel()
+        h0 = (a.pressure[:, :1]/(occupied.BETA*a.density)).ravel()
+        lower_h = None if model.internal is None else bound
+
     def trial(x, light):
         y = x[:, :-1]/scale
         T = T0*jnp.exp(x[:, -1])
         theta = K_B*T*(y @ particles)
-        if rate is not None:
-            ratio = response.trial(rate, a, theta/(GAMMA-1.))[2]
-            local = a.density.ravel()/ratio
-        elif model.internal is None:
-            local = a.pressure.ravel()/theta
+        if model.displacement:
+            ratio, h = occupied.trial(a.mass, h0, theta/occupied.BETA, lower_h)
+            expansion, mean = occupied.factors(ratio)
+            rho = a.density.ravel()*ratio*h0/h
         else:
-            local = cp*confining/cloud_internal.equilibrium(cp*theta, bound)
-        rho = jnp.where(cold, local, a.density.ravel())
+            if rate is not None:
+                ratio = response.trial(rate, a, theta/(GAMMA-1.))[2]
+                local = a.density.ravel()/ratio
+            elif model.internal is None:
+                local = a.pressure.ravel()/theta
+            else:
+                local = cp*confining/cloud_internal.equilibrium(cp*theta, bound)
+            rho = jnp.where(cold, local, a.density.ravel())
         ne = rho*(y @ net.electrons)
         b = a._replace(density=rho.reshape(a.mass.shape),
                        pressure=(rho*theta).reshape(a.mass.shape))
@@ -132,7 +144,13 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
         heat = (a.heat.ravel()+radiant)/safe - (z-x0) @ net.binding
         target = cv*T*(z @ particles)
         capacity = target
-        if rate is not None:
+        if model.displacement:
+            thermal = (K_B/occupied.BETA)*T*(z @ particles)
+            h = thermal if lower_h is None else cloud_internal.equilibrium(thermal, expansion*lower_h)
+            target = base+(h-expansion*h0)/mean
+            capacity = thermal/(mean*(GAMMA-(GAMMA-1.)*thermal/h))
+            balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
+        elif rate is not None:
             thermal = K_B/(GAMMA-1.)*T*(z @ particles)
             target, capacity, _ = response.trial(rate, a, thermal)
             balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
