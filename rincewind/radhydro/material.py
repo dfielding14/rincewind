@@ -7,7 +7,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import radial
 from ..physics import GAMMA
 from . import gas, occupied, riemann
 
@@ -74,15 +73,9 @@ def edges(mesh, radius, layer=None):
 @partial(jax.jit, static_argnames=("geometry",))
 def grid(mesh, radius, layer=None, *, geometry=None):
     x = edges(mesh, radius, layer)
-    if geometry is None:
-        r = radial.centers(x)
-        a, v, moment = 4*jnp.pi*x*x, radial.volumes(x), None
-    else:
-        a, v, r, moment = gas.tube_cells(x, geometry, jnp)
     def phi(y):
         return jnp.zeros_like(y) if mesh.potential is None else jnp.interp(y, *mesh.potential)
-    source = jnp.diff(jnp.minimum(x/mesh.source, 1.)**3)
-    return gas.Grid(x, r, a, v, phi(r), phi(x), source/source.sum(), moment)
+    return gas.cells(x, mesh.source, geometry, phi, jnp)
 
 
 def contact(lo, hi, k):
@@ -180,7 +173,7 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
     if original is not None:
         volume += _swept(original.edge, h.edge, geometry)
     motion = volume/scale
-    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, reservoir)
+    flux = gas.face_fluxes(g, lo, hi, motion, reservoir)
     index = GAMMA if tensor is None else tensor[2]
     # Only pressure and work cross material faces. Ions follow the mass flux.
     zero = jnp.zeros_like(p)

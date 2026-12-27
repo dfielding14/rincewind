@@ -98,7 +98,7 @@ def trial(p, opt, s, dt):
         g, good, U, ions, added, out, boost, extra, lost, peak, heating = multifluid.hydro(
             p, opt, s, dt, mass, power, move)
     boundary = s.boundary
-    if p.reservoir is not None:
+    if boundary is not None:
         boundary = boundary + out
         out = out.sum(axis=0)
     radius = s.contact_radius if p.mesh is None else g.edge[len(p.mesh.hot)]

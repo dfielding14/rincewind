@@ -8,7 +8,7 @@ Use the [cloudy wind guide](radiating-clouds.md) to add cloud layers, dust, turb
 
 This solver uses **cgs units** and fixed shells by default. The [dimensionless bubble solver](running.md) has different initial conditions and mesh options. To calculate the ionization of a bubble without changing its trajectory, use the [archive reader](radiation.md).
 
-For a wind whose cross section varies with height, see [ionizing light in a confined wind](radhydro-tube.md). That option follows the light escaping through the sides and ends of a circular lobe.
+For a wind whose cross section varies with height, see [ionizing light in a confined wind](radhydro-tube.md). You can also [launch from a disk](radhydro-tube.md#launch-from-a-disk) and include light from an identical opposite lobe.
 
 For pressure-confined clouds, try [exchanging material through an ionized skin](cloud-skin.md).
 
@@ -247,7 +247,7 @@ Use `wind.residuals(state)` to check mass, radial momentum, wind mass, energy an
 | `U` per shell | Mass, radial momentum, gas energy including gravity, mass from the wind |
 | `ions` per shell | Shell mass times each element's ionic fractions. Multiply by `plasma.weight` for ion counts |
 | `initial`, `source`, `out` | Totals with the same entries as `U` and a fifth entry for ionization energy. The momentum source includes pressure geometry and gravity |
-| `boundary` | With a reservoir, signed exports through the inner and outer face, in the same order as `out`. Otherwise `None` |
+| `boundary` | With a reservoir or `Disk`, signed exports through the inner and outer face, in the same order as `out`. Otherwise `None` |
 | `energy` | Radiation emitted, radiation absorbed by wind gas, radial impulse, kinetic work of that impulse, ionization energy assigned in equilibrium |
 | `floor_heat` | Heat supplied by the optional temperature floor [erg], recorded separately from the stars and photons |
 | `photons` per group | Incident plus stellar, wind photons transported, absorbed in wind gas, escaping |

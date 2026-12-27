@@ -239,13 +239,15 @@ class Wind:
         stored = self._background_light() if self.options.light_travel else None
         boundary = None
         if self.geometry is not None and self.options.mode != "cie":
-            boundary = np.zeros((5, len(net.photon)))
+            rows = 5 if self.inputs.chords.twin is None else 6
+            boundary = np.zeros((rows, len(net.photon)))
+        separate = self.inputs.reservoir is not None or g.midplane is not None
         return jax.device_put(State(
             light_boundary=boundary,
             medium=extra,
             contact_radius=np.float64(radius),
             layer_edges=None if mesh is None else mesh.layer,
-            boundary=None if self.inputs.reservoir is None else np.zeros((2, 5)),
+            boundary=np.zeros((2, 5)) if separate else None,
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
             initial=inventory(net, U, populations)+carried, source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
@@ -455,7 +457,8 @@ class Wind:
             mesh = self.inputs.mesh
             if mesh is not None and mesh.layer is not None and "layer_edges" not in data:
                 raise ValueError("Checkpoint lacks the moving layer positions")
-            if self.inputs.reservoir is not None and "boundary" not in data:
+            separate = self.inputs.reservoir is not None or self.inputs.grid.midplane is not None
+            if separate and "boundary" not in data:
                 raise ValueError("Checkpoint lacks the gas boundary budget")
             if self.geometry is not None and self.options.mode != "cie" and "light_boundary" not in data:
                 raise ValueError("Checkpoint lacks the radiation boundary budget")
