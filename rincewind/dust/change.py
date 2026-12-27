@@ -1,0 +1,96 @@
+"""Thermal sputtering and accretion in one well-mixed gas phase (cgs)."""
+
+from jax import lax
+import jax.numpy as jnp
+
+from ..radiation.atoms import K_B
+from .model import GrainState, radius
+
+
+# Choban et al. (2026), Table 3. Ascending powers of log10(T/K).
+_YIELD = (
+    (-226.85, 133.44, -32.573, 4.0057, -.24747, .0061212),  # C
+    (-226.95, 127.94, -29.920, 3.5354, -.21055, .0050362),  # MgSiO3
+    (-156.88, 82.110, -18.238, 2.0692, -.11933, .0027788),  # Fe
+)
+
+
+def sputtering(model, nH, T):
+    """Positive radius loss rate [cm/s] at H nucleus density [cm⁻³] and T [K]."""
+    hot = jnp.clip(T, 1.e4, 1.e10)
+    p = jnp.polyval(jnp.asarray(_YIELD).T[::-1], jnp.log10(hot)[..., None])
+    materials = (1.e-4 / 31557600.) * 10.**p
+    generic = 3.2e-18 * 1.4 / (1. + (2.e6/hot)**2.5)
+    rates = jnp.concatenate((generic[..., None], materials), axis=-1)
+    n = jnp.where(jnp.asarray(T) >= 1.e4, nH, 0.)
+    return n[..., None] * model.sputter * rates[..., model.yield_index]
+
+
+def _flux(model, gas, nH, T, cold):
+    H, T = gas[..., 0], jnp.asarray(T)
+    active = (H > 0.) & (T > 0.) & (T <= 300.)
+    density = jnp.where(active, nH*cold, 0.) / jnp.where(H > 0., H, 1.)
+    speed = jnp.sqrt((8.*K_B/jnp.pi) * jnp.where(active, T, 1.)[..., None] / model.atomic_mass)
+    return gas * density[..., None] * speed
+
+
+def _growth(model, flux):
+    b = model.nuclei
+    supply = flux[..., None, :] / jnp.where(b > 0., b, 1.)
+    key = jnp.min(jnp.where(b > 0., supply, jnp.inf), axis=-1)
+    return model.sticking * key / (4.*model.density)
+
+
+def growth(model, gas_nuclei, nH, T, cold=0.):
+    """Radius gain rate [cm/s] for existing grains. Cold is the shielded fraction."""
+    return _growth(model, _flux(model, jnp.asarray(gas_nuclei), nH, T, cold))
+
+
+def _limit(b, gas, mass, h):
+    """Cap the fractional radius increment h using each element's gas budget."""
+    # Scaling h by s consumes a fraction A s + B s² + C s³ of each gas element.
+    mh = mass*h
+    A, B, C = (jnp.stack((3.*mh, 3.*mh*h, mh*h*h)) @ b) / jnp.where(gas > 0., gas, 1.)
+    upper = 1. / jnp.maximum(A, jnp.maximum(jnp.sqrt(jnp.maximum(B, 1.)),
+                                            jnp.cbrt(jnp.maximum(C, 1.))))
+
+    def refine(_, s):
+        excess = jnp.maximum(s*(A + s*(B + s*C)) - 1., 0.)
+        return s - excess / jnp.maximum(A + s*(2.*B + 3.*s*C), 1.)
+
+    # For an active constraint the starting bound is within twice the root.
+    scale = lax.fori_loop(0, 6, refine, upper)
+    return h * jnp.min(jnp.where(b > 0., scale[..., None, :], 1.), axis=-1)
+
+
+def _accrete(model, gas, mass, step, nH, T, cold):
+    flux = _flux(model, gas, nH, T, cold)
+    h = step * _growth(model, flux)
+    # A positive midpoint estimate of the remaining gas, using the initial area.
+    demand = (3.*mass*h) @ model.nuclei
+    mid = flux / (1. + .5*demand / jnp.where(gas > 0., gas, 1.))
+    h = _limit(model.nuclei, gas, mass, step * _growth(model, mid))
+    return mass*h*(3. + h*(3. + h))
+
+
+def evolve(model, grains, gas_nuclei, dt, nH, T, cold=0.):
+    """Advance grain mass [g] and count, returning (grains, change in gas nuclei).
+
+    Gas counts end in an element axis (H first), grains in a cohort axis.
+    Time [s], nH [cm⁻³], T [K] and shielded fraction broadcast over phases.
+    Conditions are held fixed. Only seeded cohorts grow, at T <= 300 K.
+    """
+    gas = jnp.asarray(gas_nuclei)
+    dt = jnp.broadcast_arrays(dt, gas[..., 0], cold)[0]
+    a = radius(model, grains)
+    step = dt[..., None] / jnp.where(a > 0., a, 1.)
+    x = jnp.minimum(step*sputtering(model, nH, T), 1.)
+    x = jnp.where(x >= 1. - 8.*jnp.finfo(a.dtype).eps, 1., x)
+    loss = grains.mass*x*(3. - x*(3. - x))
+    mass = jnp.where(x < .5, grains.mass - loss, grains.mass*(1. - x)**3)
+    number = jnp.where(mass > 0., grains.number, 0.)
+    if isinstance(cold, (int, float)) and cold == 0.:
+        return GrainState(mass, number), loss @ model.nuclei
+    gain = _accrete(model, gas, grains.mass, step, nH, T, cold)
+    delta = (loss - gain) @ model.nuclei
+    return GrainState(mass + gain, number), jnp.maximum(delta, -gas)
