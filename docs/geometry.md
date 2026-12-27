@@ -48,7 +48,9 @@ run = simulate(geometry=tube, rsrc=tube.R, rout=.2, mdot=.2, pdot=.5, power=1.,
                p0=.05, cooling=None, n=32, end=.005, frames=2)
 ```
 
-The solver builds a shape-preserving cubic interpolant (PCHIP) of **area versus distance** using all the samples. Outside their range, it holds the nearest area constant. It then uses the interpolated source area $A(R)$ to set $A(r)=A(R)(r/R)^2$ for $r<R$. A sample at zero can influence $A(R)$, but the modeled core still tapers to zero. The extrapolation and the shape of the core are assumptions. The area is continuous and its derivative can jump at the source and the ends of the data. At a join the derivative methods return the limit on the right.
+The solver builds a shape-preserving cubic interpolant (PCHIP) of **area versus distance** using all the samples. By default it holds the nearest area constant outside their range. It then uses the interpolated source area $A(R)$ to set $A(r)=A(R)(r/R)^2$ for $r<R$. A sample at zero can influence $A(R)$, but the modeled core still tapers to zero. The extrapolation and the shape of the core are assumptions. The area is continuous and its derivative can jump at the source and the ends of the data. At a join the derivative methods return the limit on the right.
+
+In Python, use `Tabulated(rsrc, radii, areas, cone_start=z1)` to assume conical expansion at large distances. Choose $z_1$ beyond the last sample $(z_0,A_0)$. For $r\ge z_1$ the area is $A_0(r/z_0)^2$. A cubic joins the last sample to the cone with continuous area and slope at both ends. This option sets the slope at $z_0$ to zero, which can change the interpolation in the last measured interval. The curvature can jump at either end of the transition. Check how sensitive the flow is to the assumed transition length $z_1-z_0$.
 
 Omit `--omega` with a table. If $r$ measures height along a lobe, $A(R)/R^2$ is just a normalization and can exceed $4\pi$. For a radial sector check $A(r)/r^2\le4\pi$ throughout the domain. When modeling one lobe, supply the mass, momentum and power for **that lobe**.
 
@@ -64,7 +66,7 @@ python -m rincewind.wind --rsrc .04 --rout .6 --pdot 0 --amplitude 0 \
 
 The Python equivalent of the geometry option is `geometry=Fluted(.04, 2., .10, .008, omega=2.)` or `geometry=Flared(.04, .20, omega=2.)`, imported from `rincewind.geometry`. The first argument must match `rsrc`. The rates `mdot`, `pdot` and `power` are **totals in the modeled tube**, distributed uniformly per unit volume between `rin` and `rsrc`. To hold the injection per steradian fixed as you vary the opening, scale all three rates with $\Omega_0$.
 
-Archives and checkpoint settings include the `geometry_*` fields. Tabulated tubes save the original samples as `geometry_radii` and `geometry_areas`, so recovering the model does not require the original file. Use the fields to recover the volume centroid and instantaneous mass flux through the tube.
+Archives and checkpoint settings include the `geometry_*` fields. Tabulated tubes save the original samples as `geometry_radii` and `geometry_areas` and, if supplied, the transition endpoint as `geometry_cone_start`. Recovering the model does not require the original file. Use the fields to recover the volume centroid and instantaneous mass flux through the tube.
 
 ```python
 import numpy as np

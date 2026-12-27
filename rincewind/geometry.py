@@ -225,13 +225,15 @@ class Tabulated(_Tube):
     """Positive area samples, joined to a conical source at R.
 
     Outside R use a shape-preserving cubic (PCHIP) in radius and area.
-    Hold the nearest area fixed outside the sampled range. Coordinates may
-    be axial heights, so A/r² need not be a physical solid angle.
+    By default hold the nearest area fixed outside the sampled range.
+    Set cone_start beyond the last sample to join smoothly to a cone with
+    that sample's A/r². For axial heights A/r² need not be a solid angle.
     """
 
     R: float
     radii: tuple[float, ...]
     areas: tuple[float, ...]
+    cone_start: float | None = None
 
     def __post_init__(self):
         r, A = np.asarray(self.radii, dtype=float), np.asarray(self.areas, dtype=float)
@@ -240,6 +242,10 @@ class Tabulated(_Tube):
             raise ValueError("Need at least two ordered nonnegative radii, matching areas and 0 < R < last radius")
         if not np.isfinite(A).all() or np.any(A <= 0):
             raise ValueError("Tabulated areas must be positive and finite")
+        if self.cone_start is not None:
+            if np.ndim(self.cone_start) or not r[-1] < self.cone_start < np.inf:
+                raise ValueError("cone_start must be finite and beyond the last sampled radius")
+            object.__setattr__(self, "cone_start", float(self.cone_start))
         # Immutable samples give unambiguous equality and hashing for
         # matched controls and the cached cooling-flow solution.
         object.__setattr__(self, "radii", tuple(r.tolist()))
@@ -248,6 +254,9 @@ class Tabulated(_Tube):
     @cached_property
     def _pieces(self):
         r, A = np.asarray(self.radii), np.asarray(self.areas)
+        if self.cone_start is not None:
+            # A repeated area sets the PCHIP slope at the last sample to zero.
+            r, A = np.r_[r, self.cone_start], np.r_[A, A[-1]]
         # Expand each cubic about its smaller endpoint area. This avoids
         # subtracting large terms near the bottom of a deep contraction.
         forward = PchipInterpolator(r, A).c[::-1]
@@ -257,6 +266,16 @@ class Tabulated(_Tube):
         origin = np.where(falling, r[1:], r[:-1])
         pieces = np.vstack((origin, np.where(falling, backward, forward)))
         pieces = np.column_stack(([0., A[0], 0., 0., 0.], pieces, [0., A[-1], 0., 0., 0.]))
+        if self.cone_start is not None:
+            z0, z1 = self.radii[-1], self.cone_start
+            A0 = self.areas[-1]
+            omega = A0/z0**2
+            # Cubic Hermite join from (A0, 0) to (omega*z1², 2*omega*z1).
+            h = z1-z0
+            d = omega*(z1+z0)
+            p = 2*omega*z1
+            pieces[:, -2] = [z0, A0, 0., (3*d-p)/h, (p-2*d)/h**2]
+            pieces[:, -1] = [0., 0., 0., omega, 0.]
 
         # Keep samples inside R when fitting the slopes. Replace the
         # interpolated area there by A(R)*(r/R)² for volume injection.
@@ -317,7 +336,8 @@ def describe(geometry):
     if geometry is None:
         return {}
     return dict(geometry_kind=type(geometry).__name__.lower(),
-                **{"geometry_"+k: v if isinstance(v, tuple) else float(v) for k, v in asdict(geometry).items()})
+                **{"geometry_"+k: v if isinstance(v, tuple) else float(v)
+                   for k, v in asdict(geometry).items() if v is not None})
 
 
 def from_run(run):
@@ -325,7 +345,8 @@ def from_run(run):
     if "geometry_kind" not in run:
         return None
     tube = _KINDS[str(run["geometry_kind"])]
-    return tube(**{k: np.asarray(run["geometry_"+k], dtype=float).tolist() for k in tube.__dataclass_fields__})
+    return tube(**{k: np.asarray(run["geometry_"+k], dtype=float).tolist()
+                   for k in tube.__dataclass_fields__ if "geometry_"+k in run})
 
 
 def add_options(parser):
