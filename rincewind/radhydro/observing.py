@@ -1,4 +1,6 @@
-"""Pencil beams through a snapshot of the spherical wind."""
+"""Pencil beams through a snapshot of the wind."""
+
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -6,10 +8,20 @@ import numpy as np
 
 from . import charge, rays
 from .advance import forcing
+from .projection import CircularLobe
+
+
+def _check_view(grid, view):
+    if getattr(grid, "moment", None) is not None:
+        if not isinstance(view, CircularLobe):
+            raise ValueError("Tube sightlines require an explicit CircularLobe view and (x, y) sky points")
+    elif view is not None:
+        raise ValueError("Use impact parameters for spherical shells")
 
 
 def lengths(grid, impact):
     """Path length [cm] in each shell on one side of an observer's ray."""
+    _check_view(grid, None)
     b = np.atleast_1d(np.asarray(impact, float))
     if b.ndim != 1 or not np.all(np.isfinite(b) & (b >= 0.)):
         raise ValueError("Need nonnegative impact parameters in cm")
@@ -17,21 +29,24 @@ def lengths(grid, impact):
     return np.diff(np.sqrt(np.maximum((r-b)*(r+b), 0.)), axis=0)
 
 
-def columns(wind, state, impact):
+def columns(wind, state, impact, *, view=None):
     """Column density [cm^-2], indexed by sightline and ionic stage.
 
-    A background sightline crosses both sides of each shell. For a point
-    source at the center use half the b=0 column. The screen is excluded.
+    For spheres a background sightline crosses both sides of each shell.
+    For a central point source use half the b=0 column. For tubes supply
+    (x, y) sky points in cm and view=CircularLobe(...). Only that lobe
+    contributes. The screen is excluded.
     """
     g, net = wind.grid(state), wind.inputs.plasma
-    distance = lengths(g, impact)
+    _check_view(g, view)
+    distance = 2*lengths(g, impact).T if view is None else view.paths(g, impact)[0]
     density = np.asarray(state.ions*net.weight/g.volume[:, None])
-    return 2*distance.T @ density
+    return distance @ density
 
 
-@jax.jit
-def _intensity(distance, k, stars, wind, sky):
-    """Integrate dI/ds = -k I + j along both halves of the pencil beam."""
+@partial(jax.jit, static_argnames=("reverse",))
+def _intensity(distance, k, stars, wind, sky, reverse=None):
+    """Integrate dI/ds = -k I + j through one lobe or both halves of a sphere."""
     z = jnp.zeros((distance.shape[1], len(sky)))
     incident = jnp.stack((z, z, z+sky))
     layers = distance, k, stars, wind
@@ -43,38 +58,47 @@ def _intensity(distance, k, stars, wind, sky):
         new = transmit*beam + extent*ds[:, None]*emission[:, None, :]
         return new, None
 
+    if reverse is not None:
+        return jax.lax.scan(cross, incident, layers, reverse=reverse)[0]
     far, _ = jax.lax.scan(cross, incident, layers, reverse=True)
     near, _ = jax.lax.scan(cross, far, layers)
     return near
 
 
-def intensity(wind, state, impact):
+def intensity(wind, state, impact, *, view=None):
     """Instantaneous emerging intensity [photons/cm²/s/sr] by origin.
 
     Each of stars, wind and background has shape (sightlines, groups).
     The transfer through this snapshot uses no retardation. Wind emission
     is included even when its feedback was disabled. An independent CIE
-    cooling curve defines no spectrum, so that option is excluded.
+    cooling curve defines no spectrum, so that option is excluded. For
+    a tube use (x, y) in cm and view=CircularLobe(...), as in columns.
     """
     p = wind.inputs
     if p.curve is not None:
         raise ValueError("A bolometric cooling curve does not specify a spectrum")
     net, g = p.plasma, wind.grid(state)
+    _check_view(g, view)
     q = wind.profile(state)
     n = state.ions*net.weight/g.volume[:, None]
     opacity = n @ net.sigma
     if p.screen is not None:
         opacity = opacity + p.screen
     _, _, stars = forcing(p.history, state.time)
-    sources = (g.source/g.volume)[:, None]*stars
     at = charge.interval(net.logT, q["temperature"])
     emitted = charge.spectrum(net, at, n*q["ne"][:, None])
-    if p.mesh is not None:
+    reverse = None
+    if view is not None:
+        ds, parent, source = view._stellar_paths(g, impact, wind.geometry.R)
+        opacity, emitted = opacity[parent], emitted[parent]
+        reverse = bool(view.mu > 0.)
+    elif p.mesh is not None:
         sub = rays.split(g, p.mesh.source)
         volume = g.volume[sub.parent]*sub.fraction
         source = sub.stars/jnp.where(volume > 0., volume, 1.)
-        sources = source[:, None]*stars
         opacity, emitted = opacity[sub.parent], emitted[sub.parent]
-        g = sub
-    result = _intensity(lengths(g, impact), opacity, sources, emitted, p.background)
+        ds = lengths(sub, impact)
+    else:
+        ds, source = lengths(g, impact), g.source/g.volume
+    result = _intensity(ds, opacity, source[:, None]*stars, emitted, p.background, reverse=reverse)
     return dict(zip(("stars", "wind", "background"), np.asarray(result)))

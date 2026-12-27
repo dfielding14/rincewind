@@ -23,16 +23,23 @@ def sphere_shielding(tau):
     t = np.asarray(tau, float)
     if not np.all(np.isfinite(t) & (t >= 0.)):
         raise ValueError("Optical depths must be nonnegative and finite")
-    factor = np.empty_like(t)
-    thin = t < .1
-    # The closed form suffers cancellation near zero. The nth coefficient
-    # in the expansion is 3*(-1)^n / ((n+1)! * (n+3)).
-    factor[thin] = np.polynomial.polynomial.polyval(
-        t[thin], [1., -3/8, 1/10, -1/48, 1/280, -1/1920, 1/15120, -1/134400, 1/1330560])
-    x = t[~thin]
-    absorbed = 1 + 2*(np.expm1(-x)/x + np.exp(-x))/x
-    factor[~thin] = 1.5*absorbed/x
-    return factor
+    return sphere_weights(t)[0]
+
+
+def sphere_weights(tau, xp=np):
+    """Escape probability and mean path to absorption or escape in diameters.
+
+    For uniform isotropic emission the first weight also equals the mean
+    exposure to outside light. The second tends to 3/8 in a clear sphere.
+    """
+    small = xp.minimum(tau, .1)
+    length = -1/1330560
+    for a in (1/134400, -1/15120, 1/1920, -1/280, 1/48, -1/10, 3/8):
+        length = a + small*length
+    x = xp.maximum(tau, .1)
+    escape = 1.5*(1 + 2*(xp.expm1(-x)/x + xp.exp(-x))/x)/x
+    return (xp.where(tau < .1, 1-small*length, escape),
+            xp.where(tau < .1, length, (1-escape)/x))
 
 
 def _clouds(data, frame, volume, rho):

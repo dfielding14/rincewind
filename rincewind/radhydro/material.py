@@ -1,5 +1,6 @@
 """Follow the wind boundary and optionally individual cells outside it."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -70,14 +71,18 @@ def edges(mesh, radius, layer=None):
     return jnp.concatenate((inner, anchors, outer, jnp.array([b])))
 
 
-@jax.jit
-def grid(mesh, radius, layer=None):
+@partial(jax.jit, static_argnames=("geometry",))
+def grid(mesh, radius, layer=None, *, geometry=None):
     x = edges(mesh, radius, layer)
-    r = radial.centers(x)
+    if geometry is None:
+        r = radial.centers(x)
+        a, v, moment = 4*jnp.pi*x*x, radial.volumes(x), None
+    else:
+        a, v, r, moment = gas.tube_cells(x, geometry, jnp)
     def phi(y):
         return jnp.zeros_like(y) if mesh.potential is None else jnp.interp(y, *mesh.potential)
     source = jnp.diff(jnp.minimum(x/mesh.source, 1.)**3)
-    return gas.Grid(x, r, 4*jnp.pi*x*x, radial.volumes(x), phi(r), phi(x), source/source.sum())
+    return gas.Grid(x, r, a, v, phi(r), phi(x), source/source.sum(), moment)
 
 
 def contact(lo, hi, k):
@@ -119,26 +124,57 @@ def speeds(mesh, g, U):
     return jax.jvp(positions, (g.edge[marked],), (v,))[1]
 
 
-def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
-    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U)
+def _swept(x, y, geometry):
+    """Signed swept volume, in units of 4π/3 for spherical shells."""
+    if geometry is None:
+        return (y-x)*(y*y+y*x+x*x)
+    volume = geometry.moments(jnp.minimum(x, y), jnp.maximum(x, y), jnp)[0]
+    return jnp.where(y >= x, volume, -volume)
+
+
+def _tube_radius(geometry, bounds, r, delta):
+    """Invert the local volume increment without subtracting enclosed volumes."""
+    def update(state):
+        i, lo, hi, x, _ = state
+        dx = (delta-_swept(r, x, geometry))/geometry.area(x, jnp)
+        lo, hi = jnp.where(dx > 0., x, lo), jnp.where(dx < 0., x, hi)
+        trial = x+dx
+        done = abs(dx) <= 2*jnp.finfo(x.dtype).eps*x
+        # Safeguard Newton steps across a throat. Retry with a smaller dt
+        # if a face leaves the domain or the iteration does not converge.
+        x = jnp.where(done | ((lo < trial) & (trial < hi)), trial, .5*(lo+hi))
+        return i+1, lo, hi, x, jnp.all(done)
+
+    lo, hi = (jnp.full_like(r, b) for b in bounds)
+    initial = (0, lo, hi, r, False)
+    return jax.lax.while_loop(lambda s: (s[0] < 20) & ~s[4], update, initial)[-2:]
+
+
+def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
+          reservoir=None, geometry=None):
+    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir)
     marked, p, v = fitted(mesh, lo, hi)
     r = g.edge[marked]
-    # Runge–Kutta advances the enclosed volume. Recover the displacement
-    # from a difference of cubes without subtracting nearly equal radii.
-    delta = 3.*dt*r*r*v
+    # Advance enclosed volume in both Runge–Kutta stages. In a sphere
+    # factor out 4π/3 and invert the difference of cubes analytically.
+    delta = 3.*dt*r*r*v if geometry is None else dt*g.area[marked]*v
     if original is not None:
-        a = original.edge[marked]
-        delta = .5*(delta+(a-r)*(a*a+a*r+r*r))
-    trial = jnp.cbrt(r**3+delta)
-    radius = r+delta/(r*r+r*trial+trial*trial)
-    h = grid(mesh, radius) if mesh.layer is None else grid(mesh, radius[0], radius[1:])
-    def swept(x):
-        return (h.edge-x)*(h.edge**2+h.edge*x+x**2)
-    volume = swept(g.edge)
+        delta = .5*(delta+_swept(r, original.edge[marked], geometry))
+    if geometry is None:
+        trial = jnp.cbrt(r**3+delta)
+        radius = r+delta/(r*r+r*trial+trial*trial)
+        solved = True
+        scale = 3.*dt*jnp.where(g.edge > 0., g.edge**2, 1.)
+    else:
+        radius, solved = _tube_radius(geometry, mesh.bounds, r, delta)
+        scale = dt*jnp.where(g.area > 0., g.area, 1.)
+    anchors = (radius,) if mesh.layer is None else (radius[0], radius[1:])
+    h = grid(mesh, *anchors, geometry=geometry)
+    volume = _swept(g.edge, h.edge, geometry)
     if original is not None:
-        volume += swept(original.edge)
-    motion = volume/(3.*dt*jnp.where(g.edge > 0., g.edge**2, 1.))
-    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, None)
+        volume += _swept(original.edge, h.edge, geometry)
+    motion = volume/scale
+    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, reservoir)
     # Only pressure and work cross material faces. Ions follow the mass flux.
     zero = jnp.zeros_like(p)
     fit = jnp.stack((zero, p, p*v, zero), axis=-1)
@@ -162,6 +198,6 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
     rho, speed, pressure, _ = q.T
     rel = jnp.maximum(abs(speed-motion[:-1]), abs(speed-motion[1:]))
     travel = dt*(rel+jnp.sqrt(GAMMA*pressure/rho))
-    good = jnp.all(p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
+    good = solved & jnp.all(p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
     good &= jnp.all(travel <= .8*jnp.diff(g.edge))
     return h, flux, force, good
