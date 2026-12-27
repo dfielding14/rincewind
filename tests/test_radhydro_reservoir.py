@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from rincewind.radhydro import Reservoir, Wind, hydrogen, plasma
+from rincewind.radhydro import Reservoir, Wind, gas, hydrogen, plasma
 from rincewind.radiation.atoms import K_B, M_H
 
 
@@ -25,6 +25,19 @@ def frozen():
 
 
 class ReservoirFlow(unittest.TestCase):
+    def test_supersonic_sink_carries_full_mass_flux(self):
+        edges = np.geomspace(1.e18, 3.e18, 9)
+
+        def profile(r):
+            x = r/edges[0]
+            rho = M_H*x**-1.5
+            return np.column_stack((rho, -1.e7*x**-.5, rho*1.e12))
+
+        w = Wind(edges, edges[2], hydrogen(), reservoir=profile)
+        s = w.initial_flow(profile)
+        F, _ = gas.fluxes(w.inputs.grid, s.U, w.inputs.reservoir)
+        assert_allclose(F[0, 0], -4*np.pi*edges[0]**2*M_H*1.e7, rtol=2.e-13)
+
     def test_cie_at_profile_pressure_even_with_incident_light(self):
         net = hydrogen([14., 17.])
 

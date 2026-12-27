@@ -53,11 +53,34 @@ def primitive_gas(g, U):
     return jnp.column_stack((primitive(state, GAMMA), u[:, 3]/u[:, 0]))
 
 
-def reconstruct(g, U):
+def sink_state(g, q, face):
+    """Extrapolate supersonic accretion to the sink using local power laws."""
+    # A flat extrapolation loses the geometric increase of rho |v| toward
+    # a small sink. Limit the first log slope with the next, and keep the
+    # same kinetic energy bound as the interior reconstruction.
+    x = q[:3, :3]
+    sound = jnp.sqrt(GAMMA*x[:, 2]/x[:, 0])
+    fast = jnp.all(x[:2, 1] < -sound[:2]) & (x[2, 1] < 0.)
+    y = jnp.where(fast, abs(x), 1.)
+    r = g.center[:3]
+    a, b = jnp.log(y[1:]/y[:-1])/jnp.log(r[1:]/r[:-1])[:, None]
+    slope = .5*(jnp.sign(a)+jnp.sign(b))*jnp.minimum(abs(a), 2*abs(b))
+    delta = slope*jnp.log(g.edge[0]/r[0])
+    # Cap the extrapolated mass flux per unit area at twice the cell value.
+    limit = .5*jnp.log(2.)
+    sink = x[0]*jnp.exp(jnp.clip(delta, -limit, limit))
+    dv = jnp.sqrt(2*x[0, 2]/((GAMMA-1)*x[0, 0]))
+    sink = sink.at[1].set(jnp.clip(sink[1], x[0, 1]-dv, x[0, 1]+dv))
+    return jnp.where(fast, sink, face)
+
+
+def reconstruct(g, U, reservoir=None):
     """Face states and integrated pressure force for a spherical cell."""
     q = primitive_gas(g, U)
     offset, dphi, balanced = radial.halo_offsets(q, g.phi, g.face_phi)
     left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
+    if reservoir is not None and len(q) >= 3:
+        left = left.at[0, :3].set(sink_state(g, q, left[0, :3]))
     # The integrated pressure force includes the first moment of the slope.
     # For hydrostatic cells the face offsets already include gravity.
     force = (g.area[1:]*(q[:, 2]+offset[1, :, 2])
@@ -67,7 +90,7 @@ def reconstruct(g, U):
 
 
 def fluxes(g, U, reservoir=None):
-    left, right, force, q, dphi, balanced = reconstruct(g, U)
+    left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir)
     F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
                            g.face_phi, reservoir)
     gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)

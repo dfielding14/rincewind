@@ -121,7 +121,7 @@ def speeds(mesh, g, U):
 
 def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
           reservoir=None):
-    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U)
+    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir)
     marked, p, v = fitted(mesh, lo, hi)
     r = g.edge[marked]
     # Runge–Kutta advances the enclosed volume. Recover the displacement
