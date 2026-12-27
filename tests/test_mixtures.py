@@ -4,17 +4,18 @@ import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose
 
 from dust_inputs import plasma
-from rincewind import dust, radhydro as rh
+from rincewind import cascade, dust, radhydro as rh
 from rincewind.cascade import Cascade
 from rincewind.clouds import Clouds, Sizes
 from rincewind.geometry import Flared
 from rincewind.physics import GAMMA
-from rincewind.radhydro import matter, multifluid, stripped
+from rincewind.radhydro import buoyancy, matter, multifluid, response, stripped
 
 
 class MixtureTests(unittest.TestCase):
@@ -68,6 +69,46 @@ class MixtureTests(unittest.TestCase):
         self.assertGreater(variance, 0.)
         assert_allclose(b.slip_energy.sum()+variance, .5*c*h/(c+h)*10.**2)
         assert_allclose(end.cold[0, 0, 4], 1.+2.*c)
+
+    def test_dilute_birth_carries_hot_material_and_support(self):
+        # Same cloud, two occupation numbers. In the second shell, the
+        # wind mass fraction and breakup count per second are below 1e-308.
+        size = Sizes((1.e35, 3.e34, 3.e34), (1., 0., 0.))
+        clouds = Clouds(0., 0., size, 1.e11, f_mix=.6, f_cool=.45)
+        model = replace(self.model, clouds=clouds, turbulence=Cascade(separate_wakes=True))
+        g = SimpleNamespace(volume=jnp.full(2, 6.e60), phi=jnp.zeros(2))
+        hot = jnp.tile(1.e36*jnp.array([1., 1.e8, 6.5e15, 1.]), (2, 1))
+        mass = jnp.array([1.e20, 1.e-265])
+        core = mass[:, None]*jnp.array([1., 0., 2.5e11, 0., 1.e-35, 1., 2.5e11])
+        C = jnp.zeros((3, 2, 7)).at[0].set(core)
+        KL = cascade.inject(jnp.full(2, 1.e50), 1.e18, separate=True)
+        V = response.volume(C, model.layers, buoyancy.pressure(g, hot))
+        for volume in (None, V):
+            model = replace(model, response=None if volume is None else 1./3.)
+            state = stripped.State(hot, hot[:, :1], C, KL, jnp.zeros_like(V), volume)
+            run = jax.jit(lambda s: stripped._stage(g, model, s, 1.e7, None))
+            end, (book, _), peak = run(state)
+            assert_allclose(end.cold[1:, :, 3], book.entrained, rtol=1.e-13)
+            self.assertTrue(np.all(end.cold[1:, :, -1] > GAMMA*end.cloud_K[1:, :, 0]))
+            for x in (end.cold, end.cloud_K, end.KL[None, :, 2:], book.splits, book.dropout,
+                      end.cloud_V):
+                if x is not None:
+                    assert_allclose(x[:, 1]/mass[1], x[:, 0]/mass[0], rtol=1.e-13)
+            trace = state._replace(cold=C.at[:, 0].set(0.),
+                                   cloud_V=None if volume is None else V.at[:, 0].set(0.))
+            assert_allclose(run(trace)[-1], peak, rtol=1.e-13)
+
+    def test_return_of_dilute_mixture(self):
+        # Both mixtures are cool enough to return at the same specific rate.
+        c = self.state.cold
+        many, few = 1.e34*c[0], 1.e-276*c[0]
+        c = c.at[0].set(2.*many).at[2].set(many).at[4].set(few)
+        state = self.state._replace(hot=1.e35*self.state.hot, cold=c)
+        g = SimpleNamespace(volume=1.e35*self.grid.volume, phi=self.grid.phi)
+        _, _, back, _, _ = stripped._rates(g, self.model, state, 250.)
+        assert_allclose(back[2]/few[:, 0], back[0]/many[:, 0], rtol=1.e-13)
+        moving = few.at[:, 1].set(2.*few[:, 0])
+        assert_allclose(stripped._joined(moving, many), 2.*few[:, 0], rtol=1.e-13)
 
     def test_returns_heat_parent_at_fixed_volume(self):
         # Two cooled streams come back with opposite velocities. Their

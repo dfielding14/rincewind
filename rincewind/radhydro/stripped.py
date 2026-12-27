@@ -104,6 +104,13 @@ def _safe(x):
     return jnp.where(x > 0., x, 1.)
 
 
+def _portion(mass, total, inventory):
+    """Keep a representable transfer even if mass/total underflows."""
+    fraction = mass/total
+    tiny = (mass > 0.) & (fraction < jnp.finfo(fraction.dtype).tiny)
+    return jnp.where(tiny, mass, fraction)*jnp.where(tiny, inventory/total, inventory)
+
+
 def _rates(g, model, state, hh):
     """Parent and hot feed, return to parent and escape into diffuse gas."""
     law, clouds = model.stripped, model.clouds
@@ -150,8 +157,8 @@ def _rates(g, model, state, hh):
     # Bound the total return per crossing even if many mixtures cool.
     available = jnp.minimum(m[:n], groups.collect(m[n:]))
     if len(groups.cold) > 1:
-        share = m[n:]/groups.repeat(_safe(groups.collect(m[n:])))
-        available = share*groups.repeat(available)
+        available = _portion(m[n:], groups.repeat(_safe(groups.collect(m[n:]))),
+                             groups.repeat(available))
     recover = law.recovery*close*groups.repeat(acoustic)*available
     escape = law.dispersal*(1.-close)*m[n:]*shear[n:]/jnp.sqrt(chi[n:])
     return strip, hot, recover, escape, groups.repeat(radius[:n])
@@ -160,7 +167,7 @@ def _rates(g, model, state, hh):
 def _joined(a, b):
     """Bulk kinetic energy lost on joining two streams [erg]."""
     m, n = a[..., 0], b[..., 0]
-    return .5*(m/_safe(m+n))*n*(cold_flow.velocity(a)-cold_flow.velocity(b))**2
+    return .5*_portion(m, _safe(m+n), n)*(cold_flow.velocity(a)-cold_flow.velocity(b))**2
 
 
 def _recovered(groups, left, returned):
@@ -189,9 +196,15 @@ def _stage(g, model, state, dt, track, pressure=None):
     # The solver retries when peak exceeds step_fraction. Keep the trial
     # states positive so even a rejected step can pass through chemistry.
     size = jnp.asarray(model.clouds.mass.masses)[:, None]
-    splits = law.breakup*strip/groups.repeat(size[:n])
+    initial = groups.repeat(size[:n])
+    splits = law.breakup*strip/initial
     peeling = groups.collect(strip)/_safe(core[..., 0])
     breakup = groups.collect(splits)/_safe(core[..., 4])
+    if law.breakup:
+        # Count per second can underflow even if count per step is resolved.
+        tiny = groups.collect((strip > 0.) & (splits < jnp.finfo(splits.dtype).tiny)) > 0
+        per_object = groups.collect(strip)/_safe(core[..., 4])
+        breakup = jnp.where(tiny, law.breakup*per_object/size[:n], breakup)
     rate = jnp.maximum(groups.repeat(jnp.maximum(peeling, breakup)),
                        (back+escape)/_safe(tail[..., 0]))
     # Even a small escaping fraction can heat a low-mass diffuse phase.
@@ -217,14 +230,13 @@ def _stage(g, model, state, dt, track, pressure=None):
     home = back/_safe(tail[..., 0])
     lost = escape/_safe(tail[..., 0])
     thermal = GAMMA*hot/M
-    fraction = hot/M
 
     # Withdrawing diffuse enthalpy includes the work done by its pressure.
     # Grains and ionic gram equivalents are carried in proportion to mass.
     donor = U.at[:, 2].set(M*(hh+mechanical))
     layers = matter.distribute(material, M*hh, weights)
     donor = jnp.column_stack((donor, jnp.zeros_like(M), layers))
-    incoming = fraction[..., None]*donor
+    incoming = _portion(hot[..., None], M[:, None], donor)
     outgoing = lost[..., None]*tail
     U = U + (outgoing[..., :4]-incoming[..., :4]).sum(0)
     passive = (outgoing[..., 5:]-incoming[..., 5:]).sum(0)
@@ -239,6 +251,10 @@ def _stage(g, model, state, dt, track, pressure=None):
     peeled, returned = take[..., None]*groups.repeat(core), home[..., None]*tail
     carry = peeled-returned
     count = core[..., 4]+limit*groups.collect(splits)
+    splits = limit*splits
+    if law.breakup:
+        splits = jnp.where(groups.repeat(tiny), law.breakup*strip/initial, splits)
+        count = jnp.where(tiny, core[..., 4]+groups.collect(splits), count)
     parent = (core-groups.collect(carry)).at[..., 4].set(count)
     born = (strip+hot)/size[n:]
     removed = (home+lost)*tail[..., 4]
@@ -250,7 +266,7 @@ def _stage(g, model, state, dt, track, pressure=None):
     stir = law.stirring*energy
     mixed = mixed.at[..., 2].add(-stir)
     U = U.at[:, 2].add(stir.sum(0))
-    dropout = thermal*cascade.energy(KL)
+    dropout = _portion(GAMMA*hot, M, cascade.energy(KL))
     KL = KL*(1.-thermal.sum(0)[:, None])
     if law.stirring:
         source = jnp.stack((stir, stir*radius), axis=-1).sum(0)
@@ -284,7 +300,7 @@ def _stage(g, model, state, dt, track, pressure=None):
 
     C = _heat(g, jnp.concatenate((parent, mixed)), weights, kinetic)
     zero = jnp.zeros_like(strip)
-    tally = Budget(strip, back, hot, escape, born, removed, limit*splits,
+    tally = Budget(strip, back, hot, escape, born, removed, splits,
                    energy, stir, dropout, drive, shed, zero, zero)
     return State(U, material, C, KL, K, V), (tally, received), peak
 
