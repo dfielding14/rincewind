@@ -90,11 +90,12 @@ def thermal(weights, C, G, L):
     return heat[..., 0], final[..., 0]
 
 
-def exchange(weights, U, C, G, L):
+def exchange(weights, U, C, G, L, *, donors=False):
     """Return changes in hot carriers, new cloud records and donor enthalpy.
 
     Diffuse gas is shared by all streams. Condensation contributes to the
     skin at its mean specific enthalpy. Ions carry binding separately.
+    Optionally include the hot and cold records crossing the surface per gram.
     """
     Mh, Mc = U[:, 0], C[..., 0]
     record = records(C[..., 5:], weights)
@@ -113,4 +114,5 @@ def exchange(weights, U, C, G, L):
     cloud = jnp.where((G+L)[..., None, None] > 0., cloud, record)
     change = L[..., None]*mean[..., -1, :] - G[..., None]*boundary
     # Hot thermal energy lives in U[:, 2]. The passive heat slot is empty.
-    return diffuse(change, weights), cloud.reshape(C[..., 5:].shape), heat[..., 0]
+    result = diffuse(change, weights), cloud.reshape(C[..., 5:].shape), heat[..., 0]
+    return (*result, boundary, mean[..., -1, :]) if donors else result

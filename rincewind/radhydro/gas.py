@@ -153,7 +153,7 @@ def advect(g, net, ions, mass, flow, dt, reservoir=None, *, normalize=None):
 
 
 def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None,
-         reservoir=None, *, carriers=None, stages=False):
+         reservoir=None, *, carriers=None, stages=False, tally=None):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
     Ions hold shell mass times fraction within each element. The fifth
@@ -163,6 +163,7 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
     outer faces. By default return their sum. Optional carriers supply the
     flux and injection fractions of ions plus grains. Return the intermediate
     grid, gas and both mass fluxes when advecting additional invariants.
+    If supplied, append the RK integral of tally(source, flux) for passives.
     """
     def stage(g, u, populations, original=None):
         if move is None:
@@ -194,11 +195,14 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
         else:
             escaped = jnp.stack((-jnp.append(F[0], exported[0] @ net.binding),
                                  jnp.append(F[-1], exported[-1] @ net.binding)))
+        rates = None if tally is None else tally(j, J)
         return (h, valid, u + dt*(F[:-1]-F[1:]+s),
-                populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost, F[:, 0])
+                populations + dt*(J[:-1]-J[1:]+j), added, escaped, boost, F[:, 0], rates)
 
-    g, first, a, x, src, out, boost, f = stage(grid, U, ions)
-    h, second, b, y, src2, out2, boost2, f2 = stage(g, a, x, grid)
+    g, first, a, x, src, out, boost, f, rates = stage(grid, U, ions)
+    h, second, b, y, src2, out2, boost2, f2, rates2 = stage(g, a, x, grid)
     result = (h, first & second, .5*(U+b), .5*(ions+y),
               .5*dt*(src+src2), .5*dt*(out+out2), .5*dt*(boost+boost2))
-    return (*result, (g, a, f, f2)) if stages else result
+    if stages:
+        result += ((g, a, f, f2),)
+    return result if tally is None else (*result, .5*dt*(rates+rates2))

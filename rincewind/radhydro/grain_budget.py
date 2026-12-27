@@ -1,0 +1,63 @@
+"""Domain-integrated solid mass [g] by phase and material."""
+
+import jax.numpy as jnp
+
+
+ENTRIES = ("initial", "injected", "inflow", "outflow", "received", "accreted", "eroded")
+
+
+def _materials(p, mass):
+    """Sum size bins into graphite and silicate, including absent materials."""
+    return mass @ (p.medium.grains.material[:, None] == jnp.arange(2))
+
+
+def _solid(p, record):
+    i, n = len(p.plasma.weight), len(p.medium.grains.size)
+    return record[..., i:i+n]
+
+
+def layers(p, passive):
+    """Solid content of one or more packed layer records, including enthalpy."""
+    width = len(p.plasma.weight) + 2*len(p.medium.grains.size) + 1
+    rows = passive.reshape(*passive.shape[:-1], passive.shape[-1]//width, width)
+    return _materials(p, _solid(p, rows).sum(-2))
+
+
+def inventory(p, extra):
+    hot = _materials(p, extra.grains[:, :len(p.medium.grains.size)].sum(0))
+    cold = layers(p, extra.cold[..., 5:]).sum((0, 1))
+    return jnp.stack((hot, cold))
+
+
+def transport(p, source, flux):
+    """Diffuse injection, inward and outward mass rates at both boundaries."""
+    mass = _solid(p, source).sum(0)
+    faces = _solid(p, jnp.stack((-flux[0], flux[-1])))
+    inward = jnp.maximum(-faces, 0.).sum(0)
+    outward = jnp.maximum(faces, 0.).sum(0)
+    return _materials(p, jnp.stack((mass, inward, outward)))
+
+
+def record(extra, *, phase=slice(None), **values):
+    budget = extra.dust_budget
+    for key, value in values.items():
+        budget = budget.at[ENTRIES.index(key), phase].add(value)
+    return extra._replace(dust_budget=budget)
+
+
+def react(p, extra, before, after):
+    """Separate growth from erosion after summing redistribution among sizes."""
+    change = _materials(p, _solid(p, after)-_solid(p, before))
+
+    def gain(x):
+        mass = jnp.maximum(x, 0.).sum(0)
+        return jnp.stack((mass[0], mass[1:].sum(0)))
+
+    return record(extra, accreted=gain(change), eroded=gain(-change))
+
+
+def residual(p, extra):
+    initial, injected, inflow, outflow, received, accreted, eroded = extra.dust_budget
+    gain = initial+injected+inflow+received+accreted
+    loss = outflow+received[::-1]+eroded
+    return inventory(p, extra) + loss - gain

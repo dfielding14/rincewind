@@ -36,6 +36,7 @@ class Ledger(NamedTuple):
     KL: jax.Array | None
     surface: jax.Array | None
     partial: jax.Array
+    received: jax.Array | None = None
 
 
 def _sum_classes(y):
@@ -153,7 +154,7 @@ def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D, hc, wake, partial, ther
     return jax.lax.cond(stop.any(), limit, lambda: (G, L, D, jnp.ones_like(Mh)))
 
 
-def _donors(Mh, Mc, G, L, D, vh, vc, zh, zc):
+def _transfer(Mh, Mc, G, L):
     """Solve the momentum and tracer exchange for one shared hot donor per shell.
 
     For either phase v* = v + (delta P - v delta M)/a, with
@@ -173,6 +174,11 @@ def _donors(Mh, Mc, G, L, D, vh, vc, zh, zc):
         cstar = c + (G*(hstar-c) + impulse)/(ac+L)
         return G*hstar - L*cstar + impulse, hstar, cstar
 
+    return transfer
+
+
+def _donors(Mh, Mc, G, L, D, vh, vc, zh, zc):
+    transfer = _transfer(Mh, Mc, G, L)
     dp, hstar, cstar = transfer(vh, vc, D)
     dw, _, _ = transfer(zh, zc, 0.)
     return dp, dw, hstar, cstar
@@ -245,7 +251,8 @@ def _surface(model, excess, s, C, dt, G, L):
     return sphere_measure(C)*(1.+excess*jnp.exp(-damping)+mean*drive)
 
 
-def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement, surface):
+def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
+                   confinement, surface, track=None):
     """Midpoint gross exchange of momentum, enthalpy and passive inventories."""
     rho, vh, p, zh = q[:, :4].T
     Mh, Mc = U[:, 0], C[..., 0]
@@ -351,7 +358,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     dp, dw, hstar, cstar = _donors(Mh, safe, G, L, D, vh, vc, zh, zc)
     if skin is not None:
         # Both growth and stripping carry the step-mean skin enthalpy.
-        dh, cmatter, hc = cloud_skin.exchange(skin, U, C, G, L)
+        dh, cmatter, hc, hot_donor, cold_donor = cloud_skin.exchange(skin, U, C, G, L, donors=True)
         C = C.at[..., 5:].set(cmatter)
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
@@ -364,8 +371,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         hot = jnp.concatenate((hot, dh), axis=-1)
         peak = jnp.where(jnp.any((G > 0.) & (hh < hc)), jnp.inf, peak)
     elif U.shape[-1] > 4:
-        change = jax.vmap(lambda h, c: _donors(Mh, safe, G, L, D, vh, vc, h, c)[1],
-                          in_axes=-1, out_axes=-1)(h, c)
+        transfer = jax.vmap(_transfer(Mh, safe, G, L), in_axes=(-1, -1, None), out_axes=-1)
+        change, hot_donor, cold_donor = transfer(h, c, 0.)
         C = C.at[..., 5:].add(change)
         hot = jnp.concatenate((hot, -change), axis=-1)
 
@@ -387,13 +394,19 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     surface = _surface(model, s.shape-1., mid, C-remnant, dt*used, G, L)
     ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
                     _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial)
+    if track is not None:
+        shed = L[..., None]*track(cold_donor) + track(returned)
+        captured = G[..., None]*track(hot_donor)
+        axes = tuple(range(G.ndim))
+        ledger = ledger._replace(received=jnp.stack((shed.sum(axes), captured.sum(axes))))
     return U+hot, C-remnant, ledger, jnp.max(peak), used
 
 
-def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement, surface):
+def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
+              confinement, surface, track=None):
     if geom["temperature"] is None or C.ndim < 3 or len(C) == 1:
         return _exchange_once(U, C, q, dt, phi, model, cooling, time, geom,
-                              fields, KL, wake, confinement, surface)[:4]
+                              fields, KL, wake, confinement, surface, track)[:4]
 
     # Consume the remainder of the step after each temperature switch.
     # A trace warm population must never stop condensation onto colder bins.
@@ -401,13 +414,15 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, co
     z = jnp.zeros_like(C[..., 0])
     empty = Ledger(jnp.zeros_like(U), z, z, z, z, z, zero, z, jnp.zeros_like(C),
                    zero, zero, zero, zero, z, z, KL, surface, z)
+    if track is not None:
+        empty = empty._replace(received=jnp.zeros((2, track(U[0, 4:]).size)))
 
     def advance(state):
         i, elapsed, u, c, total, peak = state
         q = _gas(u, geom["volume"], phi, total.KL)
         u, c, b, change, used = _exchange_once(
             u, c, q, dt*(1.-elapsed), phi, model, cooling, time+dt*elapsed, geom,
-            fields, total.KL, wake, confinement, total.surface)
+            fields, total.KL, wake, confinement, total.surface, track)
         span = (1.-elapsed)*used
         b = b._replace(radius=span*b.radius, hstar=span*b.hstar, cstar=span*b.cstar)
         total = jax.tree.map(jnp.add, total, b)._replace(KL=b.KL, surface=b.surface)
@@ -438,7 +453,7 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
-                   skin=None):
+                   skin=None, track=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -453,12 +468,17 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     With stretching, initialize surface with sphere_measure and evolve ledger.surface.
     Optional skin gives a fixed tuple of layer mass fractions. Each
     cloud record ends in thermal enthalpy. See docs/cloud-skin.md.
+    An optional linear track(record) selects passive quantities for
+    ledger.received[hot or cold, quantity]. It must accept flat records
+    from one or all layers. Remnants count as transfer into hot gas.
 
     Return gas, cold, Ledger and peak fractional change. Reject if peak
     exceeds model.step_fraction or the new states are unphysical.
     """
     if U.shape[-1] != C.shape[-1]-1:
         raise ValueError("Supply matching hot and cold passive columns")
+    if track is not None and U.shape[-1] == 4:
+        raise ValueError("Tracking material requires passive columns")
     if model.stretching != (surface is not None):
         raise ValueError("Supply a surface inventory only for a model with evolving area")
     if skin is not None:
@@ -473,7 +493,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     geom = dict(volume=volume, position=position, temperature=temperature, skin=skin)
     if not model.sectional:
         return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields,
-                         KL, wake, confinement, surface)
+                         KL, wake, confinement, surface, track)
 
     def evolve(c, q, mass, eddies, start, area, sort):
         if model.stretching:
@@ -500,7 +520,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     if temperature is not None:
         geom["temperature"] = cloud_temperature(C, phi, model)
     gas, C, ledger, peak = _exchange(U, C, q, dt, phi, model, cooling, time, geom,
-                                     fields, KL, wake, confinement, surface)
+                                     fields, KL, wake, confinement, surface, track)
     q = _gas(gas, volume, phi, ledger.KL)
     C, surface, after, right = evolve(C, q, gas[:, 0], ledger.KL, time+.5*dt,
                                       ledger.surface, sort=True)

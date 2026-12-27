@@ -6,7 +6,7 @@ import jax.numpy as jnp
 
 from .. import cascade, cold_flow, dust
 from ..clouds import sphere_measure
-from . import buoyancy, gas, interface, matter, medium
+from . import buoyancy, gas, grain_budget, interface, matter, medium
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -114,9 +114,13 @@ def hydro(p, opt, s, dt, mass, power, move):
     U, extra = kick(g, s.U, s.medium, .5*dt, model)
     x = jnp.concatenate((s.ions, extra.grains), axis=1)
     carriers = None if p.medium.grains is None else partial(_carriers, p, model)
-    h, ok, new, x, added, out, boost, stages = gas.step(
+    tally = None if carriers is None else partial(grain_budget.transport, p)
+    h, ok, new, x, added, out, boost, stages, *budget = gas.step(
         g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
-        carriers=carriers, stages=True)
+        carriers=carriers, stages=True, tally=tally)
+    if tally is not None:
+        injected, inward, outward = budget[0]
+        extra = grain_budget.record(extra, phase=0, injected=injected, inflow=inward, outflow=outward)
     ni = len(net.weight)
     ions, extra = x[:, :ni], extra._replace(grains=x[:, ni:])
     if model.turbulence is not None:
@@ -128,6 +132,8 @@ def hydro(p, opt, s, dt, mass, power, move):
         if scale is not None:
             src *= jnp.interp(s.time+.5*dt, p.history[0], scale)
         src = medium.populate(p.medium, model.layers, g, src)
+        if tally is not None:
+            supply = dt*grain_budget.layers(p, src[..., 5:]).sum((0, 1))
         added += dt*matter.inventory(net, src, model.layers)
         C = extra.cold
         if model.source_fraction:
@@ -144,6 +150,9 @@ def hydro(p, opt, s, dt, mass, power, move):
             result = result._replace(C=result.C[..., :-1], outward=result.outward[:-1])
         added = added.at[1].add(result.force)
         export = matter.inventory(net, result.outward, model.layers)
+        if tally is not None:
+            grains = grain_budget.layers(p, result.outward[5:])
+            extra = grain_budget.record(extra, phase=1, injected=supply, outflow=grains)
         extra = extra._replace(cold=result.C, cloud_out=extra.cloud_out+export)
         extra = medium.record(extra, stream_loss=result.merged, gravity_error=result.gravity_error)
         new, extra = kick(h, new, extra, .5*dt, model)

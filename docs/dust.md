@@ -28,6 +28,30 @@ Each cohort carries solid mass and grain count. Advect both with their phase and
 
 Sputtering releases neutral atoms. Growth removes gas ions in proportion to their populations and requires $T\le300$ K, seeds and a nonzero shielded fraction `cold`. In a transient network, transfer the removed ionization energy `released` [erg] to the escaping IR ledger. The model neglects solid binding energies and the work of sputtering.
 
+## How much dust leaves the wind?
+
+For a `Wind` with dust, `wind.transfers(state)` includes the following cumulative masses in g. Each is a 2 × 2 array. Rows are diffuse gas and all clouds. Columns are graphite and silicate. An absent material has a zero column.
+
+| Key | Mass counted |
+| --- | --- |
+| `dust_initial` | Grains present at initialization |
+| `dust_injected` | Grains seeded by diffuse and cloud sources |
+| `dust_inflow`, `dust_outflow` | Inward and outward solid mass crossing either grid boundary |
+| `dust_received` | Grains entering each phase from the other, including the return of dissolved clouds |
+| `dust_accreted`, `dust_eroded` | Gas deposited on grains and solids returned to gas |
+
+The two entries in each column of `dust_received` measure shedding into diffuse gas and capture by clouds. These are gross transfers using the donors at each exchange step, including the surface concentrations for layered exchange. A grain can cross repeatedly. Inflow and outflow use the numerical flux relative to each boundary. Growth and erosion sum over sizes within each material and local reaction, so redistribution among size bins does not count as a source. All entries persist across checkpoints.
+
+```python
+t = wind.transfers(state)
+supplied = t["dust_initial"] + t["dust_injected"] + t["dust_inflow"]
+remaining = supplied + t["dust_accreted"] - t["dust_eroded"]
+on_grid = remaining + t["dust_received"] - t["dust_received"][::-1] - t["dust_outflow"]
+error = wind.residuals(state)["dust_mass"]
+```
+
+`error` compares the current inventory to `on_grid` in g. Sum over phases to cancel exchange. With substantial growth or repeated boundary crossings, these budgets alone do not identify the surviving fraction of the original grains.
+
 ## Light and heat
 
 `dust.opacities(model, grains)` returns absorption, scattering and transport scattering areas [cm²] per group. In a dilute phase, divide absorption by the shell volume to obtain the absorbing coefficient [cm⁻¹]. In unresolved clouds, compute shielding with the **combined** optical depth of gas and dust. Use the same internal radiation field for both.

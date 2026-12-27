@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, irradiance, matter, medium, multifluid
+from . import buoyancy, grain_budget, irradiance, matter, medium, multifluid
 
 
 def _grains(p, a, dt):
@@ -81,7 +81,10 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     net, weights = p.plasma, opt.medium.layers
     previous = buoyancy.pressure(g, U)
     a = matter.phases(g, U, ions, extra, weights)
+    original = a.material
     a, release = _grains(p, a, dt)
+    if p.medium.grains is not None:
+        extra = grain_budget.react(p, extra, original, a.material)
     m = a.mass
     endpoint = a
     if opt.medium.implicit:

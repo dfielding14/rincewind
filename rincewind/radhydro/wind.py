@@ -10,7 +10,7 @@ import numpy as np
 from .. import cascade, checkpoint
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, gas, rays, material, matter, medium as components
+from . import charge, gas, grain_budget, rays, material, matter, medium as components
 from .advance import Inputs, Options, State, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -303,10 +303,17 @@ class Wind:
         return components.profile(self.inputs, self.options.medium, self.grid(state), state)
 
     def transfers(self, state):
-        """Cumulative mass, number and energy transfers in the optional medium."""
+        """Cumulative mass, number and energy transfers in the optional medium.
+
+        Dust mass arrays [g] have rows for diffuse gas and clouds, and
+        columns for graphite and silicate. See docs/dust.md.
+        """
         if state.medium is None:
             return {}
-        return dict(zip(components.TOTALS, np.asarray(state.medium.totals)))
+        result = dict(zip(components.TOTALS, np.asarray(state.medium.totals)))
+        for key, value in zip(grain_budget.ENTRIES, np.asarray(state.medium.dust_budget)):
+            result["dust_"+key] = value
+        return result
 
     def residuals(self, state):
         """Signed conservation residuals in grams, g cm/s, erg and photon counts."""
@@ -342,6 +349,8 @@ class Wind:
             gain = sum(losses[k] for k in ("initial_K", "stellar_K", "eddy_work", "wake"))
             sink = sum(losses[k] for k in ("eddy_export", "eddy_limited", "dissipated", "dropout"))
             result["turbulent_energy"] = state.medium.KL[:, 0].sum()-gain+sink
+            if self.inputs.medium.grains is not None:
+                result["dust_mass"] = grain_budget.residual(self.inputs, state.medium)
         return jax.device_get(result)
 
     @cached_property

@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from .. import cloud_skin, cloud_sources
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, gas, matter, medium
+from . import capture, charge, coupling, gas, grain_budget, matter, medium
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -70,11 +70,14 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     hot = jnp.concatenate((U, passive), axis=-1)
     KL = None if model.turbulence is None else extra.KL
     surface = extra.surface if model.clouds.stretching else None
+    track = None if p.medium.grains is None else partial(grain_budget.layers, p)
     after, cold, book, peak = cloud_sources.exchange_cells(
         hot, C, g.volume, g.phi, dt, model.clouds, cooling=p.medium.collisions,
         position=g.center, time=time,
         temperature=Tc, fields=partial(cooling_times, p, opt),
-        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin)
+        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
+    if track is not None:
+        extra = grain_budget.record(extra, received=book.received)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     light = jnp.zeros_like(extra.interface)
     # Keep the last spectrum for sightlines even when feedback is off.

@@ -12,7 +12,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, matter
+from . import capture, charge, coupling, grain_budget, matter
 
 
 @dataclass(frozen=True)
@@ -144,6 +144,7 @@ class Components(NamedTuple):
     peak_filling: float
     cloud_out: jax.Array
     surface: jax.Array      # cloud surface times density^(2/3) / (36π)^(1/3)
+    dust_budget: jax.Array  # [transfer, diffuse or cloud, graphite or silicate], g
 
 
 def record(medium, **values):
@@ -253,10 +254,13 @@ def initial(p, model, U, populations, T, cloud, eddies):
     stretch = model.clouds is not None and model.clouds.stretching
     surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
     bands = len(net.photon)
+    entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(TOTALS)), 0., jnp.zeros(5),
-                       surface)
+                       surface, jnp.zeros((entries, 2, 2)))
+    if setup.grains is not None:
+        extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
     a = matter.phases(g, U, ions, extra, model.layers)
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
