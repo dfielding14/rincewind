@@ -89,6 +89,25 @@ def wave_limit(p, opt, g, s, motion):
     return jnp.minimum(limit, opt.cfl*buoyancy.limit(g, s.U, C))
 
 
+def split_heat(src, cold, layers, dt):
+    """Return the transport source, reserved heat [erg] and peak mass fraction."""
+    hot = matter.layers(src[..., 5:], layers)
+    old = matter.layers(cold[..., 5:], layers)
+    mass = cold[..., 0]
+    rate = src[..., 0]/jnp.where(mass > 0., mass, 1.)
+    # Transport enough heat to match the existing specific enthalpy.
+    # Give a new stream or a cooler source its full launch enthalpy.
+    reserve = jnp.maximum(hot[..., -1] - old[..., -1]*rate[..., None], 0.)
+    reserve = jnp.where((mass > dt*src[..., 0])[..., None], reserve, 0.)
+    total = reserve.sum(-1)
+    fraction = jnp.where(total > 0., dt*rate, 0.)
+    hot = hot.at[..., -1].add(-reserve)
+    src = src.at[..., 5:].set(hot.reshape(src[..., 5:].shape))
+    src = src.at[..., 2].add(-total)
+    heat = dt*matter.flatten(reserve)
+    return src, jnp.column_stack((jnp.zeros(len(heat)), heat)), fraction.max()
+
+
 def hydro(p, opt, s, dt, mass, power, move):
     """Advance all reservoirs before the shared radiation and chemistry solve."""
     g, net, model = p.grid, p.plasma, opt.medium
@@ -102,7 +121,7 @@ def hydro(p, opt, s, dt, mass, power, move):
     ions, extra = x[:, :ni], extra._replace(grains=x[:, ni:])
     if model.turbulence is not None:
         new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt)
-    lost = peak = 0.
+    lost = peak = heating = 0.
     if model.clouds is not None:
         src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)
         scale = p.medium.cloud_scale
@@ -111,6 +130,8 @@ def hydro(p, opt, s, dt, mass, power, move):
         src = medium.populate(p.medium, model.layers, g, src)
         added += dt*matter.inventory(net, src, model.layers)
         C = extra.cold
+        if model.source_fraction:
+            src, heating, injected = split_heat(src, C, model.layers, dt)
         if model.clouds.stretching:
             C = jnp.concatenate((C, extra.surface[..., None]), axis=-1)
             src = jnp.concatenate((src, sphere_measure(src)[..., None]), axis=-1)
@@ -131,4 +152,6 @@ def hydro(p, opt, s, dt, mass, power, move):
         previous = buoyancy.pressure(h, new)
         new, ions, extra, lost, peak = interface.exchange(p, opt, h, new, ions, extra, s.time, dt)
         new, extra = compress(h, new, extra, previous, model)
-    return h, ok, new, ions, added, out, boost, extra, lost, peak
+        if model.source_fraction:
+            peak = jnp.maximum(peak, injected/model.source_fraction)
+    return h, ok, new, ions, added, out, boost, extra, lost, peak, heating

@@ -89,7 +89,7 @@ def trial(p, opt, s, dt):
         g, good, U, ions, added, out, boost = gas.step(
             g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir)
     else:
-        g, good, U, ions, added, out, boost, extra, lost, peak = multifluid.hydro(
+        g, good, U, ions, added, out, boost, extra, lost, peak, heating = multifluid.hydro(
             p, opt, s, dt, mass, power, move)
     boundary = s.boundary
     if p.reservoir is not None:
@@ -129,7 +129,7 @@ def trial(p, opt, s, dt):
             floor_heat += heat.sum()
     else:
         U, ions, extra, field, change, budget, heat, error, count, ok = reactions.apply(
-            p, opt, g, chords, U, ions, extra, dt, stars, s.flux, stored)
+            p, opt, g, chords, U, ions, extra, dt, stars, s.flux, stored, heating=heating)
         budget = budget.at[0].add(lost)
         floor_heat += heat
         change = jnp.maximum(change, peak*opt.change)

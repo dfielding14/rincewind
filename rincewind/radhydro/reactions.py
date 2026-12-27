@@ -75,7 +75,7 @@ def _supply(U, extra, weights, cost):
     return U, extra._replace(cold=C)
 
 
-def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
+def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating=0.):
     from . import stiff
 
     net, weights = p.plasma, opt.medium.layers
@@ -85,8 +85,11 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     m = a.mass
     endpoint = a
     if opt.medium.implicit:
+        # Include deferred launch heat in the energy equation while
+        # keeping the pre-heating density and temperature for the first guess.
+        source = a._replace(heat=a.heat+heating)
         y, field, error, count, endpoint = stiff.solve(
-            p, opt, g, chords, a, extra, dt, stars, flux, stored)
+            p, opt, g, chords, source, extra, dt, stars, flux, stored)
     else:
         y, field, error, count = irradiance.solve(
             p, opt, g, chords, a, extra, dt, stars, flux, stored)
@@ -104,7 +107,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     emitted = dt*field.lost.reshape(m.shape)+ir
     absorbed = dt*field.absorbed.reshape(m.shape)
     transient = opt.mode == "nei"
-    energy = absorbed-emitted-(binding if transient else 0.)
+    energy = heating+absorbed-emitted-(binding if transient else 0.)
     heat = a.heat+energy-kinetic
 
     # A temperature floor is an external source of heat. Report its cost.
@@ -137,6 +140,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored):
     peak = jnp.maximum(extra.peak_filling, jnp.max(volume/g.volume))
     extra = extra._replace(peak_filling=peak)
     valid = jnp.all((final.heat > 0.) | (m == 0.)) & jnp.all(m >= 0.)
+    valid &= jnp.all((heating == 0.) | (m > 0.))
     valid &= (peak < 1.) & jnp.all(extra.KL >= 0.) & jnp.all(jnp.isfinite(extra.cold))
     valid &= jnp.all(material >= 0.) & jnp.all(jnp.isfinite(material))
     field = field._replace(flux=light[:, 0])

@@ -11,7 +11,7 @@ from dust_inputs import plasma as grain_elements
 from rincewind import dust
 from rincewind.clouds import Clouds
 from rincewind.radhydro import CloudSeed, Medium, Wind, matter, plasma, reactions, stiff
-from rincewind.radiation.atoms import EV
+from rincewind.radiation.atoms import EV, K_B
 
 
 @partial(jax.jit, static_argnames="opt")
@@ -65,6 +65,36 @@ class ImplicitTests(unittest.TestCase):
 
     def test_recombining_opaque_skin(self):
         self.opaque_cloud(.997)
+
+    def test_isothermal_launch(self):
+        # Inject 0.5% of the old cold mass at 100 times its temperature.
+        # Tune transparent radiation so the final reservoir emits exactly
+        # the incoming EXCESS enthalpy. A fully split step would heat the
+        # old clouds by 49% and then reject the balancing cooling transient.
+        radius, dt, n, T = 1.e18, 1.e9, 1.e3, 100.
+        x, ratio, mass = .5, .005, 1.e28
+        rates = dict(Z=[1], abundance=[1.], atomic_weight=[1.], logT=[1., 9.],
+                     impact=np.zeros((2,2)), recombination=np.zeros((2,2)),
+                     threshold=[13.6,0.], energy=[20.], sigma=[[0.],[0.]])
+        excess = 2.5*K_B*T*(1+x)*99.
+        photons = np.zeros((2,2,2))
+        photons[:,0,-1] = ratio/(1+ratio)*excess/(dt*x*(1-x)*n)
+        net = plasma(rates, photons)
+        theta = K_B*(T*100.)*net.nuclei[0]*(1+x)
+        src = Clouds(mass*ratio/dt, 0., 1.e27, theta, f_mix=0.,f_cool=0.,c_drag=0.)
+        model = Medium(clouds=src,cloud_ions=(1-x,x),implicit=True, source_fraction=.01)
+        w = Wind([0.,radius,2.*radius], radius, net, medium=model, self_light=False)
+        volume = np.asarray(w.inputs.grid.volume)
+        cold = CloudSeed(np.array([0.,mass])/volume,temperature=T)
+        s = w.initial(n*(1+x)*T/1.e6,1.e6,ions=[1.,0.],clouds=cold)
+        b = w.advance(s,dt)
+        self.assertEqual(b.steps,1)
+        q = w.phases(b)
+        assert_allclose(q['temperature'][1,1],T,rtol=2.e-8)
+        assert_allclose(q['mass'][1,1],(1+ratio)*mass)
+        assert_allclose(b.energy[0],excess*net.nuclei[0]*mass*ratio,rtol=2.e-8)
+        self.assertLess(abs(w.residuals(b)['energy'])/b.energy[0],1.e-8)
+        self.assertEqual(b.floor_heat,0.)
 
     def test_opaque_illuminated_hydrogen(self):
         x = .38

@@ -42,8 +42,12 @@ class Medium:
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
     exchange_depth: float = 1.  # participating fraction of cloud mass
+    source_fraction: float = 0.   # implicit injection heat if > 0
 
     def __post_init__(self):
+        if (not 0. <= self.source_fraction < 1. or
+                (self.source_fraction and (not self.implicit or self.clouds is None))):
+            raise ValueError("A source fraction in (0,1) requires implicit clouds")
         weights = self.layers
         depth = self.exchange_depth
         if not 0. < depth <= 1.:

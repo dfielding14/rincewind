@@ -82,3 +82,27 @@ print("Check these stream and shell indices", np.argwhere(suspect))
 Set `previous=earlier_state` to include changes in pressure and cloud radius at fixed position. Without it the estimate assumes a steady flow. Use snapshots close enough in time to resolve the pressure change. Empty clouds have undefined ratios. Motions compare the required speed of a cloud surface to its mean radial sound speed. The crossing time adds the acoustic travel times through the layers. A large adiabatic speed warns that a single pressure throughout the cloud may be a poor approximation. Net heat can oppose or enhance the motion. Supply `net_heat` in erg/s per stream and shell to include it at fixed mass. The inferred speed also reflects changes in the cloud population.
 
 The thermal virial ratio is $3 P V/|W|$ for **one** cloud, where $W$ is the gravitational energy of its concentric layers. For uniform density this gives $5(P/\rho)a/(Gm)$ for radius $a$ and mass $m$. The calculation omits surface pressure, magnetic stresses and internal turbulence. A ratio near or below unity flags a regime where ignoring self-gravity is hard to justify. Compare `freefall_time` and `sound_time`, both in seconds, to the wind age.
+
+## Inject warm gas into cold clouds
+
+On a fixed grid, try `Medium(clouds=clouds, implicit=True, source_fraction=0.01)`
+when a layer has cooled far below its injection temperature. The default of
+zero retains the full launch enthalpy in the transport step.
+
+Suppose a layer contains mass $M$ and has specific enthalpy $h$. A warmer
+source adds mass $\Delta M$ at $h_s>h$. If $\Delta M<M$, advect the
+new mass with enthalpy $h\,\Delta M$ and put $(h_s-h)\Delta M$ into
+the implicit energy equation of that layer. Injection still supplies its
+full energy, momentum and composition. This allows radiative cooling to
+balance steady heating without forcing a large intermediate temperature
+excursion during grain reactions and mixing. New layers and cooler sources
+receive their full enthalpy during transport.
+
+While reserving heat, limit $\Delta M/M$ to `source_fraction`. Timestep
+checks still apply to thermal and ionic changes. Reduce both `source_fraction`
+and the wind's `change` in a convergence test. Check the cost of the
+temperature floor, ion abundances, grain growth and the timing of rapid
+cooling transitions. This first-order treatment deposits the excess energy
+in the original cell after advection and mass exchange. Use it only if the
+launching stream and layer remain there over the step. Smaller steps
+can be needed in a moving front or in a thin illuminated skin.
