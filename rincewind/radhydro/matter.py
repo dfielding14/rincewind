@@ -111,6 +111,10 @@ def phases(g, U, ions, medium, weights, displacement=False):
     H = record[..., -1]
     confining = jnp.broadcast_to(P[:, None], m.shape)
     density = GAMMA/(GAMMA-1.)*confining*m/jnp.where(H > 0., H, 1.)
+    if medium.cloud_V is not None:
+        volume = jnp.where(m > 0., medium.cloud_V, 1.)
+        density = m/volume
+        confining = jnp.where(m > 0., ((GAMMA-1.)/GAMMA)*H/volume, confining)
     density = jnp.where(m > 0., density, rho[:, None])
     speed = jnp.broadcast_to(cold_flow.velocity(C)[..., None], m.shape)
 

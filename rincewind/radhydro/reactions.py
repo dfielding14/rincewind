@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, grain_budget, internal, irradiance, matter, medium, multifluid, occupied
+from . import buoyancy, grain_budget, internal, irradiance, matter, medium, multifluid, occupied, response
 
 
 def _grains(p, a, dt):
@@ -45,7 +45,8 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release):
                               escaped_light=dt*s.escaped, shielded_light=dt*s.shielded)
     _, solids = matter.unpack(net, a.material)
     ne, T = matter.thermal(net, a, y)
-    heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work)
+    heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work,
+                             line_dust=field.line_dust)
     extra = medium.record(extra, dust_absorbed=dt*power, dust_heat=dt*heat,
                           infrared=dt*ir.sum()+release)
     return extra, dt*ir
@@ -89,12 +90,15 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         extra = grain_budget.react(p, extra, original, a.material)
     m = a.mass
     endpoint = a
+    rate, start = None, a.heat
+    if extra.cloud_V is not None:
+        rate, start = response.prepare(opt.medium, a, extra, dt, previous)
     if opt.medium.implicit:
         # Include deferred launch and interface heat in the energy equation while
         # keeping the pre-heating density and temperature for the first guess.
-        source = a._replace(heat=a.heat+heating)
+        source = a._replace(heat=start+heating)
         y, field, error, count, endpoint = stiff.solve(
-            p, opt, g, chords, source, extra, dt, stars, flux, stored)
+            p, opt, g, chords, source, extra, dt, stars, flux, stored, rate=rate)
     else:
         y, field, error, count = irradiance.solve(
             p, opt, g, chords, a, extra, dt, stars, flux, stored)
@@ -119,7 +123,11 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     floors = jnp.full(m.shape[1], GAMMA*opt.medium.cloud_floor).at[0].set(opt.temperature_floor)
     minimum = K_B/(GAMMA-1.)*floors*(number @ (net.weight+net.electrons))
     cost = jnp.where(floors > 0., jnp.maximum(minimum-heat, 0.), 0.)
-    if opt.medium.internal is None:
+    if rate is not None:
+        extra, cost, enthalpy, heat, motion, transfer = response.deposit(
+            rate, a, extra, opt.medium, start+energy-kinetic, minimum, floors)
+        energy += transfer
+    elif opt.medium.internal is None:
         heat += cost
         enthalpy = heat
     else:
@@ -137,6 +145,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     # a finite floor boost even in the limit dt -> 0.
     reference = jnp.maximum(a.heat, minimum)
     change = abs(heat-reference)/jnp.where(reference > 0., reference, 1.)
+    if rate is not None:
+        change = jnp.maximum(change, motion)
     if transient:
         electrons = abs((number-old) @ net.electrons)/net.nuclei.sum()
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
@@ -145,9 +155,12 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     budget = jnp.stack((emitted.sum()+release, absorbed.sum(), impulse.sum(),
                         kinetic.sum(), assigned))
     U, ions, extra = _deposit(U, extra, weights, material, ni, light, impulse, energy, enthalpy)
-    U, extra = multifluid.compress(g, U, extra, previous, opt.medium, initial=initial)
+    # A finite response already funded V_old dP and both floors in the
+    # coupled heat equation. Pressure balance uses a separate correction.
+    if rate is None:
+        U, extra = multifluid.compress(g, U, extra, previous, opt.medium, initial=initial)
     final = matter.phases(g, U, ions, extra, weights, finite)
-    if not finite and opt.medium.clouds is not None and has_floor:
+    if rate is None and not finite and opt.medium.clouds is not None and has_floor:
         missing = jnp.where(floors > 0., jnp.maximum(minimum-final.heat, 0.), 0.)
         if opt.medium.internal is not None:
             extra, missing, _, _ = internal.radiate(extra, weights, final.heat, final.heat, minimum, floors)
@@ -163,6 +176,9 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     peak = jnp.maximum(extra.peak_filling, jnp.max(volume/g.volume))
     extra = extra._replace(peak_filling=peak)
     valid = jnp.all((final.heat > 0.) | (m == 0.)) & jnp.all(m >= 0.)
+    if extra.cloud_V is not None:
+        alive = extra.cold[..., 0, None] > 0.
+        valid &= jnp.all(jnp.where(alive, extra.cloud_V > 0., extra.cloud_V == 0.))
     if opt.medium.internal is not None:
         valid &= jnp.all(extra.cloud_K >= 0.) & jnp.all(jnp.isfinite(extra.cloud_K))
     valid &= jnp.all((heating == 0.) | (m > 0.))

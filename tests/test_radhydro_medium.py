@@ -16,7 +16,7 @@ from rincewind.clouds import Clouds, Sizes
 from rincewind.feedback import Wake
 from rincewind.geometry import Flared
 from rincewind.radhydro.rays import C
-from rincewind.radhydro import CloudSeed, Medium, Wind, columns, hydrogen, intensity
+from rincewind.radhydro import AdvanceError, CloudSeed, Medium, Wind, columns, hydrogen, intensity
 
 R = 3.e18
 edges = np.linspace(0., 2*R, 11)
@@ -41,6 +41,21 @@ class MediumTests(unittest.TestCase):
              -budgets["dissipated"]-budgets["eddy_export"]-budgets["eddy_limited"])
         assert_allclose(K/scale[2], (state.medium.KL-start.medium.KL)[:, ::2].sum()/scale[2],
                         atol=2.e-12)
+
+    def test_cloud_injection_stops_when_the_launch_shell_fills(self):
+        # Stationary, neutral hydrogen at constant pressure, with no exchange.
+        clouds = Clouds(1.e25, 0., 1.e29, 1.e11, f_mix=0., f_cool=0.)
+        wind = Wind(edges, R, hydrogen(), medium=Medium(clouds=clouds), mode="cie")
+        start = wind.initial(1., 1000.)
+        volume = 4*np.pi*R**3/3*(clouds.launch_outer**3 - 1.)
+        density = wind.profile(start)["pressure"][5] / clouds.temperature
+        full = volume*density/clouds.mdot
+        with self.assertRaisesRegex(AdvanceError, "dilute model.*shell 5") as caught:
+            wind.advance(start, 2*full, limit=100)
+        last = caught.exception.state
+        self.assertLess(last.medium.peak_filling, 1.)
+        assert_allclose(last.time, full, rtol=2.e-8)
+        self.check(wind, start, last)
 
     def test_omitting_extra_physics_recovers_single_phase(self):
         args = dict(mass=1.e19, power=1.e34, photons=1.e41, self_light=True)

@@ -11,7 +11,7 @@ from .. import cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, gas, grain_budget, rays, material, matter, medium as components, occupied
-from .advance import Inputs, Options, State, integrate
+from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
 from .tube import paths as tube_paths
 
@@ -161,6 +161,9 @@ class Wind:
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         model = setup = None
         if medium is not None:
+            if medium.line_width is not None and (mode == "cie" or plasma.fine_structure is None
+                                                  or plasma.atomic_weight is None):
+                raise ValueError("Line trapping needs illuminated per-ion rates and ground terms")
             if medium.scattering and mode == "cie":
                 raise ValueError("Scattering needs a radiation field")
             if medium.implicit and mode != "nei":
@@ -272,6 +275,14 @@ class Wind:
         if float(result.time) != stop:
             trials = result.steps-state.steps + result.rejected-state.rejected
             reason = "Step limit reached" if trials >= limit else "No acceptable step"
+            if clouds_full(result):
+                filling = self.phases(result)["filling"]
+                i = filling.argmax()
+                radius = float(self.grid(result).center[i])
+                detail = ("The diffuse volume is nearly exhausted" if self.options.medium.displacement
+                          else "The dilute model breaks down")
+                reason = (f"Clouds filled nearly a whole shell. {detail} "
+                          f"(current maximum filling {filling[i]:.8g} in shell {i}, r={radius:.6g} cm)")
             raise AdvanceError(result, reason)
         return result
 
@@ -441,7 +452,7 @@ class Wind:
             if self.options.medium is not None:
                 model = self.options.medium
                 optional = dict(cloud_K=model.internal, stripped=model.stripped,
-                                viscous_heat=model.displacement)
+                                cloud_V=model.response, viscous_heat=model.displacement)
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

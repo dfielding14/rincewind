@@ -39,7 +39,7 @@ The example uses very small parcels to allow fast pressure equilibration. Repeat
 
 The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. At the same initial hydrogen density and temperature, a cell seeded with clouds contains less diffuse mass when displacement is enabled. To compare two runs, specify whether you are matching their pressure or their mass. Start each run with the desired volume assumption.
 
-This option supports independent FB22 classes and [stripped streams](stripped-gas.md), whole-cloud exchange, layers, internal motions, grains, and fixed or moving cells. It excludes diffuse turbulent eddies, delayed cloud pressure response, surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model.
+This option supports independent FB22 classes and [multiple stripped mixtures](stripped-gas.md), whole-cloud exchange, layers, internal motions, grains, and fixed or moving cells. [Line trapping](line-trapping.md) requires one layer. Displacement excludes diffuse turbulent eddies, delayed cloud pressure response, surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 
 ## Which energy is conserved?
 

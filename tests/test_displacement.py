@@ -35,7 +35,8 @@ class LocalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rh.Displacement(nu)
         for settings in (dict(displacement=True), dict(displacement=self.model.displacement,
-                                                      turbulence=Cascade(.1, 1.))):
+                                                      turbulence=Cascade(.1, 1.)),
+                         dict(displacement=self.model.displacement, response=1./3.)):
             with self.assertRaises(ValueError):
                 rh.Medium(clouds=self.model.clouds, **settings)
 
@@ -109,6 +110,26 @@ class LocalTests(unittest.TestCase):
         assert_allclose(buoyancy.pressure(hot, E), ratio*self.P)
         assert_allclose(B+end.cold[..., :4].sum(0), U+C[..., :4].sum(0))
 
+    def test_terminal_merger_shares_heat_among_two_mixtures(self):
+        g, V = self.g, self.g.volume[:, None]
+        groups = rh.MixingRatios(cold=(.3, .7), hot=(.1, .9))
+        sizes = Sizes([1., .3, .2], [1., 0., 0.])
+        model = replace(self.model, clouds=replace(self.model.clouds, mass=sizes),
+                        stripped=replace(self.model.stripped, ratios=groups))
+        C = jnp.array([[[1., 0., 2.5, 0., 101., 2.5]],
+                       [[1.2, 120., 6003., 0., 4., 3.]],
+                       [[.8, -40., 1002., 0., 4., 2.]]])*V
+        U, _ = occupied.release(g, jnp.array([1., 10., 200., 1.])*V, C)
+        end, b, _, _ = stripped.transfer(g, model, self.s._replace(hot=U, cold=C), 0.)
+        B, end = multifluid.compress(g, end.hot, end, self.P, model)
+        assert_allclose(b.terminal, np.array([[.3], [.7]])*g.volume)
+        heat = .5*np.array([.3*1.2*100.**2, .7*.8*50.**2])/1.5
+        ratio = 1.+heat.sum()/150.
+        z, mean = occupied.factors(ratio)
+        assert_allclose(end.cold[1:, :, -1], (z*1.5*2.5+mean*heat[:, None])*g.volume)
+        hot, _ = occupied.intrinsic(g, B, end.cold, True)
+        assert_allclose(hot.volume/g.volume, .97*ratio**(-1./GAMMA))
+
     def test_shear_damps_a_cosine_and_preserves_homologous_expansion(self):
         n = 12
         g = gas.grid(np.arange(n+1.), 1.)
@@ -137,6 +158,19 @@ class LocalTests(unittest.TestCase):
 
 
 class DisplacedWindTests(unittest.TestCase):
+    def test_near_unit_filling_identifies_the_shell_immediately(self):
+        net = rh.hydrogen()
+        model = rh.Medium(clouds=Clouds(0., 0., 1.e25, 1.e12),
+                          displacement=rh.Displacement(1.e23))
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model, mode="cie")
+        seed = rh.CloudSeed(np.array([.1, 1.-1.e-9])/net.nuclei[0], temperature=2.e5)
+        s = w.initial(.1, 1.e6, ions=[0., 1.], clouds=seed)
+        with self.assertRaisesRegex(rh.AdvanceError, "diffuse volume.*shell 1") as failed:
+            w.advance(s, 1.e8)
+        self.assertEqual(failed.exception.state.steps, 0)
+        with self.assertRaisesRegex(ValueError, "available volume in shell 1"):
+            w.initial(.1, 1.e6, ions=[0., 1.], clouds=replace(seed, density=2.*seed.density))
+
     def test_implicit_luminosity_matches_final_phase_densities(self):
         # Only the cold ionized phase cools. All its light escapes.
         rates = dict(Z=[1], abundance=[1.], atomic_weight=[1.], logT=[2., 9.],
@@ -161,18 +195,23 @@ class DisplacedWindTests(unittest.TestCase):
 
     def test_illuminated_moving_wind_budgets_and_restart(self):
         R = 3.e18
-        clouds = Clouds(2.e18, 1.e6, Sizes([1.e29, 3.e28], [1., 0.]), 8.e11)
+        sizes = Sizes([1.e29, 3.e29, 3.e28, 9.e28, 2.e28, 6.e28], [.5, .5, 0., 0., 0., 0.])
+        clouds = Clouds(2.e18, 1.e6, sizes, 8.e11)
+        groups = rh.MixingRatios(cold=(.5, .5), hot=(.1, .9))
         model = rh.Medium(clouds=clouds, layers=2, implicit=True, cloud_floor=300.,
                           internal=rh.CloudTurbulence(1.e5), displacement=rh.Displacement(1.e24),
-                          stripped=rh.StrippedGas(support=.25, capture=.85, breakup=2.))
+                          stripped=rh.StrippedGas(support=.25, capture=.85, breakup=2., ratios=groups))
         wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(), photons=1.e43,
                        mass=1.e19, power=2.e34, material_face=4, medium=model)
-        seed = rh.CloudSeed([[1.e-24], [0.]], 1.e6, 1.e4)
+        seed = rh.CloudSeed(np.array(sizes.weights)[:, None]*1.e-24, 1.e6, 1.e4)
         start = wind.initial(.1, 1.e6, 4.e7, ions=[0., 1.], clouds=seed)
         s = wind.advance(start, 1.e9)
         a = wind.phases(s)
         assert_allclose((a["mass"]/a["density"]).sum(1), wind.grid(s).volume, rtol=2.e-14)
         self.assertGreater(wind.transfers(s)["viscous_heat"].sum(), 0.)
+        hot = wind.transfers(s)["parcel_entrained"]
+        self.assertTrue(np.all(hot > 0.))
+        assert_allclose(hot[2:], 9.*hot[:2])
         self.assertEqual(len(wind.pressure_modes(s, R)), 6)
         b = wind.residuals(s)
         for i, key in enumerate(("mass", "momentum", "energy")):

@@ -235,11 +235,8 @@ def floor(heat, K, delta, minimum):
     return jax.lax.cond(jnp.any(cost(lo) > 0.), solve, lambda: jnp.zeros_like(heat))
 
 
-def merge_work(g, U, C, piece, tail):
+def merge_work(g, U, C, heat):
     """Share pressure work during an abrupt inelastic merger."""
-    fraction = piece[..., 0]/_safe(piece[..., 0]+tail[..., 0])
-    slip = cold_flow.velocity(piece)-cold_flow.velocity(tail)
-    heat = .5*fraction*tail[..., 0]*slip**2
     thermal = _thermal(g, U)+enthalpy(g, C).sum(0)
     z, mean = factors(1.+heat.sum(0)/thermal)
     # The following common-pressure update multiplies all H by z.

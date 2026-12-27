@@ -58,15 +58,18 @@ def react(model, net, ions, state, dt, nH, T, cold=0.):
     return ions-captured+neutral, state, captured @ net.binding
 
 
-def exchange(model, state, absorbed, flux, ne, nH, T, work=0.):
+def exchange(model, state, absorbed, flux, ne, nH, T, work=0., *, line_dust=None):
     """Return gas heat and escaping IR power [erg/s] for comoving dust.
 
     Supply true dust absorption in erg/s per group, scalar photon flux
     in cm⁻² s⁻¹ per group, physical gas densities in cm⁻³ and T in K.
     Work [erg/s] equals the dust absorption force times the midpoint
-    speed of the phase. Heat + work + IR equals bolometric absorption.
+    speed of the phase. Optional line_dust [erg/s] transfers thermal
+    gas energy to grains via locally absorbed, sub-band line photons.
+    Heat + work + IR equals the total absorption in the supplied groups.
     """
     available = jnp.sum(absorbed, axis=-1)-work
     pe = jnp.minimum(photoelectric(model, state, absorbed, flux, ne, T), available)
-    loss, ir = equilibrate(model, state, available-pe, collisions(model, state, ne, nH, T), T)
-    return pe-loss, ir
+    gain = pe if line_dust is None else pe-line_dust
+    loss, ir = equilibrate(model, state, available-gain, collisions(model, state, ne, nH, T), T)
+    return gain-loss, ir

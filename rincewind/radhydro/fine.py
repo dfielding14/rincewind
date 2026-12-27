@@ -81,12 +81,8 @@ def populations(up, down):
     return jnp.stack((p0, p1, p2), axis=-1)/(p0+p1+p2)[..., None]
 
 
-def radiation(lines, T, at, colliders):
-    """Optically thin powers [zone, ion, transition] and reference [zone, ion].
-
-    Units are erg/s per gas-phase ion. Supply physical collider densities
-    [zone, 3] in cm^-3 and charge.interval weights on the line grid.
-    """
+def collisions(lines, T, at, colliders):
+    """Upward and downward rates [s⁻¹] and power in the original table."""
     i, w = at
 
     def sample(values):
@@ -96,30 +92,43 @@ def radiation(lines, T, at, colliders):
 
     down = jnp.einsum("zitc,zc->zit", sample(lines.rates), colliders)
     up = down*lines.ratio*jnp.exp(-lines.energy/(K_B*T[:, None, None]))
+    reference = jnp.einsum("zic,zc->zi", sample(lines.reference), colliders)
+    return up, down, reference
+
+
+def radiation(lines, T, at, colliders):
+    """Optically thin powers [zone, ion, transition] and reference [zone, ion].
+
+    Units are erg/s per gas-phase ion. Supply physical collider densities
+    [zone, 3] in cm^-3 and charge.interval weights on the line grid.
+    """
+    up, down, reference = collisions(lines, T, at, colliders)
     p = populations(up, down+lines.A)
     power = p[..., (1, 2, 2)]*lines.A*lines.energy
-    reference = jnp.einsum("zic,zc->zi", sample(lines.reference), colliders)
     return power, reference
 
 
-def correction(net, at, number, ne):
-    """Change to bolometric loss [erg/cm³/s] at physical densities [cm^-3].
-
-    Use the same n_e as in the tabulated electron loss. Fade the correction
-    to zero over the last line interval if the plasma table extends hotter.
-    """
+def conditions(net, at, number, ne):
+    """Line grid and colliders. Taper the last interval if the plasma extends hotter."""
     lines = net.fine_structure
-    if lines is None or ne is None:
-        return 0.
     i, w = at
     last = len(lines.rates)-2
-    taper = 1.
+    taper = jnp.ones_like(w)
     if len(net.logT) > len(lines.rates):
         taper = jnp.clip(last+1-i-w, 0., 1.)
     i = jnp.minimum(i, last)
     logT = jnp.asarray(net.logT)
     T = 10.**((1.-w)*logT[i] + w*logT[i+1])
     colliders = jnp.stack((ne, number[:, 0], number[:, 2]), axis=-1)
-    power, reference = radiation(lines, T, (i, w), colliders)
+    return T, (i, w), colliders, taper
+
+
+def correction(net, at, number, ne):
+    """Change to bolometric loss [erg/cm³/s] at physical densities [cm^-3]."""
+    lines = net.fine_structure
+    if lines is None or ne is None:
+        return 0.
+    T, at, colliders, taper = conditions(net, at, number, ne)
+    power, reference = radiation(lines, T, at, colliders)
     delta = power.sum(axis=-1) - reference
     return taper*jnp.sum(number[:, lines.index]*delta, axis=-1)

@@ -1,4 +1,4 @@
-"""First-order implicit NEI with optional common-pressure volume displacement."""
+"""First-order implicit NEI with pressure balance or a finite cloud response."""
 
 import jax
 import jax.numpy as jnp
@@ -7,7 +7,7 @@ from .. import cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, exchange, internal, irradiance, matter, occupied, reactions
+from . import charge, exchange, internal, irradiance, matter, occupied, reactions, response
 
 
 def weights(mass, model):
@@ -54,7 +54,7 @@ def _slope(net, i, ne, y):
     return jnp.maximum(0., slope)
 
 
-def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
+def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
     """Close the charge, thermal energy and photon equations at the end of dt.
 
     Each sweep uses the trial populations, electron density, T and cloud radii.
@@ -77,7 +77,9 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     weight = weights(a.mass, model).ravel()
     incident = jnp.concatenate((flux[:, None], extra.flux), 1).reshape(len(m), -1)
 
-    if model.internal is not None:
+    if rate is not None:
+        cv = K_B/(GAMMA-1.)*(1.+(GAMMA-1.)*rate.fraction)
+    elif model.internal is not None:
         k = internal.phase(extra.cloud_K).ravel()/safe
         cp = GAMMA/(GAMMA-1.)
         confining = a.pressure.ravel() + a.density.ravel()*(GAMMA-1.)*k
@@ -99,7 +101,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
             expansion, mean = occupied.factors(ratio)
             rho = a.density.ravel()*ratio*h0/h
         else:
-            if model.internal is None:
+            if rate is not None:
+                ratio = response.trial(rate, a, theta/(GAMMA-1.))[2]
+                local = a.density.ravel()/ratio
+            elif model.internal is None:
                 local = a.pressure.ravel()/theta
             else:
                 local = cp*confining/cloud_internal.equilibrium(cp*theta, bound)
@@ -109,7 +114,11 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
                        pressure=(rho*theta).reshape(a.mass.shape))
         at = charge.interval(net.logT, T)
         optics = irradiance.optics(p, model, b, extra)
-        field = irradiance.field(p, opt, g, chords, b, extra, optics, dt, stars, stored,
+        motion = extra
+        if model.line_width is not None and model.internal is not None:
+            ratio = matter.streams((b.density/a.density)[:, 1:], model.layers)
+            motion = extra._replace(cloud_K=extra.cloud_K*ratio**(GAMMA-1.))
+        field = irradiance.field(p, opt, g, chords, b, motion, optics, dt, stars, stored,
                                  y, ne, at, incident=light)
         other = None
         if net.exchange is not None:
@@ -140,6 +149,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
             h = thermal if lower_h is None else cloud_internal.equilibrium(thermal, expansion*lower_h)
             target = base+(h-expansion*h0)/mean
             capacity = thermal/(mean*(GAMMA-(GAMMA-1.)*thermal/h))
+            balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
+        elif rate is not None:
+            thermal = K_B/(GAMMA-1.)*T*(z @ particles)
+            target, capacity, _ = response.trial(rate, a, thermal)
             balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
         elif model.internal is not None:
             thermal = target
