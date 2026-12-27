@@ -27,9 +27,11 @@ def _binding(mass, radius):
 def cloud_checks(wind, state, *, previous=None, net_heat=None):
     """Gravity and pressure-balance checks, indexed by [stream, radial cell].
 
-    virial_ratio = 3 P V / |W|, for one cloud. This compares thermal
-    support to gravity and omits the confining surface pressure. Both
-    times are in seconds. Motions are surface speed / mean sound speed.
+    virial_ratio = 3 P V / |W|, for one cloud. Both thermal and
+    internal turbulent pressure support the gas. The ratio omits the
+    confining surface term. With internal turbulence, thermal_virial_ratio
+    excludes that support and decay_time estimates K divided by its current
+    heating rate. Times are in seconds. Motions are surface speed / mean sound speed.
 
     A single state assumes a steady flow. Supply a previous state to
     include temporal change. inferred_motion uses the measured change in
@@ -84,6 +86,15 @@ def cloud_checks(wind, state, *, previous=None, net_heat=None):
                   surface_volume_fraction=volumes[..., -1]/total,
                   sound_time=crossing, adiabatic_motion=adiabatic,
                   inferred_motion=crossing*motion)
+    if "cloud_dispersion" in fields:
+        sigma = fields["cloud_dispersion"].reshape(cells, streams, -1).swapaxes(0, 1)
+        support = mass*sigma**2
+        fraction = support.sum(-1)/(P*total)
+        rate = wind.options.medium.internal.decay*np.sqrt(3.)*(support*sigma).sum(-1)
+        lifetime = np.divide(R*support.sum(-1), rate,
+                             out=np.full_like(R, np.inf), where=rate > 0.)
+        result.update(internal_fraction=fraction, thermal_virial_ratio=ratio*(1.-fraction),
+                      decay_time=np.where(support.sum(-1) > 0., lifetime, np.nan))
     if net_heat is not None:
         H = gamma/(gamma-1.)*P*total
         result["required_motion"] = adiabatic+crossing*net_heat/(3.*H)

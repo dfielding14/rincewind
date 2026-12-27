@@ -377,6 +377,7 @@ class Local(NamedTuple):
     driving_length: jax.Array
     inv_capture: jax.Array | None = None
     release: jax.Array | None = None
+    cold_pressure: jax.Array | None = None
 
 
 def sphere_measure(C):
@@ -388,7 +389,7 @@ def sphere_measure(C):
 
 
 def local(q, C, model, cooling, *, volume=None, position=None, time=None,
-          temperature=None, fields=None, confining=None, surface=None, skin=None):
+          temperature=None, fields=None, confining=None, surface=None, skin=None, cloud_K=None):
     """Pressure-confined spheres. The ambient thermal pressure is q[:, 2].
 
     confining is the pressure inside each cloud, shared across bins (one
@@ -396,7 +397,8 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     diffuse mixed gas cools at the ambient thermal pressure in both cases.
     Optional fields(s) supplies inverse times or rms speed. With skin
     layer weights, use the outer P/rho for the interface and the mean
-    for volume, density contrast and ram drag.
+    for volume, density contrast and ram drag. Per-layer cloud_K adds
+    internal pressure and gives s.cold_pressure at the participating face.
     """
     if isinstance(model.mass, Sizes):
         if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
@@ -420,6 +422,13 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     bulk = T
     if skin is not None:
         bulk, T = cloud_skin.temperatures(C, skin, model.temperature)
+    cold_pressure = None
+    if cloud_K is not None:
+        specific = (GAMMA-1.)*cloud_K/safe[..., None]
+        support = specific.sum(-1)
+        bulk = bulk + support
+        face = support if skin is None else specific[..., -1]/skin[-1]
+        cold_pressure = confining*(T/(T+face))
     rho_cl = jnp.where(present, confining/bulk, 1.)
     rho_h = jnp.where(present, rho, 1.)
     chi = rho_cl / rho_h
@@ -453,7 +462,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
               present, active, volume, position, time, jnp.broadcast_to(T, M.shape),
               jnp.zeros_like(M), None, q[:, 4:] if q.shape[1] > 4 else None,
               C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None,
-              confining, ratio, shape, jnp.zeros_like(M))
+              confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure)
     if fields is None:
         return s
     supplied = fields(s)

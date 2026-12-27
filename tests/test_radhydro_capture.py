@@ -34,6 +34,13 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(rates[key][0], 0.)
             self.assertGreater(rates[key][1], 0.)
         self.assertGreater(rates["release"][0], .9)
+        # Internal turbulent pressure lowers the cold density at fixed T.
+        # The thermal capture path is evaluated at diffuse pressure.
+        s.cold_pressure = .5*P
+        supported = interface.cooling_times(w.inputs, w.options, s)
+        assert_allclose(supported["inv_cold"], .5*rates["inv_cold"])
+        for key in ("inv_capture", "inv_cool", "release"):
+            assert_allclose(supported[key], rates[key])
 
     def test_short_lifetime_inside_one_interval(self):
         E = jnp.array([0., 1.])

@@ -1,0 +1,136 @@
+"""Isotropic internal motions in pressure-confined clouds. Use cgs units."""
+
+from dataclasses import dataclass
+from math import inf, isfinite
+from numbers import Real
+
+import jax
+import jax.numpy as jnp
+
+from . import cloud_skin
+from .physics import GAMMA
+
+
+@dataclass(frozen=True)
+class CloudTurbulence:
+    """Launch dispersion [cm/s, 1D] and dimensionless efficiencies.
+
+    Dispersion is scalar or a tuple in the order of the streams.
+    Drag heating is bounded by the available work times both drag and
+    transmission/(1+sqrt(density contrast)). Unit transmission assigns the
+    planar cold shock share to turbulence, an uncalibrated assumption.
+    At decay=1, the initial energy decay time is R/v_rms.
+    """
+
+    dispersion: float | tuple = 0.
+    drag: float = .02
+    transmission: float = 1.
+    decay: float = 1.
+
+    def __post_init__(self):
+        v = self.dispersion
+        if not isinstance(v, Real):
+            v = tuple(v)
+            object.__setattr__(self, 'dispersion', v)
+        values = v if isinstance(v, tuple) else (v,)
+        if not values or not all(isfinite(x) and x >= 0. for x in values):
+            raise ValueError('Need finite nonnegative internal launch dispersions')
+        if not (0. <= self.drag <= 1. and 0. <= self.transmission < inf
+                and 0. <= self.decay < inf):
+            raise ValueError('Check internal drag, transmission and decay coefficients')
+
+    def injection(self, mass, weights):
+        """Layer kinetic energy or injection rate for stream × shell masses."""
+        s = jnp.reshape(jnp.asarray(self.dispersion), (-1, 1))
+        return (1.5*s*s*mass)[..., None]*jnp.asarray(weights)
+
+    def drive(self, chi, work, available):
+        """Energy redirected from prompt hot heating, using the donor velocities."""
+        f = jnp.minimum(self.drag, self.transmission/(1.+jnp.sqrt(chi)))
+        return jnp.maximum(jnp.minimum(f*work, available), 0.)
+
+    def heat(self, K, mass, radius, dt):
+        """Dissipated energy [erg]. Exact decay at fixed mass and radius."""
+        v = jnp.sqrt(2.*K / jnp.where(mass>0., mass, 1.))
+        x = .5*self.decay*dt*v/jnp.where(radius>0., radius, 1.)
+        return K*(-jnp.expm1(-2.*jnp.log1p(x)))
+
+
+def compressed(K, H, after):
+    """New K under thermal heating or cooling at fixed pressure."""
+    ratio = jnp.where(after>0., H/jnp.where(after>0., after, 1.), 1.)
+    return K*ratio**(GAMMA-1.)
+
+
+def stirred(K, H, source):
+    """Return K after internal stirring, including isobaric expansion."""
+    # Preserve the thermal adiabat and charge the entire source to H.
+    increment = -jnp.expm1(-(GAMMA-1.)*jnp.log1p(source/jnp.where(H>0., H, 1.)))
+    return K + source/GAMMA + (H/GAMMA-K)*increment
+
+
+def lower(K, H):
+    """Turbulent enthalpy at zero thermal energy and constant pressure."""
+    ratio = GAMMA*K/jnp.where(H>0., H, 1.)
+    return H*ratio**(1./GAMMA)
+
+
+def equilibrium(thermal, bound):
+    """Return total H at target thermal enthalpy for fixed P and turbulent entropy.
+
+    Solve H = thermal + bound (bound/H)^(2/3).
+    Normalize by the upper bound, then solve for the cube root to avoid
+    repeated fractional powers and overflow with astrophysical units.
+    Newton descends from 1 to the unique root above 2^(-1/3).
+    """
+    total = thermal+bound
+    b = bound/jnp.where(total>0., total, 1.)
+    a = 1.-b
+    c = b**GAMMA
+
+    def step(_, x):
+        z = x**3
+        return x - (x*x*(z-a)-c)/(x*(5.*z-2.*a))
+
+    x = jax.lax.fori_loop(0, 5, step, jnp.ones_like(b))
+    return x**3*total
+
+
+def retained(K, mass, grow, loss, skin):
+    """Capture brings zero internal K. Stripping thermalizes K in diffuse gas."""
+    if skin is None:
+        _, old, _ = cloud_skin._weights(mass, grow-loss, loss, 0.)
+        return K*old
+    # Sweep the material that crosses moving radial boundaries. Use a zero
+    # inflow concentration even if other classes are also shedding.
+    _, _, base, initial, w, old, new, left, right = cloud_skin._outward(
+        skin, mass, K[..., None], grow, loss)
+    zero = jnp.zeros_like(base[..., 0, :])
+    mean = cloud_skin._sweep(zero, base, (1.-w)*right, reverse=True)
+    outer = jnp.concatenate((mean[..., 1:, :], zero[..., None, :]), axis=-2)
+    incoming = left*jnp.roll(mean, 1, axis=-2) + right*outer
+    k = (old*initial+new*incoming)[..., 0]
+    return k*(mass+grow-loss)[..., None]*jnp.asarray(skin)
+
+
+def shed(K, mass, grow, loss, skin):
+    """Kinetic energy exported by stripping at a trial exchange fraction."""
+    if skin is None:
+        _, _, removed = cloud_skin._weights(mass, grow-loss, loss, 0.)
+        return K.sum(-1)*removed[..., 0]
+    # The area-skin inflow has zero K. The outward sweep therefore gives
+    # its mean outflow concentration before any return sweep.
+    base = cloud_skin._outward(skin, mass, K[..., None], grow, loss)[2]
+    return loss*base[..., -1, 0]
+
+
+def advance(model, K, H, gain, mass, radius, dt):
+    """Stir between two exact decay steps. The layer axis is last."""
+    before = model.heat(K, mass, radius, .5*dt)
+    excited = stirred(K-before, H, gain)
+    work = excited-(K-before)-gain
+    volume = H.sum(-1, keepdims=True)
+    expansion = gain.sum(-1, keepdims=True)/jnp.where(volume>0., volume, 1.)
+    size = radius*jnp.cbrt(1.+expansion)
+    after = model.heat(excited, mass, size, .5*dt)
+    return excited-after, work, before+after

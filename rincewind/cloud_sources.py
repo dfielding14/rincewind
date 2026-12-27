@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import cascade, cloud_skin, cold_flow, kinetic
+from . import cascade, cloud_internal, cloud_skin, cold_flow, kinetic
 from .cloud_laws import Dutta25, FB22Net, MixingParcel, TurbulentInterface
 from .clouds import RadiatingRates, Sizes, TEMPERATURE_RTOL, _coupled, coupled_rates, local, sphere_measure
 from .physics import GAMMA
@@ -37,6 +37,8 @@ class Ledger(NamedTuple):
     surface: jax.Array | None
     partial: jax.Array
     received: jax.Array | None = None
+    work: jax.Array | None = None  # signed drag work and prompt slip heating
+    cloud_K: jax.Array | None = None
 
 
 def _sum_classes(y):
@@ -125,19 +127,20 @@ def _thermal_cost(Tc, hh, slip, G, L, D, hc, wake, partial):
     return _sum_classes(cost+partial)
 
 
-def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D, hc, wake, partial, thermal=None):
+def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D, hc, wake, partial, thermal=None, credit=None):
     """Find the fraction of mixed exchange that leaves the gas at Tc."""
     def cost(f):
         _, _, hot, cold = _donors(Mh, Mc, f*G, f*L, f*D, vh, vc, 0., 0.)
+        returned = 0. if credit is None else _sum_classes(credit(f*G, f*L))
         if thermal is None:
-            return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, hc, wake, partial)
+            return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, hc, wake, partial) - returned
         # Peeling can uncover hotter or colder gas. Credit the actual
         # stripped heat and stop at the final skin temperature.
         shed, final = thermal(f*G, f*L)
         active = (G > 0.) | (L > 0.) | (partial > 0.)
         target = jnp.max(jnp.where(active, final/CP, 0.), axis=0)
         shift = (Mh-f*_sum_classes(G-L))*(target-Tc)/(GAMMA-1.)
-        return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, shed, wake, partial) + shift
+        return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, shed, wake, partial) + shift - returned
 
     stop = (excess > 0.) & (cost(1.) > excess+64*jnp.finfo(Mh.dtype).eps*Mh*Tc)
 
@@ -271,6 +274,13 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         def thermal(g, l):
             return cloud_skin.thermal(skin, C, g, l)
 
+    geom = dict(geom)
+    K = geom.get("cloud_K")
+    credit = None
+    if K is not None:
+        def credit(g, l):
+            return GAMMA*cloud_internal.shed(K, Mc, g, l, skin)
+
     hc = CP*T
     stream = replace(model, population="fixed") if model.sectional else model
 
@@ -312,10 +322,12 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         excess = Mh*(p/rho-Tc)/(GAMMA-1)
         available = jnp.maximum(excess-4*TEMPERATURE_RTOL*Mh*Tc/(GAMMA-1), 0.)
         full = 2*_thermal_cost(Tc, CP*p/rho, slip, g, l, d, incoming, wake, partial0)
+        if K is not None:
+            full -= _sum_classes(credit(2*g, 2*l))
         f = jnp.where(full > available, available/jnp.where(full > 0., full, 1.), 1.)
         if skin is not None:
             _, _, _, limit = _mixed_stop(excess, Tc, CP*p/rho, Mh, safe, vh, vc,
-                                         2*g, 2*l, 2*d, hc, wake, 2*partial0, thermal)
+                                         2*g, 2*l, 2*d, hc, wake, 2*partial0, thermal, credit)
             f = jnp.minimum(f, limit)
         g, l, d = f*g, f*l, f*d
     hm, cm = Mh+_sum_classes(l)-_sum_classes(g), Mc+g-l
@@ -325,6 +337,10 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     if skin is not None:
         dh, cmatter, shed = cloud_skin.exchange(skin, U, C, g, l)
     heat = l*(shed+.5*slip**2) - g*CP*p/rho + d*slip - stored - f*partial0
+    if K is not None:
+        remaining = cloud_internal.retained(K, Mc, g, l, skin)
+        heat += GAMMA*(K-remaining).sum(-1)
+        geom["cloud_K"] = remaining
     qm = jnp.column_stack((rho*(hm/Mh), vh-_sum_classes(l*slip+d)/Mh,
                            p+(GAMMA-1)*_sum_classes(heat)/geom["volume"], zh-_sum_classes(l*(zh-zc))/Mh))
     Cm = C.at[..., 0].set(cm).at[..., 1].set(cm*vm)
@@ -352,7 +368,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
             if variable:
                 L, D = L*used, D*used
         G, L, D, portion = _mixed_stop(excess, Tc, hh, Mh, safe, vh, vc, G, L, D,
-                                       incoming, wake, partial, thermal)
+                                       incoming, wake, partial, thermal, credit)
         partial *= portion
         used *= portion
     dm = G-L
@@ -394,8 +410,16 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         hot = hot.sum(0)
     zero = jnp.zeros_like(Mh)
     surface = _surface(model, s.shape-1., mid, C-remnant, dt*used, G, L)
+    work = retained = None
+    if K is not None:
+        retained = cloud_internal.retained(K, Mc, G, L, skin)
+        retained = jnp.where(destroyed[..., None], 0., retained)
+        hot = hot.at[:, 2].add(GAMMA*(K-retained).sum((0, 2)))
+        slip = hstar-cstar
+        work = jnp.stack((D*slip, D*slip+.5*L*slip**2-stored), -1)
     ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
-                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial)
+                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial,
+                    work=work, cloud_K=retained)
     if track is not None:
         shed = L[..., None]*track(cold_donor) + track(returned)
         captured = G[..., None]*track(hot_donor)
@@ -416,6 +440,8 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
     z = jnp.zeros_like(C[..., 0])
     empty = Ledger(jnp.zeros_like(U), z, z, z, z, z, zero, z, jnp.zeros_like(C),
                    zero, zero, zero, zero, z, z, KL, surface, z)
+    if geom.get("cloud_K") is not None:
+        empty = empty._replace(work=jnp.stack((z, z), -1), cloud_K=geom["cloud_K"])
     if track is not None:
         empty = empty._replace(received=jnp.zeros((2, track(U[0, 4:]).size)))
 
@@ -423,11 +449,12 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
         i, elapsed, u, c, total, peak = state
         q = _gas(u, geom["volume"], phi, total.KL)
         u, c, b, change, used = _exchange_once(
-            u, c, q, dt*(1.-elapsed), phi, model, cooling, time+dt*elapsed, geom,
-            fields, total.KL, wake, confinement, total.surface, track)
+            u, c, q, dt*(1.-elapsed), phi, model, cooling, time+dt*elapsed,
+            dict(geom, cloud_K=total.cloud_K), fields, total.KL, wake, confinement, total.surface, track)
         span = (1.-elapsed)*used
         b = b._replace(radius=span*b.radius, hstar=span*b.hstar, cstar=span*b.cstar)
-        total = jax.tree.map(jnp.add, total, b)._replace(KL=b.KL, surface=b.surface)
+        total = jax.tree.map(jnp.add, total, b)._replace(KL=b.KL, surface=b.surface,
+                                                        cloud_K=b.cloud_K)
         return i+1, elapsed+span, u, c, total, jnp.maximum(peak, change)
 
     def unfinished(state):
@@ -455,7 +482,7 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
-                   skin=None, track=None):
+                   skin=None, track=None, cloud_K=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -469,6 +496,9 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     fields(local) may override inverse cooling/mixing times and rms speed.
     confinement=True includes isotropic eddy pressure in cloud geometry.
     With stretching, initialize surface with sphere_measure and evolve ledger.surface.
+    Supply cloud_K[stream, shell, layer] separately from the thermal cloud
+    state to include its pressure and return stripped enthalpy to the gas.
+    Total energy additionally includes GAMMA*ledger.cloud_K.sum().
     Optional skin gives a fixed tuple of layer mass fractions. Each
     cloud record ends in thermal enthalpy. See docs/cloud-skin.md.
     An optional linear track(record) selects passive quantities for
@@ -494,6 +524,14 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("Supply interface cooling fields for surface exchange")
     q = _gas(U, volume, phi, KL)
     geom = dict(volume=volume, position=position, temperature=temperature, skin=skin)
+    if cloud_K is not None:
+        if model.sectional or C.ndim != 3 or temperature is None:
+            raise ValueError("Cloud motions need independent streams and thermal enthalpies")
+        cloud_K = jnp.asarray(cloud_K)
+        if (cloud_K.ndim != 3 or cloud_K.shape[:2] != C.shape[:2] or
+                cloud_K.shape[-1] < 1 or (skin is not None and cloud_K.shape[-1] != len(skin))):
+            raise ValueError("cloud_K needs one energy per stream, shell and layer")
+        geom["cloud_K"] = cloud_K
     if not model.sectional:
         return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields,
                          KL, wake, confinement, surface, track)

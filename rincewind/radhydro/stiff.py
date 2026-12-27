@@ -3,10 +3,11 @@
 import jax
 import jax.numpy as jnp
 
+from .. import cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, exchange, irradiance, matter, reactions
+from . import charge, exchange, internal, irradiance, matter, reactions
 
 
 def weights(mass, model):
@@ -76,11 +77,21 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     weight = weights(a.mass, model).ravel()
     incident = jnp.concatenate((flux[:, None], extra.flux), 1).reshape(len(m), -1)
 
+    if model.internal is not None:
+        k = internal.phase(extra.cloud_K).ravel()/safe
+        cp = GAMMA/(GAMMA-1.)
+        confining = a.pressure.ravel() + a.density.ravel()*(GAMMA-1.)*k
+        bound = cloud_internal.lower(k, cp*confining/a.density.ravel())
+
     def trial(x, light):
         y = x[:, :-1]/scale
         T = T0*jnp.exp(x[:, -1])
         theta = K_B*T*(y @ particles)
-        rho = jnp.where(cold, a.pressure.ravel()/theta, a.density.ravel())
+        if model.internal is None:
+            local = a.pressure.ravel()/theta
+        else:
+            local = cp*confining/cloud_internal.equilibrium(cp*theta, bound)
+        rho = jnp.where(cold, local, a.density.ravel())
         ne = rho*(y @ net.electrons)
         b = a._replace(density=rho.reshape(a.mass.shape),
                        pressure=(rho*theta).reshape(a.mass.shape))
@@ -111,14 +122,22 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
 
         heat = (a.heat.ravel()+radiant)/safe - (z-x0) @ net.binding
         target = cv*T*(z @ particles)
-        balance = jnp.maximum(floor/T, heat/target)-1.
+        capacity = target
+        if model.internal is not None:
+            thermal = target
+            heat += GAMMA*k
+            target = cloud_internal.equilibrium(thermal, bound)
+            capacity = thermal/(GAMMA-(GAMMA-1.)*thermal/target)
+            balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
+        else:
+            balance = jnp.maximum(floor/T, heat/target)-1.
         # Correct the temperature guess for the new ions at fixed radiation.
         # Bound the energy mismatch incurred by depositing the original sweep.
         absorbed = (field.flux*net.photon) @ net.sigma.T
         emitted = ne[:, None]*charge.linear(net.power, at)
         delta = dt*(z-y)*net.weight
         correction = (delta*(absorbed-emitted)).sum(1)
-        dose = (abs(delta)*(absorbed+emitted)).sum(1)/target
+        dose = (abs(delta)*(absorbed+emitted)).sum(1)/capacity
         error = jnp.maximum(jnp.maximum(abs(balance), dose), abs(z-y).max(1))
         ions = z-y
         if other is not None:
@@ -134,7 +153,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
         error = jnp.max(weight*error)
         if field.scattering is not None:
             error = jnp.maximum(error, field.scattering.error)
-        step = (heat+correction-target)/(target+slope)
+        step = (heat+correction-target)/(capacity+slope)
         dlogT = jnp.maximum(lower-x[:, -1], jnp.clip(step, -1., 1.))
         r = jnp.column_stack((ions*scale, dlogT))
         return z, field, error, b, jnp.where(m[:, None] > 0., r, 0.)

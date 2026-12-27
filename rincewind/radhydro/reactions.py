@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, grain_budget, irradiance, matter, medium, multifluid
+from . import buoyancy, grain_budget, internal, irradiance, matter, medium, multifluid
 
 
 def _grains(p, a, dt):
@@ -117,7 +117,11 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     floors = jnp.full(m.shape[1], GAMMA*opt.medium.cloud_floor).at[0].set(opt.temperature_floor)
     minimum = K_B/(GAMMA-1.)*floors*(number @ (net.weight+net.electrons))
     cost = jnp.where(floors > 0., jnp.maximum(minimum-heat, 0.), 0.)
-    heat += cost
+    if opt.medium.internal is None:
+        heat += cost
+        enthalpy = heat
+    else:
+        extra, cost, enthalpy, heat = internal.radiate(extra, weights, a.heat, heat, minimum, floors)
     energy += cost
     # Sub-floor injection or an equilibrium ion assignment can require
     # a finite floor boost even in the limit dt -> 0.
@@ -130,11 +134,13 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     assigned = 0. if transient else binding.sum()
     budget = jnp.stack((emitted.sum()+release, absorbed.sum(), impulse.sum(),
                         kinetic.sum(), assigned))
-    U, ions, extra = _deposit(U, extra, weights, material, ni, light, impulse, energy, heat)
+    U, ions, extra = _deposit(U, extra, weights, material, ni, light, impulse, energy, enthalpy)
     U, extra = multifluid.compress(g, U, extra, previous, opt.medium)
     final = matter.phases(g, U, ions, extra, weights)
     if opt.medium.clouds is not None and (opt.medium.cloud_floor or opt.temperature_floor):
         missing = jnp.where(floors > 0., jnp.maximum(minimum-final.heat, 0.), 0.)
+        if opt.medium.internal is not None:
+            extra, missing, _, _ = internal.radiate(extra, weights, final.heat, final.heat, minimum, floors)
         U, extra = _supply(U, extra, weights, missing)
         cost += missing
         final = matter.phases(g, U, ions, extra, weights)
@@ -143,6 +149,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     peak = jnp.maximum(extra.peak_filling, jnp.max(volume/g.volume))
     extra = extra._replace(peak_filling=peak)
     valid = jnp.all((final.heat > 0.) | (m == 0.)) & jnp.all(m >= 0.)
+    if opt.medium.internal is not None:
+        valid &= jnp.all(extra.cloud_K >= 0.) & jnp.all(jnp.isfinite(extra.cloud_K))
     valid &= jnp.all((heating == 0.) | (m > 0.))
     valid &= (peak < 1.) & jnp.all(extra.KL >= 0.) & jnp.all(jnp.isfinite(extra.cold))
     valid &= jnp.all(material >= 0.) & jnp.all(jnp.isfinite(material))

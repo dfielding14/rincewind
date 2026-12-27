@@ -6,7 +6,8 @@ import jax.numpy as jnp
 
 from .. import cascade, cold_flow, dust
 from ..clouds import sphere_measure
-from . import buoyancy, gas, grain_budget, interface, matter, medium
+from ..physics import GAMMA
+from . import buoyancy, gas, grain_budget, interface, internal, matter, medium
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -60,7 +61,10 @@ def _pressure(g, before, U, C, extra, model):
         KL = buoyancy.eddies(g, before, U, extra.KL)
         extra = medium.record(extra, eddy_work=cascade.energy(KL-extra.KL))
         extra = extra._replace(KL=KL)
-    return U, extra._replace(cold=matter.partition(g, C, model.layers))
+    cold = matter.partition(g, C, model.layers)
+    if model.internal is not None:
+        extra = internal.pressure(extra, cold, model.layers)
+    return U, extra._replace(cold=cold)
 
 
 def compress(g, U, extra, previous, model):
@@ -138,7 +142,15 @@ def hydro(p, opt, s, dt, mass, power, move):
         added += dt*matter.inventory(net, src, model.layers)
         C = extra.cold
         if model.source_fraction:
-            src, heating, injected = split_heat(src, C, model.layers, dt)
+            thermal = C if model.internal is None else internal.shift(C, -GAMMA*extra.cloud_K, model.layers)
+            src, heating, injected = split_heat(src, thermal, model.layers, dt)
+        if model.internal is not None:
+            launch = model.internal.injection(src[..., 0], model.layers)
+            added = added.at[2].add(GAMMA*dt*launch.sum())
+            extra = medium.record(extra, internal_launch=dt*launch)
+            src = internal.shift(src, GAMMA*launch, model.layers)
+            src = jnp.concatenate((src, launch), axis=-1)
+            C = jnp.concatenate((C, extra.cloud_K), axis=-1)
         if model.clouds.stretching:
             C = jnp.concatenate((C, extra.surface[..., None]), axis=-1)
             src = jnp.concatenate((src, sphere_measure(src)[..., None]), axis=-1)
@@ -149,6 +161,11 @@ def hydro(p, opt, s, dt, mass, power, move):
             surface = jnp.maximum(result.C[..., -1], sphere_measure(result.C))
             extra = extra._replace(surface=surface)
             result = result._replace(C=result.C[..., :-1], outward=result.outward[..., :-1])
+        if model.internal is not None:
+            n = len(model.layers)
+            extra = medium.record(extra, internal_export=result.outward[..., -n:])
+            extra = extra._replace(cloud_K=result.C[..., -n:])
+            result = result._replace(C=result.C[..., :-n], outward=result.outward[..., :-n])
         added = added.at[1].add(result.force)
         export = matter.inventory(net, result.outward, model.layers)
         if tally is not None:

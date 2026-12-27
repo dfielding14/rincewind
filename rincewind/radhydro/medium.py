@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .. import cascade
+from ..cloud_internal import CloudTurbulence
 from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
@@ -25,6 +26,8 @@ class Medium:
     fraction. Integer counts then subdivide the remaining mass inside it.
     skin_heat directs a fraction of the condensing donor's excess enthalpy
     and dissipated slip energy into this layer's implicit energy equation.
+    internal tracks isotropic turbulent energy in each layer separately
+    from diffuse eddies, thermal energy and the motion of cloud centers.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -46,8 +49,14 @@ class Medium:
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
     skin_heat: float = 0.
+    internal: CloudTurbulence | None = None
 
     def __post_init__(self):
+        if self.internal is not None:
+            if self.clouds is None or self.clouds.sectional:
+                raise ValueError("Internal motions require independent cloud streams")
+            if np.size(self.internal.dispersion) not in (1, len(self.clouds.classes())):
+                raise ValueError("Supply one internal dispersion or one per stream")
         if (not 0. <= self.source_fraction < 1. or
                 (self.source_fraction and (not self.implicit or self.clouds is None))):
             raise ValueError("A source fraction in (0,1) requires implicit clouds")
@@ -142,6 +151,14 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
           "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat")
 
+INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
+            "internal_drive", "internal_work", "internal_decay")
+
+
+def accounts(K):
+    """Cumulative transfer names for this choice of cloud physics."""
+    return TOTALS if K is None else TOTALS+INTERNAL
+
 
 class Components(NamedTuple):
     cold: jax.Array
@@ -154,11 +171,12 @@ class Components(NamedTuple):
     cloud_out: jax.Array
     surface: jax.Array      # cloud surface times density^(2/3) / (36π)^(1/3)
     dust_budget: jax.Array  # [transfer, diffuse or cloud, graphite or silicate], g
+    cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
 
 
 def record(medium, **values):
     """Add named transfers to the cumulative budgets."""
-    delta = jnp.stack([jnp.sum(values.get(key, 0.)) for key in TOTALS])
+    delta = jnp.stack([jnp.sum(values.get(key, 0.)) for key in accounts(medium.cloud_K)])
     return medium._replace(totals=medium.totals+delta)
 
 
@@ -260,6 +278,10 @@ def initial(p, model, U, populations, T, cloud, eddies):
             raise ValueError("Check cloud density, velocity and temperature")
         count = m/np.asarray([c.mass for c in classes])[:, None]
         source = jnp.stack((m, m*v, m*(h+.5*v*v+g.phi), jnp.zeros_like(m), count), -1)
+    Kcloud = None
+    if model.internal is not None:
+        Kcloud = model.internal.injection(source[..., 0], model.layers)
+        source = source.at[..., 2].add(GAMMA*Kcloud.sum(-1))
     C = populate(setup, model.layers, g, source)
     stretch = model.clouds is not None and model.clouds.stretching
     surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
@@ -267,8 +289,10 @@ def initial(p, model, U, populations, T, cloud, eddies):
     entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
-                       jnp.zeros((n, bands)), jnp.zeros(len(TOTALS)), 0., jnp.zeros(5),
-                       surface, jnp.zeros((entries, 2, 2)))
+                       jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
+                       surface, jnp.zeros((entries, 2, 2)), Kcloud)
+    if Kcloud is not None:
+        extra = record(extra, internal_seed=Kcloud)
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
     a = matter.phases(g, U, ions, extra, model.layers)
@@ -298,4 +322,8 @@ def profile(p, model, g, s):
                   cloud_radius=radius, interface_area=area,
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
+    if model.internal is not None:
+        K = matter.flatten(s.medium.cloud_K)
+        m = a.mass[:, 1:]
+        fields['cloud_dispersion'] = jnp.sqrt((GAMMA-1.)*K/jnp.where(m > 0., m, 1.))
     return jax.device_get(fields)

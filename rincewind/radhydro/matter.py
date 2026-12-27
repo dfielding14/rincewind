@@ -97,8 +97,8 @@ class Phases(NamedTuple):
 
     mass: jax.Array
     velocity: jax.Array
-    heat: jax.Array          # thermal energy in diffuse gas, enthalpy in clouds
-    pressure: jax.Array      # thermal in diffuse gas, confining in clouds
+    heat: jax.Array          # thermal energy in diffuse gas, thermal enthalpy in clouds
+    pressure: jax.Array      # thermal part of each phase pressure
     density: jax.Array       # intrinsic to each phase
     material: jax.Array      # extensive, ions followed by grain masses and counts
 
@@ -120,6 +120,10 @@ def phases(g, U, ions, medium, weights):
     def stack(hot, cold):
         return jnp.concatenate((hot[:, None], flatten(cold)), axis=1)
 
+    if medium.cloud_K is not None:
+        fraction = GAMMA*medium.cloud_K/jnp.where(H>0., H, 1.)
+        confining *= 1.-fraction
+        H = H - GAMMA*medium.cloud_K
     material = jnp.concatenate((ions, medium.grains), axis=-1)
     return Phases(stack(U[:, 0], m), stack(v, speed), stack(energy, H),
                   stack(thermal, confining), stack(rho, density), stack(material, record[..., :-1]))

@@ -320,7 +320,7 @@ class Wind:
         """
         if state.medium is None:
             return {}
-        result = dict(zip(components.TOTALS, np.asarray(state.medium.totals)))
+        result = dict(zip(components.accounts(state.medium.cloud_K), np.asarray(state.medium.totals)))
         for key, value in grain_budget.transfers(np.asarray(state.medium.dust_budget)).items():
             result["dust_"+key] = value
         return result
@@ -359,6 +359,10 @@ class Wind:
             gain = sum(losses[k] for k in ("initial_K", "stellar_K", "eddy_work", "wake"))
             sink = sum(losses[k] for k in ("eddy_export", "eddy_limited", "dissipated", "dropout"))
             result["turbulent_energy"] = cascade.energy(state.medium.KL).sum()-gain+sink
+            if state.medium.cloud_K is not None:
+                gain = sum(losses["internal_"+name] for name in ("seed", "launch", "drive", "work"))
+                sink = sum(losses["internal_"+name] for name in ("shed", "decay", "export"))
+                result["internal_energy"] = state.medium.cloud_K.sum()-gain+sink
             if self.inputs.medium.grains is not None:
                 result["dust_mass"] = grain_budget.residual(self.inputs, state.medium)
         return jax.device_get(result)
@@ -410,5 +414,7 @@ class Wind:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
             if self.options.medium is not None:
                 keys = components.Components._fields
+                if self.options.medium.internal is None:
+                    keys = keys[:-1]
                 values["medium"] = components.Components(*(data["medium."+k] for k in keys))
             return jax.device_put(State(**values))
