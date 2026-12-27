@@ -45,7 +45,7 @@ for name, model in models.items():
 
 The options also combine, for example `Turbulence(rt_scale=.003, length_growth=1., entrainment=.4)`. A growing length changes both the bound on the growth rate and the turnover time in the entrainment law. Filter width remains independent of the eddy length. Set `length_min` and `length_max` to bound the evolved scale relative to radius. The CLI equivalents are `--length-min` and `--length-max`.
 
-When using `jax.jit` on `rincewind.turbulence.mix` or `diagnostics` directly, set `static_argnames=("model", "cooling")`. Supply `L` for an evolved length and `cooling` for radiative entrainment. `mix` appends the updated length to its usual temperature, variance and integrated heat outputs when `L` is present. Both wind commands handle these details automatically.
+When using `jax.jit` on `rincewind.turbulence.mix` or `diagnostics` directly, set `static_argnames=("model", "cooling", "geometry")`. Supply `L` for an evolved length and `cooling` for radiative entrainment. `mix` appends the updated length to its usual temperature, variance and integrated heat outputs when `L` is present. Both wind commands handle these details automatically.
 
 ## Read the diagnostics
 
@@ -62,7 +62,7 @@ The [original arrays](turbulence.md#numerics-and-diagnostics) retain their names
 
 Use the moving contact **heat integral** to compare transport. It includes any physical conduction. Inspect the instantaneous face powers and count open faces to distinguish changes in the flux law from changes in shock separation. A large diffusivity or a large bound can coexist with negligible heat exchange. Vary cell count, shell target and timestep before drawing conclusions about a radiative shell. A closed energy budget alone gives no evidence of convergence.
 
-When hot shocked gas borders a cold shell, compare the original mesh with the experimental [outer contact fit](outer-contact.md) and the [fit to both shell faces](inner-contact.md). For a new launch, test the [material shell mesh](material-shell.md) that follows the cooling gas before the cold band forms. Run the [entropy audit](entropy.md) on a companion wind without heat transport to check for numerical cooling at the interfaces.
+When hot shocked gas borders a cold shell, compare the original mesh with the experimental [outer contact fit](outer-contact.md) and the [fit to both shell faces](inner-contact.md). For a new launch, test the [material shell mesh](material-shell.md) that follows the cooling gas before the cold band forms. Run the [entropy audit](entropy.md) on a companion wind without clouds or heat transport to check for numerical cooling at the interfaces.
 
 ## Restart and refine
 

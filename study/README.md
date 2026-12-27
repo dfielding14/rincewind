@@ -63,6 +63,23 @@ the review ages in units of $R_\star/v_{\rm circ}$ are
   from advancing. These checks cover the saved history at each review.
   They cannot interrupt an integration between reviews.
 
+**Outer reservoir check.** The driver compares each wind profile with its
+control at the same age and radii. A 1% change in density, pressure,
+velocity (scaled by at least the circular speed) or wind fraction normally
+counts as a disturbance. The final wind cell can be much wider than the
+control cell. Its one-sided reconstruction can produce a small density
+deficit even in undisturbed inflow.
+
+The driver records that deficit separately only in a wider last cell
+entirely beyond the 80% radius, with subsonic inflow, no wind tracer,
+and a quiet neighbor, pressure and velocity. The control must also be
+accreting. The deficit must be at most 2% at the wind centroid and at most
+1% relative to the outermost control sample. These are survey tolerances.
+The fields `edge_density_advisory_frames` and `edge_density_advisory_peak`
+give the count and largest fractional deficit treated this way. Shock
+positions, contact positions, parcel exits and boundary fluxes still
+trigger holds independently.
+
 Each review directory (`t3/`, `t6.25/`, etc.) contains full archives at
 interval 0.0125 and a `*.decision.json` file per family. Each entry in
 `reviews` corresponds to the same position in `cases`. Use the directory

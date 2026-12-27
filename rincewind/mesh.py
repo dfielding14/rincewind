@@ -13,11 +13,11 @@ from .physics import COLD, GAMMA
 from .radial import centers, volumes
 
 
-def tracer_contact(x, fraction, xp=np):
+def tracer_contact(x, fraction, xp=np, *, geometry=None):
     """Outermost downward crossing of half wind by mass."""
     crossing = (fraction[:-1] >= .5) & (fraction[1:] < .5)
     i = xp.where(crossing, xp.arange(len(crossing)), -1).max()
-    r = centers(x)
+    r = centers(x, geometry=geometry)
     jump = xp.where(i >= 0, fraction[i]-fraction[i+1], 1.)
     return xp.where(i >= 0, r[i]+(r[i+1]-r[i])*(fraction[i]-.5)/jump, xp.nan)
 
@@ -82,11 +82,11 @@ def graded(source, c, rout, n, *, spacing=None):
     return jnp.concatenate((source, c-inner, c+outer, jnp.array([rout])))
 
 
-def follow_contact(x, q, start):
+def follow_contact(x, q, start, *, geometry=None):
     """Advect the half-wind surface and damp the position error in two cell crossings."""
     k = len(q)//2
-    r = centers(x)
-    contact = tracer_contact(x, q[:, 3], jnp)
+    r = centers(x, geometry=geometry)
+    contact = tracer_contact(x, q[:, 3], jnp, geometry=geometry)
     target = jnp.where(jnp.isfinite(contact), jnp.maximum(contact, start), start)
     velocity = jnp.interp(target, r, q[:, 1])
     sound = jnp.sqrt(GAMMA*jnp.interp(target, r, q[:, 2]/q[:, 0]))
@@ -196,10 +196,11 @@ def field_spacing(coarse, field, field_cells, active=True, approach=0., xp=jnp):
                     xp.minimum(coarse, xp.maximum(field/field_cells, coarse*approach)), coarse)
 
 
-def shell_thickness(x, rho, selected, radius, pressure, cut):
+def shell_thickness(x, rho, selected, radius, pressure, cut, *, geometry=None):
     """Thin-shell width if the selected mass cools to the cutoff at fixed P."""
-    mass = jnp.sum(jnp.where(selected, rho*volumes(x), 0.))
-    return mass/(4*jnp.pi*radius**2*(pressure/cut))
+    mass = jnp.sum(jnp.where(selected, rho*volumes(x, geometry), 0.))
+    area = 4*jnp.pi*radius**2 if geometry is None else geometry.area(radius, jnp)
+    return mass/(area*(pressure/cut))
 
 
 def cooling_scales(rho, v, T, shock, cooling, xp=jnp):
@@ -224,7 +225,7 @@ def layer_spacing(x, r, cold_out, shock, h, local, budget, cooling_cells, xp=jnp
     return xp.maximum(h, xp.minimum(xp.minimum(local, max_width), h+2.5*(r-x[cold_out])/cooling_cells))
 
 
-def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp):
+def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp, *, geometry=None):
     """Find the outermost swept shock and estimate its upstream thermal length."""
     rho, v, p, wind = q.T
     i = xp.arange(2, len(q)-2)
@@ -257,7 +258,7 @@ def precursor_scale(x, q, swept, cold_out, diffusivity, xp=jnp):
     incoming = rho[k]*jump[k]/xp.where(valid[k], drho[k], 1.)
     thermal = (GAMMA-1)*diffusivity
     trial = thermal/xp.maximum(incoming, floor)
-    r = centers(x)
+    r = centers(x, geometry=geometry)
     upstream = xp.interp(xp.maximum(x[j]+5*trial, r[pre]), r, v)
     relative = xp.maximum(incoming+(v[pre]-upstream), floor)
     return j, thermal/relative, relative, valid[k]
@@ -311,7 +312,7 @@ def precursor_grid(x, r, cold_out, front, h, local, cooling_cells, length, cells
 
 def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cells, focus=None,
                  *, precursor_cells=0, launch_radius=None, shell_target=0., outer_contact=False,
-                 inner_contact=False, material_shell=False, gravity=None):
+                 inner_contact=False, material_shell=False, gravity=None, geometry=None):
     """Follow the wind tracer until a radiative shell exposes its inner edge."""
     n = len(x0)-1
     k, ns = n//2, int(jnp.count_nonzero(x0 < rsrc))
@@ -319,8 +320,12 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     start = x0[k] if launch_radius is None else launch_radius
     rout = x0[-1]
 
+    if inner_contact and geometry is not None:
+        raise ValueError("inner_contact requires a spherical single-phase wind")
     if inner_contact and not outer_contact:
         raise ValueError("inner_contact requires outer_contact")
+    if material_shell and geometry is not None:
+        raise ValueError("material_shell requires a spherical single-phase wind")
     if material_shell and (outer_contact or shell_target < 4 or field_cells or gravity is None
                            or cooling is None or transport is not None or focus is not None):
         raise ValueError("material_shell needs the cooling shell mesh without other contact fits")
@@ -330,7 +335,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
 
     def motion(t, x, q, *, fitted_face=False):
         c = x[k]
-        bulk, speed, tau = follow_contact(x, q, start)
+        bulk, speed, tau = follow_contact(x, q, start, geometry=geometry)
         if field_cells or shell_target:
             bulk, speed, tau, desired, second, formed, focus_start, precursor = shell_motion(t, x, q, bulk, speed)
         else:
@@ -339,10 +344,10 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         if focus is not None:
             desired = focus(desired, focus_start)
         if outer_contact:
-            ref = ambient(centers(x)) if callable(ambient) else ambient
+            ref = ambient(centers(x, geometry)) if callable(ambient) else ambient
             _, a, b, shock = shell_bounds(q, ref, cooling.cutoff, ns)
             options = dict(by_radius=True) if inner_contact else {}
-            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity, **options)
+            fit = fit_contact(x, q, desired, a, b, shock, cooling.cutoff, gravity, geometry=geometry, **options)
             if inner_contact:
                 inside_fit = fit_inner(x, q, desired, fit, a, cooling.cutoff, gravity, outer=b, shocked=shock)
                 contacts = jnp.stack((inside_fit.selected(), fit.selected()))
@@ -427,7 +432,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
     def shell_motion(t, x, q, tracer_speed, signal):
         rho, v, p, _ = q.T
         T = p/rho
-        r = centers(x)
+        r = centers(x, geometry=geometry)
         ref = ambient(r) if callable(ambient) else ambient
         swept, cold_in, cold_out, shock = shell_bounds(q, ref, cut, ns)
         # Lead the collapse at the density peak, then follow the inner temperature drop.
@@ -461,7 +466,7 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
             # contiguous dense band. No conductivity enters the width estimate.
             mass_mask = jnp.where(formed, (index >= cold_in) & (index < cold_out), swept)
             pressure = jnp.where(formed, p[i-1], p[i])
-            thickness = shell_thickness(x, rho, mass_mask, target, pressure, cut)
+            thickness = shell_thickness(x, rho, mass_mask, target, pressure, cut, geometry=geometry)
             h = field_spacing(coarse, thickness, shell_target, active, approach)
             # Keep the tracer anchor and its relaxation time. Moving it to
             # the temperature drop can move the contact into a shock guard.
@@ -502,7 +507,8 @@ def redistribute(x0, rsrc, cooling, transport, ambient, field_cells, cooling_cel
         precursor = None
         focus_start = jnp.minimum(n, jnp.maximum(k+gap, shock+2))
         if precursor_cells:
-            front, thermal, relative, found = precursor_scale(x, q, swept, cold_out, transport.diffusivity)
+            front, thermal, relative, found = precursor_scale(
+                x, q, swept, cold_out, transport.diffusivity, geometry=geometry)
             refined, fits, _ = precursor_grid(x, r, cold_out, front, h, local, cooling_cells, thermal,
                                               precursor_cells, second_face)
             use = formed & found & fits

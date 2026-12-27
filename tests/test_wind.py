@@ -12,6 +12,20 @@ from rincewind.wind import simulate
 
 
 class WindDiagnostics(unittest.TestCase):
+    def test_checkpoint_keeps_history_and_numbered_outputs_safe(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)/"wind"
+            history = out.with_suffix(".hst")
+            history.write_bytes(b"original")
+            checkpoint = Path(folder)/"restart"
+            parser, solve = Mock(), Mock()
+            parser.error.side_effect = ValueError
+            for options in (dict(out=out, history=True), dict(out=checkpoint/"00001.npz")):
+                with self.assertRaises(ValueError):
+                    run_and_save(parser, solve, dict(checkpoint=checkpoint, overwrite=True, **options))
+            solve.assert_not_called()
+            self.assertEqual(history.read_bytes(), b"original")
+
     def test_existing_history_blocks_run_before_writing(self):
         with TemporaryDirectory() as folder:
             out = Path(folder)/"flow"

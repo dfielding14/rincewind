@@ -21,7 +21,9 @@ run = bubble(10., 30., 8., n=256, end=2., frames=40, moving_budgets=True,
 print(run["outer_contact_face"])
 ```
 
-The Python option also works in `wind.simulate`. Both wind commands accept `--turbulence --shell-cells 12 --outer-contact`. Use a separate checkpoint directory. The fit requires a spherical, single-phase powered wind on the moving cooling shell mesh, with at least four target cells. Leave separate conduction, inflow refinement and Field-length refinement off.
+The Python option also works in `wind.simulate`. Both wind commands accept `--turbulence --shell-cells 12 --outer-contact`. Use a separate checkpoint directory. The fit requires a powered wind on the moving cooling shell mesh, with at least four target cells. Leave separate conduction, inflow refinement and Field-length refinement off.
+
+To try the fit in a [stationary flow tube](geometry.md), add `--flared .5` to the scaled wind command or pass `geometry=Flared(1., .5)` from `rincewind.geometry`. The fit samples the ambient density and reconstructs the interface states at the same volume centroids used by the hydrodynamics. Changing the tube can change the steady inflow and injected power at fixed dimensionless power. Compare meshes at fixed geometry.
 
 When enabled, `outer_contact` is true in the archive. At each snapshot, `outer_contact_face` is the face that would be fitted on the next step, or −1 if the state fails the selection. This output samples the selection and cannot measure brief switches between snapshots. Use `moving_budgets=True` to separate hydrodynamic mass flow through the current edge from mass gained when neighboring cells join the cold band. Inspect cumulative heat at the tracer and both cold edges.
 
@@ -57,5 +59,17 @@ Start the example wind above from launch with `Turbulence(mixing=0.)` so the ent
 | 512 | Contact fit | 40.15 | 0.00 |
 | 1,024 | Original | 126.79 | 62.44 |
 | 1,024 | Contact fit | 40.46 | 0.00 |
+| 2,048 | Original | 132.66 | 65.09 |
+| 2,048 | Contact fit | 40.14 | 1.19 |
 
-A control with the fit enabled and the selection thresholds set too high to activate gave 94.02, 101.56 and 126.93 units of cold mass. This indicates the scale of launch sensitivity in these runs. A zero deficit over one interval is a weak test. At 512 and 1,024 cells some earlier starting times give deficits of 1.92 and 3.88 in the same final bands. The fit also changes the heat flux through the shell when turbulence is active, especially by restoring pressure balance and opening the shock guard on the outer side. It does not calibrate the turbulence model.
+A control with the fit enabled and the selection thresholds set too high to activate gave 94.02, 101.56, 126.93 and 132.49 units of cold mass. This indicates the scale of launch sensitivity in these runs. A zero deficit over one interval is a weak test. At 512, 1,024 and 2,048 cells some earlier starting times give deficits of 1.92, 3.88 and 4.44 in the same final bands. The fit also changes the heat flux through the shell when turbulence is active, especially by restoring pressure balance and opening the shock guard on the outer side. It does not calibrate the turbulence model.
+
+**Try an intermediate grid.** With `Turbulence()` and the fit, outward heat through the tracer from time 0 to 2 was 2.26, 3.67 and 2.22 at 1,024, 1,536 and 2,048 cells. Read it with `region_budget(run, "contact")["outer"]["heat"].sum()`. Checking only the first and last runs would have concealed a large sensitivity to the mesh.
+
+## If you also inject clouds
+
+The [cloud streams](cloud-sizes.md) travel across the moving faces at their own speeds. The fit uses only the **diffuse** fluid. It can follow the cold band even if the clouds occupy a different part of the wind. Try the [two-stream tube test](../tests/test_cloud_contact.py).
+
+In a spherical test with 1,024 cells, $S=10$, power 30 and speed 8, following the outer edge changed the cold band mass from 62.6 to 35.8 at $t=1.6$. The tracer radius changed by only 0.33%. Cloud mass stayed near 0.39. To repeat it, switch the fit on and off, set `n=1024, end=1.6, frames=64` and add `clouds=Clouds(mdot=.02, velocity=.3, mass=1.e-4, temperature=.5*10**-1.5)` from `rincewind.clouds` to the example above.
+
+Cloud exchange was small at the tracked edge in this test. **Check its magnitude in your wind.** The fitted speed uses the gas state before exchange and cooling. Large sources in adjacent cells can move the interface relative to the selected face. Check the cloud volume fraction and `region_budget(run, "shell")["hot_exchange"]` from `rincewind.budgets`. The single-fluid entropy bound does not apply while clouds exchange gas with the wind.

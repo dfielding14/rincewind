@@ -233,3 +233,12 @@ class MaterialShell(unittest.TestCase):
                        dict(shell_cells=3), dict(conductivity=.01), dict(inflow_cells=1), dict(turbulence=False)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 wind.simulate(**(options | change))
+
+    def test_restrict_material_motion_to_spherical_single_phase_winds(self):
+        from rincewind.clouds import Clouds
+        from rincewind.geometry import Flared
+
+        options = dict(n=64, turbulence=True, shell_cells=12, material_shell=True)
+        for extra in (dict(clouds=Clouds(1., 1., 1., .01)), dict(geometry=Flared(.04, 1.))):
+            with self.assertRaisesRegex(ValueError, "material_shell"):
+                wind.simulate(**options, **extra)

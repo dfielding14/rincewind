@@ -1,0 +1,61 @@
+[Manual](README.md) · [First calculation](getting-started.md)
+
+# Choose a model for a wind
+
+Start with the [spherical bubble](getting-started.md). Then ask what the extra physics is meant to explain. The **cold shell** is ordinary gas in the wind solver that has radiated energy. The **clouds** are a separate population with its own motion and mass supply. A run can contain both, either or neither. Turning on clouds does not convert the cold shell into clouds.
+
+## One coupled calculation
+
+```python
+from rincewind.bubble import bubble
+from rincewind.budgets import check_budgets
+from rincewind.clouds import Clouds, Sizes
+from rincewind.geometry import Flared
+from rincewind.turbulence import Turbulence
+
+sizes = Sizes(masses=[1.e-5, 1.e-4], weights=[.5, .5])
+clouds = Clouds(mdot=.02, velocity=.3, mass=sizes, temperature=.5 * 10**-1.5)
+run = bubble(sonic=.1, energy=50., speed=5., n=64, end=.5, frames=10,
+             geometry=Flared(R=1., scale=1.5), turbulence=Turbulence(),
+             clouds=clouds, moving_budgets=True)
+
+print("Total cold mass by launch class", run["cold_classes"][-1, :, :, 0].sum(axis=1))
+print("Peak sampled cloud volume fraction", run["cloud_filling"].max())
+print("Largest moving budget error / injection", max(check_budgets(run).values()))
+```
+
+In [`bubble`](running.md#set-the-wind-relative-to-the-inflow), `sonic` sets $S=R_{\mathrm{sonic}}/R_\star$ for the cooling inflow through the tube. Power is in units of the inflow mass rate times the square of the circular speed. The hot injection rate follows from power and speed. `clouds.mdot` supplies additional cold mass per unit time in code units.
+
+**Did the clouds gain mass?** The two `weights` split the cold supply equally. By $t=0.5$ we have injected $0.02\times0.5/2=0.005$ mass units in each class. The final masses on the grid are about 0.0100 and 0.0087. Both classes have gained mass from the diffuse gas. Check the [cloud budgets](outputs.md#account-for-cold-clouds) to separate exchange from losses through the boundaries.
+
+## Which combinations work?
+
+| Question | Use | Check |
+| --- | --- | --- |
+| How does collimation change the wind? | [Flow tube](geometry.md) with analytic or measured area | Inflow also depends on area. Compare `injection[2]` when holding absolute power fixed. |
+| How much heat crosses the resolved shell? | [Turbulent transport](turbulence.md), `shell_cells` and [moving budgets](outputs.md#follow-moving-boundaries) | Turbulence replaces constant diffusivity. Test the driving scale, shock guard, spacing and timestep. |
+| Does shell formation depend on mesh motion? | [Follow the cooling gas](material-shell.md) or [fit two contacts](inner-contact.md) | For spherical gas with turbulence. Compare from launch and check heat at each edge separately. |
+| How much cold gas survives? | [Cloud exchange](multiphase.md) and [launch classes](cloud-sizes.md) | Check filling, pressure balance, radiative losses and kinetic energy removed when clouds share a velocity. |
+| What can I see from Earth? | [Absorption and emission](projections.md) | A tube gives intrinsic emission and absorption along a central ray. Off-axis viewing needs a three-dimensional shape. |
+| How does photoionization change the wind itself? | [Coupled radiation hydrodynamics](radhydro.md) | Use cgs units and one spherical gas phase. You can follow a material surface and include light travel time. Compare ionization with and without wind light. |
+| Can cooling gas ionize the inflow? | [Starlight and cooling radiation](radiation.md), [oxygen](radiation-oxygen.md) | Use a spherical, single-fluid wind with `face_budgets=True` to track accretion. Check the photon budget, cumulative heating and time between snapshots. |
+| How much ionizing light escapes a cloudy wind? | [Cloud shielding](radiation-clouds.md) or [direct starlight along the tube axis](radiation-axis.md) | Choose fixed ion fractions or stationary hydrogen balance. A sphere gives total escape. A tube gives transmission along one ray from a central point source. |
+| How much light returns to the aperture after absorption? | [Resonant scattering and fluorescence](radiation-lines.md) | Use a spherical wind with clouds. Specify the lower-state population and the aperture. |
+
+The [archive tools](radiation.md) predict ionization and spectra on a given flow. In the separate [spherical solver](radhydro.md), photons also change the cooling, pressure and momentum. It has its own source history and initial gas profile.
+
+For clouds in the moving-mesh solver, consider where gas mixes. A pressure-confined cloud can exchange mass with the gas and radiate at its surface. The turbulent diffusivity models heat transport through the **resolved** gas. Decide which interfaces each model represents before using both in one calculation.
+
+## Follow the moving mesh through the code
+
+1. [`bubble`](../rincewind/bubble.py) sets the cooling inflow. [`simulate`](../rincewind/wind.py) assembles the mesh, injection and initial state and requests snapshots.
+2. [`advance`](../rincewind/advance.py) moves cell faces and evolves the diffuse gas. In each snapshot, `q` contains density, velocity, pressure and wind mass fraction. `U` contains cell integrals of mass, momentum, energy including the potential and wind mass. Turbulent variables have their own output keys.
+3. [`multiphase`](../rincewind/multiphase.py) couples the gas to the [cold streams](../rincewind/cold_flow.py). The five fields in `cold_U` are mass, radial momentum, energy (kinetic, potential and cloud enthalpy), wind mass and count. A single launch mass allows [fragmentation and coagulation](population.md). `Sizes` requires `population="fixed"` and saves each class separately in `cold_classes`. Each class has its own velocity per cell.
+4. [Check conservation](outputs.md#close-the-budgets), then compare resolutions. If a cold layer barely spans a few cells, do not interpret its mass or temperature as a resolved measurement. For a single-fluid wind with heat exchange disabled, the [entropy test](entropy.md) can constrain numerical mixing.
+5. Give the wind physical units and construct an observable. [`Units`](../rincewind/observables.py) takes length in kpc, velocity in km/s and mass in solar masses. `units.to_radiation(X=.75, mu=.62)` passes the same scales to the radiation code. Compare with a measurement through the same aperture and in the same velocity bins.
+
+## Three short investigations
+
+- [Can a narrow outflow explain the Chandra temperature profile of M82?](m82.md) Change the area profile or the viewing angle in [the example](../examples/m82.py).
+- [Can different clouds produce the same wind?](cloud-scale.md) Change the cloud size and two exchange coefficients together in [the example](../examples/cloud_scale.py). Predict the mass, column and line depth before running it.
+- [How much cloud light falls inside an aperture?](balmer.md) Predict the Hβ spectrum while varying the supply of ionizing photons in [the example](../examples/balmer.py).

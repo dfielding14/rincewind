@@ -91,7 +91,7 @@ Gas can carry energy through an open [hydrodynamic boundary](../rincewind/radial
 
 ## Shared options
 
-Python keywords replace hyphens with underscores, as in `field_cells=2`. The [mesh and timestep rules](numerics.md) determine which spacings the run can achieve.
+For a list of all options, run `python -m rincewind.wind --help` or `python -m rincewind.bubble --help`. Mesh options use underscores in Python, as in `field_cells=2`. The [mesh and timestep rules](numerics.md) determine which spacings the run can achieve.
 
 | Option | Default | What it controls |
 | --- | --- | --- |
@@ -99,6 +99,8 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--end`, `--frames` | `1`, `50` | End time and number of equal output intervals. The initial state gives 51 snapshots at the defaults |
 | `--cfl` | `.35` | Courant number, positive and at most 0.5 |
 | `--fixed` | Off | Hold the powered wind's grid fixed. The exterior spacing starts uniform in static gas and logarithmic in an inflow. Omit `--field-cells` |
+| `--omega`, `--flared`, `--fluted`, `--area-table` | Full sphere | Choose a [flow tube](geometry.md). In Python pass the model as `geometry` |
+| `--clouds MDOT VELOCITY MASS TEMPERATURE` | Off | [Launch cold clouds](multiphase.md#command-line-and-checkpoints). In Python pass a `Clouds` model as `clouds`. Cloud runs disable subcycling and exclude `--parcels`, `--history` and `compare()`. Use the [cloud budgets](outputs.md#account-for-cold-clouds). |
 | `--inflow-cells` | `0` | Target cells per inflow cooling length where the initial flow reaches the cutoff. Requires a cooling flow |
 | `--field-cells` | `0` | Target cells per cold-edge Field length. A positive value activates thermal refinement and requires cooling and heat transport |
 | `--cooling-cells` | `16` | Target cells per local cooling length behind the shock when thermal refinement is active |
@@ -108,6 +110,7 @@ Python keywords replace hyphens with underscores, as in `field_cells=2`. The [me
 | `--shell-cells` | `0` | [Target cells across the cold shell](turbulence.md#refine-the-shell-without-adding-conductivity) near the wind tracer. Requires a powered moving wind, cooling, `--turbulence` and no `--field-cells`. |
 | `--spitzer`, `--saturation` | Both `0` | Coefficient of $T^{5/2}$ and flux limiter $\phi$. Bare `--saturation` sets $\phi=0.3$ and requires positive `--spitzer` |
 | `--history` | Off | Write a step history beside the archive, with suffix `.hst` |
+| `--face-budgets` | Off | Record the inner flux for winds and controls and the source-edge flux for powered winds. Use this for ionization histories. |
 | `--moving-budgets` | Off | Record [mass and energy transfers](outputs.md#follow-moving-boundaries) through the hot wind, cold shell and tracer contact, plus the source and boundary fluxes. Requires a powered wind |
 | `--overwrite` | Off | Allow replacement of the requested archive and history |
 
@@ -171,7 +174,7 @@ The `bubble` command offers `--checkpoint DIR`. Give each run its own directory 
 
 * Keep the same package code, JAX version, physical and numerical options, and parcel edges. Repeat even the options you explicitly set to their defaults. You may change or omit the timer.
 * In Python pass `checkpoint="output/restart"` and optionally `checkpoint_minutes=15` to `bubble`. The timer requires a directory and a nonnegative duration. Use numeric conductivity and omit custom perturbation functions so the driver can record the setup.
-* **Omit `--history` with checkpoints.** The combination fails, and `--overwrite` can truncate an existing history before the error. Choose a fresh `--out` for each archive or use `--overwrite` to replace it.
+* **Omit `--history` with checkpoints.** Keep the final archive outside the checkpoint directory. Choose a fresh `--out` for each archive or use `--overwrite` to replace it.
 * Only one job may write to the directory. After a node failure, Ceph may need a few minutes to release the lock. To inspect completed outputs while a job runs, reduce `--end` and `--frames` proportionally to a time already saved and choose a different `--out`.
 * Keep `setup.txt` with the numbered files. The driver can recompute a missing or truncated last output. For an earlier gap it stops and names the file. With the writer stopped, move the damaged file and all later outputs to a backup directory before resuming.
 
@@ -181,7 +184,7 @@ At 65,536 cells and 1,600 parcels each checkpoint takes about 4 MB. With 240 out
 
 ## Refining a checkpoint
 
-Start a separate run from any completed, numbered `bubble` checkpoint. For example, split each of the 96 cells at $t=0.28$ in the run above into two cells and advance to $t=0.35$.
+Start a separate run from a completed, numbered `bubble` checkpoint. For example, split each of the 96 cells at $t=0.28$ in the run above into two cells and advance to $t=0.35$.
 
 ```sh
 .venv/bin/python -m rincewind.refine output/restart/00020.npz \
@@ -196,8 +199,22 @@ fine = refine("output/restart/00020.npz", n=192, end=.35, frames=5,
               checkpoint="output/fine-restart", checkpoint_minutes=15)
 ```
 
-* Use a larger integer multiple of the original cell count. The new run inherits the wind, cooling, transport, parcel labels and budget settings. The four mesh targets `--field-cells`, `--cooling-cells`, `--inflow-cells` and `--precursor-cells` scale by that multiple. Disabled targets stay off. Override individual targets to vary mesh size and local resolution separately.
+* Use a larger integer multiple of the original cell count. The new run inherits the wind, geometry, cooling, transport, cloud model, parcel labels and budget settings. The mesh targets `--field-cells`, `--cooling-cells`, `--inflow-cells`, `--precursor-cells` and `--shell-cells` scale by that multiple. Disabled targets stay off. Override individual targets to vary mesh size and local resolution separately.
 * Keep the parent checkpoint and its `setup.txt`. For a run with parcels, also keep all earlier numbered files to recover the crossing history. A timer save partway to an output and the final analysis archive cannot seed refinement. If the package or JAX version changed, check that the physics and state layout are compatible before passing `--allow-code-change` (`allow_code_change=True` in Python). The new directory records both versions and hashes of the parent setup and checkpoint.
 * `--end` is absolute. `--frames` counts intervals **after** the split. To resume, repeat the refinement command with the same parent. To extend, keep $(t_{\rm end}-t_{\rm split})/N_{\rm frames}$ fixed and choose a fresh archive name.
 
-Each original face stays in place at the split. The [remap](../rincewind/refine.py) divides each cell into equal radial widths and partitions mass, radial momentum, wind mass and accumulated radiation by spherical volume. It conserves total energy including gravity and gives all children of each cell the same specific internal energy. The change in the sampling of the potential can shift temperature slightly. Allow the flow and shock finder to adjust before measuring a signal. **To test the origin of an oscillation, branch before its onset.** Refinement cannot recover structure already lost on the coarse grid.
+Each original face stays in place at the split. The [remap](../rincewind/refine.py) divides each cell into equal radial widths and partitions diffuse gas mass, momentum, tracer, turbulent scalars and accumulated radiation by cell volume. It conserves total energy including gravity and gives all children of each cell the same specific internal energy. The change in the sampling of the potential can shift the gas temperature. Allow the flow and shock finder to adjust before measuring a signal. **To test the origin of an oscillation, branch before its onset.** Refinement cannot recover structure already lost on the coarse grid.
+
+### With clouds
+
+To refine the [32-cell cloud example](multiphase.md#command-line-and-checkpoints) at $t=0.03$, run
+
+```sh
+.venv/bin/python -m rincewind.refine output/cloud-restart/00003.npz \
+    --n 64 --end .05 --frames 2 --checkpoint output/cloud-fine-restart \
+    --out output/cloud-fine.npz
+```
+
+Use built-in exchange and population laws and omit `cold_profile` when checkpointing. Cold injection (`cold_injected`), exchange, radiation and boundary losses remain cumulative. Subtract the first child snapshot to measure transfers since the split. The residuals already do this. To track diffuse wind injection across the split, multiply each grid's `source` by the time spent on that grid. Its energy rate includes the gravitational potential sampled in the source cells.
+
+Clouds have fixed temperature. To preserve both their velocity and total energy, the children must have the same mass-weighted gravitational potential as the parent. In the logarithmic halo their cold masses are proportional to $V_j(y_j-1)/\ln y_j$, where $V_j$ is the child volume and $y_j=r_j/r_{\rm parent}$ is the ratio of volume centroids. These weights are positive and the factor tends to one at $y_j=1$. Since $\sum_j V_j(y_j-1)=0$, the change in potential energy sums to zero. The split preserves momentum, wind tracer and count for each cloud population. It can change the local mean cold density and hence the [volume fraction](multiphase.md).

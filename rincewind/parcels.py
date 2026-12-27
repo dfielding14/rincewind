@@ -9,7 +9,7 @@ from .radial import primitives
 from .shock import Shock, find_shock
 
 
-def tracker(edges, state, rsrc, gravity, cooling):
+def tracker(edges, state, rsrc, gravity, cooling, *, geometry=None):
     """Sample the midpoint of each interval in cumulative ambient mass."""
     edges = np.asarray(edges, dtype=float)
     if (edges.ndim != 1 or len(edges) < 2 or not np.all(np.isfinite(edges))
@@ -26,9 +26,12 @@ def tracker(edges, state, rsrc, gravity, cooling):
         m = sink + jnp.r_[0., jnp.cumsum(ambient)]
         i = jnp.searchsorted(m, label, side="right").clip(1, len(U))-1
         f = (label-m[i])/jnp.where(ambient[i] > 0, ambient[i], 1.)
-        # Constant density within a shell means mass is linear in r^3.
-        r = jnp.cbrt(x[i]**3 + f*(x[i+1]**3-x[i]**3))
-        q = primitives(U, x, gravity)
+        # With uniform ambient density, f is the enclosed fraction of cell volume.
+        if geometry is None:
+            r = jnp.cbrt(x[i]**3 + f*(x[i+1]**3-x[i]**3))
+        else:
+            r = geometry.radius(x[i], x[i+1], f)
+        q = primitives(U, x, gravity, geometry=geometry)
         T = q[i, 2]/q[i, 0]
         here = (label >= sink) & (label < m[-1]) & jnp.isnan(old["t_exit"])
         was_here = jnp.isfinite(old["r"])
@@ -38,7 +41,7 @@ def tracker(edges, state, rsrc, gravity, cooling):
 
         # A density peak alone is not a shock. Require consecutive jumps within
         # the distance traveled plus two cells, since the mesh moves too.
-        front = find_shock(x, q, rsrc, cooling)
+        front = find_shock(x, q, rsrc, cooling, geometry=geometry)
         prev = old["front"]
         k = jnp.searchsorted(x, front.radius).clip(1, len(x)-2)
         width = jnp.maximum(x[k]-x[k-1], x[k+1]-x[k])
@@ -73,7 +76,7 @@ def tracker(edges, state, rsrc, gravity, cooling):
     return initial, observe
 
 
-def parcel_data(edges, samples, last, crossings):
+def parcel_data(edges, samples, last, crossings, *, geometry=None):
     """Save paths at output times and the event times measured during integration."""
     data = dict(parcel_edges=np.asarray(edges), ambient_accreted=np.array([s["sink"] for s in samples]))
     for key in ("r", "T", "rho"):
@@ -96,6 +99,7 @@ def parcel_data(edges, samples, last, crossings):
     post = np.full(len(edges)-1, np.inf)
     np.minimum.at(post, index[after], time[after])
     data["parcel_t_post"] = np.where(np.isfinite(post), post, np.nan)
-    data["shock_mdot"] = (4*np.pi*data["shock_radius"]**2 * data["shock_rho_pre"]
-                          * (data["shock_speed"]-data["shock_v_pre"]))
+    radius = data["shock_radius"]
+    area = 4*np.pi*radius**2 if geometry is None else geometry.area(radius, xp=np)
+    data["shock_mdot"] = area * data["shock_rho_pre"] * (data["shock_speed"]-data["shock_v_pre"])
     return data

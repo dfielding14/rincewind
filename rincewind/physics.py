@@ -90,10 +90,10 @@ class Transport(NamedTuple):
         return 5*self.saturation*rho*T**1.5
 
 
-def conductance(T, rho, velocity, edges, centers, transport):
+def conductance(T, rho, velocity, edges, centers, transport, *, geometry=None):
     """Face powers per temperature difference. Only the Spitzer channel saturates."""
     r = edges[1:-1]
-    area = 4*jnp.pi*r**2
+    area = 4*jnp.pi*r**2 if geometry is None else geometry.area(r, jnp)
     k = transport.background(T, rho, velocity, centers)
     k = jnp.broadcast_to(jnp.asarray(k, dtype=T.dtype), T.shape)
     safe = jnp.where(k > 0., k, 1.)
@@ -119,12 +119,12 @@ def conductance(T, rho, velocity, edges, centers, transport):
     return link+sp, sp, cap
 
 
-def conduct(T, rho, velocity, mass, edges, centers, dt, transport, *, probes=None):
+def conduct(T, rho, velocity, mass, edges, centers, dt, transport, *, probes=None, geometry=None):
     """SDIRK2 with insulated ends. Optional face probes return integrated outward heat."""
     cv = mass/(GAMMA-1)
 
     def links(T):
-        return conductance(T, rho, velocity, edges, centers, transport)
+        return conductance(T, rho, velocity, edges, centers, transport, geometry=geometry)
 
     def solve(T, link):
         left, right = jnp.pad(link, (1, 0)), jnp.pad(link, (0, 1))

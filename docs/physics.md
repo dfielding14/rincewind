@@ -56,7 +56,7 @@ $$
 =\frac{\partial P}{\partial r}+\frac{2P}{r}.
 $$
 
-The extra term comes from differentiating the area of the sphere. Including $P$ in the radial flux adds $2P/r$ to the left side of the equation, so we add the same term to the right. The net pressure force per unit volume remains $-\frac{\partial P}{\partial r}$. The [equations solved on the radial grid](../rincewind/radial.py#L121-L149) are therefore
+The extra term comes from differentiating the area of the sphere. Including $P$ in the radial flux adds $2P/r$ to the left side of the equation, so we add the same term to the right. The net pressure force per unit volume remains $-\frac{\partial P}{\partial r}$. The function [`rate`](../rincewind/radial.py) evaluates the hydrodynamic fluxes and forces in the resulting equations,
 
 $$
 \begin{aligned}
@@ -162,7 +162,7 @@ Divide $\dot M_{\mathrm{w}}$, $\dot p_{\mathrm{dir}}$ and $\dot E_{\mathrm{w}}$ 
 
 Spherical symmetry suppresses the instabilities that stir the contact between hot wind and cold gas. We model their heat transport with a constant diffusivity $D$ (length squared per time), measured in $R_\star v_{\mathrm{circ}}$. Following [El-Badry et al., equation 21](https://arxiv.org/pdf/1902.09547#page=6), we use $\kappa_{\mathrm{mix}}=\rho\mathcal R D$.
 
-Set $D$ with `--diffusivity`. In code units $\mathcal R=1$, so the [mixing conductivity](../rincewind/physics.py#L82-L87) is $\kappa_{\mathrm{mix}}=\rho D$. At uniform density, dividing by the heat capacity per unit volume $\rho/(\gamma-1)$ gives a temperature diffusivity of $(\gamma-1)D$. The tracer $X_{\mathrm{w}}$ has no explicit diffusion.
+Set $D$ with `--diffusivity`. In code units $\mathcal R=1$, so [`Transport.background`](../rincewind/physics.py) adds a mixing conductivity $\kappa_{\mathrm{mix}}=\rho D$. At uniform density, dividing by the heat capacity per unit volume $\rho/(\gamma-1)$ gives a temperature diffusivity of $(\gamma-1)D$. The tracer $X_{\mathrm{w}}$ has no explicit diffusion.
 
 The experimental [turbulence model](turbulence.md) replaces constant $D$ with an evolved local intensity and confines turbulent heat exchange to the contact layer between the two wind shocks. Use `--turbulence` to enable it. The constant-$D$ prescription below remains available unchanged.
 
@@ -232,7 +232,7 @@ $$
 \left(\frac{\rho_{\mathrm{pre}}}{\rho_{\mathrm{post}}}\right)^2.
 $$
 
-Substitute the pressure ratio and cancel the common factor $1-\rho_{\mathrm{pre}}/\rho_{\mathrm{post}}$. This removes the solution in which the gas passes through unchanged. For a compressive shock with $\mathcal M_{\mathrm{fs}}>1$, the [jump conditions](../rincewind/shock.py#L70-L81) give
+Substitute the pressure ratio and cancel the common factor $1-\rho_{\mathrm{pre}}/\rho_{\mathrm{post}}$. This removes the solution in which the gas passes through unchanged. For a compressive shock with $\mathcal M_{\mathrm{fs}}>1$, the jump conditions used in [`find_shock`](../rincewind/shock.py) give
 
 $$
 \begin{aligned}

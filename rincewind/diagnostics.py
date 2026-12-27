@@ -14,6 +14,9 @@ def source_balance(run):
     t, launch, inner = run["t"], run["launch_flux"], run["inner_flux"]
     residual = stored-stored[0]-(t-t[0])[:, None]*run["source"]+(launch-launch[0])-(inner-inner[0])
     residual[:, 2] += losses-losses[0]
+    if "launch_hot_exchange" in run:
+        exchange = run["launch_hot_exchange"]
+        residual -= exchange-exchange[0]
     # Radial momentum also has geometric and gravitational sources.
     return residual[:, [0, 2, 3]], losses
 

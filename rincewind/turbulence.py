@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import eddy, entrainment, filtered_rt
+from . import eddy, entrainment, filtered_rt, radial
 from .physics import GAMMA
 
 # Older archives and numbered checkpoint claims have only these first six.
@@ -135,10 +135,10 @@ def evolve(X, T, rho, centers, active, dt, model):
     return eddy.production(X*decay, rate, dt, model)*decay
 
 
-def _links(T, rho, X, edges, centers, active, model, L, cooling):
+def _links(T, rho, X, edges, centers, active, model, L, cooling, geometry=None):
     """Conductances and maximum fluxes for heat and each advected scalar."""
     r = edges[1:-1]
-    area = 4*jnp.pi*r**2
+    area = 4*jnp.pi*r**2 if geometry is None else geometry.area(r, jnp)
     # A turbulent cell can entrain quiet gas within the eligible layer.
     variance = .5*(X[:-1]+X[1:])
     speed = jnp.sqrt(GAMMA*jnp.minimum(T[:-1], T[1:])*variance)
@@ -172,9 +172,9 @@ def _links(T, rho, X, edges, centers, active, model, L, cooling):
     return heat, scalar(X), None if L is None else scalar(L), extra
 
 
-def links(T, rho, X, edges, centers, active, model, L=None, cooling=None):
+def links(T, rho, X, edges, centers, active, model, L=None, cooling=None, *, geometry=None):
     """Heat and variance links and their flux bounds on interior faces."""
-    heat, scalar, _, _ = _links(T, rho, X, edges, centers, active, model, L, cooling)
+    heat, scalar, _, _ = _links(T, rho, X, edges, centers, active, model, L, cooling, geometry)
     return *heat, *scalar
 
 
@@ -227,7 +227,7 @@ def exchange(y, capacity, link, cap, dt, maximum=None):
     return y-jnp.diff(H)/capacity, H
 
 
-def mix(T, rho, v, X, mass, edges, centers, dt, model, wind=None, L=None, cooling=None):
+def mix(T, rho, v, X, mass, edges, centers, dt, model, wind=None, L=None, cooling=None, *, geometry=None):
     """Return temperature, variance, integrated face heat and (if evolved) L."""
     if bool(model.length_growth) != (L is not None):
         raise ValueError("Supply the eddy length state L exactly when length_growth is positive")
@@ -240,7 +240,7 @@ def mix(T, rho, v, X, mass, edges, centers, dt, model, wind=None, L=None, coolin
         return eddy.evolve(X, L, T, centers, active, rate, .5*dt, model)
 
     X, L = source(X, L, T)
-    heat, scalar, length, _ = _links(T, rho, X, edges, centers, active, model, L, cooling)
+    heat, scalar, length, _ = _links(T, rho, X, edges, centers, active, model, L, cooling, geometry)
     final, H = exchange(T, mass/(GAMMA-1), *heat, dt)
     X, _ = exchange(X, mass, *scalar, dt, model.max_mach**2)
     if L is not None:
@@ -257,12 +257,12 @@ def advected(mass_flux, X, reservoir):
     return mass_flux*jnp.where(mass_flux >= 0., left, right)
 
 
-def diagnostics(T, rho, v, X, edges, centers, model, wind=None, L=None, cooling=None):
+def diagnostics(T, rho, v, X, edges, centers, model, wind=None, L=None, cooling=None, *, geometry=None):
     """Instantaneous variance, nominal D, RT frequency and allowed face powers."""
     if bool(model.length_growth) != (L is not None):
         raise ValueError("Supply the eddy length state L exactly when length_growth is positive")
     active = eligible(rho, rho*T, v, wind)
-    (heat, cap), _, _, extra = _links(T, rho, X, edges, centers, active, model, L, cooling)
+    (heat, cap), _, _, extra = _links(T, rho, X, edges, centers, active, model, L, cooling, geometry)
     extra = {key: jnp.pad(value, (1, 1)) for key, value in extra.items()}
     if L is None:
         length = centers*jnp.sqrt(X)
@@ -277,3 +277,30 @@ def diagnostics(T, rho, v, X, edges, centers, model, wind=None, L=None, cooling=
                 turbulent_conductance=jnp.pad(heat, (1, 1)),
                 turbulent_heat_cap=jnp.pad(cap, (1, 1)),
                 turbulent_power=jnp.pad(-heat*jnp.diff(T), (1, 1)), **extra)
+
+
+def initial(state, src, radius, model):
+    """Append the mass-weighted turbulent fields. New wind has zero variance."""
+    mass = state.U[:, 0]
+    scalars = [mass*model.initial_mach**2]
+    if model.length_growth:
+        fraction = np.clip(model.initial_mach, model.length_min, model.length_max) if model.initial_mach else 0.
+        scalars.append(mass*radius*fraction)
+    state = state._replace(U=jnp.column_stack((state.U, *scalars)), out=jnp.zeros(4+len(scalars)))
+    return state, jnp.pad(src, ((0, 0), (0, len(scalars))))
+
+
+_diagnose = jax.jit(diagnostics, static_argnames=("model", "cooling", "geometry"))
+
+
+def snapshot(state, q, model, cooling, geometry):
+    """Recover Mach variance and any evolved length from their cell integrals."""
+    rho, v, p, wind = q.T
+    X = state.U[:, 4]/state.U[:, 0]
+    L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
+    result = _diagnose(p/rho, rho, v, X, state.x, radial.centers(state.x, geometry), model, wind,
+                       L, cooling if model.entrainment else None, geometry=geometry)
+    result["turbulent_outward"] = state.out[4]
+    if model.length_growth:
+        result["turbulent_length_outward"] = state.out[5]
+    return jax.device_get(result)

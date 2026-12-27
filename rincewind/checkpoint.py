@@ -1,6 +1,7 @@
 """Save the full solver state, so the same command continues a stopped run."""
 
 from contextlib import contextmanager
+from dataclasses import asdict, is_dataclass
 import fcntl
 from hashlib import sha256
 import json
@@ -35,9 +36,17 @@ def claim(folder, *, end=None, frames=None, checkpoint_minutes=None, progress=No
     """Keep one run per folder. It may get longer, but its other options and its code may not change."""
     if history is not None:
         raise ValueError("A checkpointed run cannot write a step history")
+    if setup.get("cold_profile") is not None:
+        raise ValueError("Cannot serialize cold_profile for a checkpoint")
+    if setup.get("clouds") is not None:
+        setup["clouds"] = setup["clouds"].metadata(checkpoint=True)
     folder = Path(folder)
     setup.update(code=code_digest(), jax=jax.__version__)
-    lines = {f"{key} = {json.dumps(value, default=lambda array: array.tolist())}" for key, value in setup.items()}
+
+    def encode(value):
+        return asdict(value) if is_dataclass(value) else value.tolist()
+
+    lines = {f"{key} = {json.dumps(value, default=encode)}" for key, value in setup.items()}
     record = folder/"setup.txt"
     if not record.exists():
         if any(folder.glob(OUTPUTS)):
@@ -49,6 +58,21 @@ def claim(folder, *, end=None, frames=None, checkpoint_minutes=None, progress=No
     if changed:
         raise ValueError(f"{folder} holds a run with a different {', '.join(sorted(changed))}")
     return folder
+
+
+def check_clouds(folder, model):
+    """Guard direct calls to simulate, which accept a previously claimed folder."""
+    expected = model.metadata(checkpoint=True) if model is not None else None
+    record = Path(folder)/"setup.txt"
+    setup = dict(line.split(" = ", 1) for line in record.read_text().splitlines()) if record.exists() else {}
+    if model is None and setup.get("clouds", "null") == "null":
+        return
+    if "clouds" not in setup:
+        raise ValueError("First claim the checkpoint folder with the clouds model")
+    if json.loads(setup["clouds"]) != expected:
+        raise ValueError(f"{folder} holds a run with different clouds")
+    if setup.get("code") != json.dumps(code_digest()) or setup.get("jax") != json.dumps(jax.__version__):
+        raise ValueError(f"{folder} holds a cloud run with different code or JAX")
 
 
 def lock(folder):

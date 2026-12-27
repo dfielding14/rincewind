@@ -6,6 +6,7 @@ import json
 
 import numpy as np
 
+from rincewind.geometry import from_run
 from rincewind.inflow import sonic_flow
 from rincewind.mesh import (cooling_scales, field_length, field_spacing, has_inner_edge, layer_spacing,
                             precursor_grid, precursor_scale, shell_bounds, shell_cells, spacing_at_contact)
@@ -14,9 +15,10 @@ from rincewind.radial import centers
 
 
 @lru_cache(maxsize=16)
-def _background(rin, rout, vc, sonic, knots):
+def _background(rin, rout, vc, sonic, knots, geometry=None):
     """Rebuild wind.density_reference and the exact unperturbed profile once per flow."""
-    profile, _ = sonic_flow(rin, rout, vc, sonic, Cooling(*np.reshape(knots, (-1, 2)).T))
+    tube = {} if geometry is None else dict(geometry=geometry)
+    profile, _ = sonic_flow(rin, rout, vc, sonic, Cooling(*np.reshape(knots, (-1, 2)).T), **tube)
     radii = np.geomspace(rin, rout, 1025)
     return profile, np.log(radii), profile(radii)[:, 0]
 
@@ -36,6 +38,7 @@ def measure(run):
     estimate. Final shell masses are in M0 for bubble runs.
     """
     times, edges, states = run["t"], run["edges"], run["q"]
+    geometry = from_run(run)
     curve = Cooling(*run["cooling"].T)
     cut, rate = curve.cutoff, curve.rate[0]
     cold = COLD*cut
@@ -50,7 +53,7 @@ def measure(run):
     initial = None
     if np.isfinite(sonic):
         profile, log_r, density = _background(edges[0, 0], edges[0, -1], float(run["vc"]),
-                                              sonic, tuple(run["cooling"].ravel()))
+                                              sonic, tuple(run["cooling"].ravel()), geometry)
         if np.isfinite(rc):
             rho0, v0, _ = profile(rc)
             j = np.searchsorted(edges[0], rc) - 1
@@ -70,7 +73,7 @@ def measure(run):
     active = no_jump = no_room = off_front = 0
     below = total = 0.
     for i, (x, q, jump) in enumerate(zip(edges, states, front)):
-        dx, r = np.diff(x), centers(x)
+        dx, r = np.diff(x), centers(x, geometry)
         rho, v, p, wind = q.T
         T = p/rho
         ref = np.interp(np.log(r), log_r, density) if np.isfinite(sonic) else uniform
@@ -117,7 +120,7 @@ def measure(run):
             floor += int(np.any(local[b:s] < h))
             exceeded = np.sum(dx[b:s]/target[b:s]) > budget
             if precursor:
-                face, target_length, _, found = precursor_scale(x, q, swept, b, transport.diffusivity, xp=np)
+                face, target_length, _, found = precursor_scale(x, q, swept, b, transport.diffusivity, xp=np, geometry=geometry)
                 _, fits, stretched = precursor_grid(x, r, b, face, h, local, nc, target_length, precursor,
                                                     x[n//2+gap], xp=np)
                 if not found:

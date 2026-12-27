@@ -1,10 +1,12 @@
-"""Material entropy bound in a spherical, transport-free wind. See docs/entropy.md."""
+"""Material entropy bound in a transport-free radial wind. See docs/entropy.md."""
 
 import operator
 
 import numpy as np
 
+from .geometry import from_run
 from .physics import GAMMA, Cooling
+from .radial import centers
 
 
 def entropy_loss_limit(cooling, gamma=GAMMA):
@@ -73,8 +75,6 @@ def entropy_audit(run, start=0, stop=-1, *, buffer=1, rtol=1.e-10):
         raise ValueError("Need increasing times, nonnegative buffer and 0 <= rtol < 1")
     if "launch_flux" not in run:
         raise ValueError("Use a powered wind with face_budgets=True")
-    if "geometry_kind" in run:
-        raise ValueError("The potential-energy correction assumes spherical cells")
     _check_transport(run, interval)
     gamma = float(run["gamma"])
     rate = entropy_loss_limit(run["cooling"], gamma)
@@ -117,8 +117,8 @@ def entropy_audit(run, start=0, stop=-1, *, buffer=1, rtol=1.e-10):
     # A cell stores M*Phi at its volume centroid. Allow the entire
     # final mass to sit at the lower face potential. The unresolved
     # kinetic energy is nonnegative, so this gives a thermal upper bound.
-    a, b = edges[-1, :-1], edges[-1, 1:]
-    center = .75*(a+b)*(a*a+b*b)/(a*a+a*b+b*b)
+    a = edges[-1, :-1]
+    center = centers(edges[-1], from_run(run))
     dphi = float(run["vc"])**2*np.log(center/a)
     upper = (p[-1]/rho[-1]+(gamma-1)*dphi)**exponent/rho[-1]
     tolerated = floor-rtol*initial

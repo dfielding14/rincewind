@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rincewind"
 version = "0.1.0"
-description = "Spherical moving-mesh hydrodynamics for wind-blown bubbles in JAX"
+description = "Moving-mesh hydrodynamics for winds in spheres and radial flow tubes"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["jax>=0.4.30", "numpy>=1.26", "scipy>=1.12"]
@@ -14,4 +14,8 @@ dependencies = ["jax>=0.4.30", "numpy>=1.26", "scipy>=1.12"]
 Repository = "https://github.com/dfielding14/rincewind"
 
 [tool.setuptools]
-packages = ["rincewind"]
+packages = ["rincewind", "rincewind.radiation", "rincewind.radhydro"]
+
+[tool.setuptools.package-data]
+"rincewind.radiation" = ["oxygen*.txt"]
+"rincewind.radhydro" = ["solar.txt", "solar-cloudy.txt"]

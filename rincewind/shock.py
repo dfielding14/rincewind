@@ -1,4 +1,4 @@
-"""Forward shock diagnostics on a synchronized spherical grid."""
+"""Forward shock diagnostics on a synchronized radial grid."""
 
 from typing import NamedTuple
 
@@ -21,7 +21,7 @@ class Shock(NamedTuple):
     J: float
 
 
-def find_shock(x, q, rsrc, cooling):
+def find_shock(x, q, rsrc, cooling, *, geometry=None):
     """Find the main jump in the outermost ambient shock. Return NaNs if absent.
 
     T_post samples the gas behind the jump. J and chi instead predict cooling
@@ -69,7 +69,7 @@ def find_shock(x, q, rsrc, cooling):
     # Conduction changes the gas just ahead. Report the inflow from where T varies more slowly than r^30.
     # If there is none (argmax gives 0) or the front is subsonic there, keep the gas next to the jump.
     # shortcut: this can skip the layer where the inflow cools, limit it to the conduction length if that mass matters.
-    level = abs(jnp.diff(jnp.log(T))) < 30*jnp.diff(jnp.log(centers(x)))
+    level = abs(jnp.diff(jnp.log(T))) < 30*jnp.diff(jnp.log(centers(x, geometry=geometry)))
     mach = (speed-v)/jnp.sqrt(GAMMA*T)
     a, b = (level & (jnp.arange(len(level)) >= pre[k])).argmax(), post[k]
     a = jnp.where((a >= pre[k]) & (mach[a] > 1), a, pre[k])

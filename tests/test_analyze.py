@@ -9,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from rincewind.diagnostics import cooling_masks, hot_inflow
+from rincewind.turbulence import Turbulence
 
 from study.analyze import analyze, clean, jump_check, read_case
 from study.benchmark import same_case
@@ -179,6 +180,45 @@ class Analysis(unittest.TestCase):
                            ("alpha", 1.e-16), ("t", np.array([0., 1., 2.1]))):
             np.savez(path, **dict(data, **{key: value}))
             self.assertFalse(same_case(reference, read_case(path)), key)
+
+    def test_match_turbulence_and_scale_only_active_mesh_targets(self):
+        def save(name, n, shell, model, *, wind=True, fit=False):
+            run = dict(archive(n, wind), field_cells=0., cooling_cells=16., shell_cells=shell, outer_contact=fit,
+                       diffusivity=0., subcycle_enabled=False)
+            if model is not None:
+                values = model.parameters()
+                run.update(turbulence_names=model._fields[:len(values)], turbulence_parameters=values)
+            np.savez(self.root/name, **run)
+
+        local = Turbulence()
+        filtered = Turbulence(rt_scale=.003)
+        save("coarse", 256, 12, local)
+        save("control", 256, 0, local, wind=False)
+        save("no_mixing", 256, 0, None, wind=False)
+        save("other_control", 256, 0, filtered, wind=False)
+        save("fine", 512, 24, local)
+        save("other_mesh", 512, 12, local)
+        save("other_contact", 512, 24, local, fit=True)
+        save("other_model", 512, 24, filtered)
+        report = clean(analyze(self.root))
+        json.dumps(report, allow_nan=False)
+        self.assertEqual(report["skipped"], {})
+        rows = {s["file"]: s for s in report["runs"]}
+        self.assertEqual(rows["coarse.npz"]["pair"]["control"], "control.npz")
+        self.assertEqual(rows["other_model.npz"]["turbulence_rt_scale"], .003)
+        change, = report["differences"]
+        self.assertEqual((change["coarse"], change["fine"]), ("coarse.npz", "fine.npz"))
+
+    def test_skip_unrecognized_turbulence(self):
+        run = archive(16, True)
+        model = Turbulence()
+        np.savez(self.root/"missing", **run, turbulent_mach2=np.zeros((3, 16)))
+        np.savez(self.root/"reordered", **run, turbulence_parameters=model,
+                 turbulence_names=model._fields[::-1])
+        report = analyze(self.root)
+        self.assertFalse(report["runs"])
+        for name in ("missing.npz", "reordered.npz"):
+            self.assertIn("turbulence coefficient", report["skipped"][name])
 
     def test_incomplete_or_mismatched(self):
         np.savez(self.root/"wind.npz", **archive(256, True))

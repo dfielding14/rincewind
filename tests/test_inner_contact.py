@@ -171,3 +171,12 @@ class ShellContacts(unittest.TestCase):
         for options in (dict(inner_contact=True), dict(outer_contact=True, inner_contact=-1)):
             with self.assertRaisesRegex(ValueError, "inner_contact"):
                 wind.simulate(n=64, turbulence=True, shell_cells=12, **options)
+
+    def test_restrict_stage_fit_to_spherical_single_phase_winds(self):
+        from rincewind.clouds import Clouds
+        from rincewind.geometry import Flared
+
+        options = dict(n=64, turbulence=True, shell_cells=12, outer_contact=True, inner_contact=True)
+        for extra in (dict(clouds=Clouds(1., 1., 1., .01)), dict(geometry=Flared(.04, 1.))):
+            with self.assertRaisesRegex(ValueError, "inner_contact"):
+                wind.simulate(**options, **extra)

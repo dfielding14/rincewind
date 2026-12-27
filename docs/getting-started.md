@@ -12,10 +12,10 @@ Use a terminal with [uv](https://docs.astral.sh/uv/). If you already have a chec
 git clone https://github.com/dfielding14/rincewind.git
 cd rincewind
 uv venv --python 3.12
-uv pip install --python .venv/bin/python -e . matplotlib
+uv pip install --python .venv/bin/python -e . git+https://github.com/dfielding14/dbfplot.git
 ```
 
-Rincewind requires Python 3.11 or newer. The editable install lets you change the code and rerun it from the same directory. The examples work on a CPU. See [running on a GPU](running.md#before-a-long-gpu-run) for a separate installation.
+Rincewind requires Python 3.11 or newer. The editable install lets you change the code and rerun it from the same directory. The examples work on a CPU. Where the manual uses `python`, run `.venv/bin/python` or activate this environment with `source .venv/bin/activate`. See [running on a GPU](running.md#before-a-long-gpu-run) for a separate installation.
 
 ## Drive a wind into uniform gas
 
@@ -42,7 +42,7 @@ $$
 =\frac{\gamma+1}{\gamma-1}=4.
 $$
 
-At $t=0.05$ the peak density outside the source is $3.95$. Farther downstream, the gas radiates while the hot bubble presses on it. At nearly constant pressure, $P=\rho T$ implies $\rho\propto T^{-1}$. Cooling by a factor of 100 can therefore raise the density from $4\rho_0$ to $400\rho_0$. By $t=0.20$ the peak has reached $424\rho_0$.
+At $t=0.05$ the peak density outside the source is $3.95$. Farther downstream, the gas radiates while the hot bubble presses on it. At nearly constant pressure, $P=\rho T$ implies $\rho\propto T^{-1}$. Cooling by a factor of 100 can therefore raise the density from $4\rho_0$ to $400\rho_0$. By $t=0.20$ the peak is about $420\rho_0$.
 
 The narrow peak is easiest to see in the right column. Zero on the horizontal axis marks the **contact**, where half the mass is wind material. The dashed line marks the outer edge of compressed ambient gas. We use that edge as an estimate of the shock radius here. With parcel tracking enabled, the [shock diagnostic](outputs.md#identify-the-forward-shock) also checks the velocity and pressure jumps.
 
@@ -69,7 +69,7 @@ print("Width / shock radius", width / x[shock])
 PY
 ```
 
-The [shell finder](../rincewind/mesh.py) starts at the densest cold swept gas and follows neighboring cells with $\rho>4.1\rho_0$ and $T<1.5T_{\mathrm{cut}}$. It finds 12 cells between $r=0.61403$ and $0.61589$. The outer edge of the compressed gas is at $r=0.61631$. The resulting ratio is $0.00303$. A uniform grid of 128 cells over the same domain would have $\Delta r=(3-0.01)/128=0.0234$, more than ten times the width of this shell.
+The [shell finder](../rincewind/mesh.py) starts at the densest cold swept gas and follows neighboring cells with $\rho>4.1\rho_0$ and $T<1.5T_{\mathrm{cut}}$. It finds 12 cells between $r=0.61403$ and $0.61589$. The outer edge of the compressed gas is at $r=0.61631$. The resulting ratio is about $0.0030$. A uniform grid of 128 cells over the same domain would have $\Delta r=(3-0.01)/128=0.0234$, more than ten times the width of this shell.
 
 > **The density jump and the shell width measure different stages of the flow.** The shock compresses the gas by a factor of four. Radiation allows it to compress much further downstream. Even with 12 cells across the cold gas, we still need to [check the resolution](validation.md) of the much thinner regions where it loses energy.
 

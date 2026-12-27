@@ -5,6 +5,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from rincewind.geometry import from_run
 from rincewind.mesh import shell_bounds
 from rincewind.radial import centers
 from .resolution import _background
@@ -14,14 +15,15 @@ def shell_history(w):
     """Return the density proxy and masses of shell labels with and without a known jump."""
     x, t, q = w["edges"], w["t"], w["q"]
     rsrc, cut = float(w["rsrc"]), w["cooling"][0, 0]
+    geometry = from_run(w)
     _, grid, initial = _background(x[0, 0], x[0, -1], float(w["vc"]), float(w["sonic"]),
-                                   tuple(w["cooling"].ravel()))
+                                   tuple(w["cooling"].ravel()), geometry)
     dm = np.diff(w["parcel_edges"])/float(w["inflow"])
     hit, radii = w["parcel_t_shock"], w["parcel_r"]
     proxy = np.full_like(t, np.nan)
     recorded, unknown = np.zeros((2, len(t)))
     for k, (time, face, state, r) in enumerate(zip(t, x, q, radii)):
-        ref = np.interp(np.log(centers(face)), grid, initial)
+        ref = np.interp(np.log(centers(face, geometry)), grid, initial)
         _, a, b, s = shell_bounds(state, ref, cut, np.searchsorted(face, rsrc), xp=np)
         if 0 < s < len(state):
             proxy[k] = face[s]

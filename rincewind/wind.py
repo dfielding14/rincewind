@@ -1,4 +1,4 @@
-"""A continuously driven spherical wind bubble on a moving mesh."""
+"""A continuously driven radial wind bubble on a moving mesh."""
 
 import argparse
 from contextlib import ExitStack
@@ -11,8 +11,9 @@ import numpy as np
 
 from . import budgets
 from .advance import THERMAL_LIMIT, State, timestepper
-from .checkpoint import load, lock, save
+from .checkpoint import check_clouds, load, lock, save
 from .cli import common_options, run_and_save
+from .geometry import Flared, Fluted, Tabulated, add_options, describe, parse_options
 from .history import BATCH, COLUMNS, history_file
 from .inflow import reservoir, sonic_flow
 from .mesh import grid, redistribute, stationary, tracer_contact
@@ -20,7 +21,7 @@ from .parcels import parcel_data, tracker
 from .physics import GAMMA, Cooling, Transport, potential
 from .radial import centers, primitives, volumes
 from .riemann import conserved
-from .turbulence import diagnostics as turbulent_diagnostics, model_for
+from .turbulence import initial as turbulent_initial, model_for, snapshot as turbulent_snapshot
 
 
 def density_reference(profile, rin, rout):
@@ -35,11 +36,11 @@ def density_reference(profile, rin, rout):
     return reference
 
 
-def initial_state(x, q, gravity, rsrc, mdot, pdot, power):
+def initial_state(x, q, gravity, rsrc, mdot, pdot, power, *, geometry=None):
     """Shell integrals of mass, momentum, total energy and wind mass."""
     n = len(q)
-    volume = volumes(x)
-    r = centers(x)
+    volume = volumes(x, geometry)
+    r = centers(x, geometry)
     phi = potential(r, *gravity)
     gas = conserved(jnp.asarray(q), GAMMA)
     gas = gas.at[:, 2].add(gas[:, 0]*phi)
@@ -71,14 +72,17 @@ def heat_transport(conductivity, diffusivity, spitzer, saturation):
 def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rho0=1., p0=.0025,
              cooling=Cooling.power_law(3., 0., .0025), conductivity=0.,
              diffusivity=0., spitzer=0., saturation=0., turbulence=None,
-             rin=.01, rsrc=.04, rout=3., n=256, end=1., frames=50, cfl=.35, history=None,
+             rin=.01, rsrc=.04, rout=3., geometry=None, n=256, end=1., frames=50, cfl=.35, history=None,
              field_cells=0., cooling_cells=16., inflow_cells=0., precursor_cells=0, shell_cells=0.,
              outer_contact=False, inner_contact=False, material_shell=False,
              perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
-             checkpoint=None, checkpoint_minutes=np.inf, _refinement=None):
+             checkpoint=None, checkpoint_minutes=np.inf, _refinement=None,
+             clouds=None, cold_profile=None):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
+    By default the cells are spherical. A Flared, Fluted or Tabulated geometry
+    prescribes a stationary tube. Injection rates are totals within the tube.
     Use rho0 and p0 for static gas, or sonic for a gravitational cooling flow.
     Set all injection rates to zero for a wind-off control. Optional perturb(r, q)
     returns perturbed (rho, radial velocity, pressure) after building the steady state.
@@ -101,8 +105,27 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     checkpoint is a folder from checkpoint.claim(). Outputs already saved there are
     read instead of computed. bubble() claims the folder for you. checkpoint_minutes
     also saves between outputs, once this much time has passed since the last save.
+    clouds=rincewind.clouds.Clouds(...) enables two-way coupling on one clock.
+    cold_profile(r) optionally supplies (mean cold density, velocity) per shell.
     """
     off = mdot == pdot == power == 0
+    if clouds is not None:
+        from . import multiphase
+        if not isinstance(clouds, multiphase.Clouds):
+            raise TypeError("clouds must be a rincewind.clouds.Clouds model")
+        if parcel_edges is not None or history is not None:
+            raise ValueError("clouds cannot use parcel tracking or step history")
+        if checkpoint is not None and cold_profile is not None:
+            raise ValueError("Cannot serialize cold_profile for a checkpoint")
+        if clouds.mdot and not rin <= clouds.launch_inner*rsrc < clouds.launch_outer*rsrc <= rout:
+            raise ValueError("Cloud launch annulus must be inside the domain")
+        if clouds.mdot and any(c.launch_inner*rsrc >= c.launch_outer*rsrc for c in clouds.classes()):
+            raise ValueError("A cloud launch annulus has zero width at this source radius")
+        subcycle_enabled = False
+    elif cold_profile is not None:
+        raise ValueError("cold_profile requires a clouds model")
+    if checkpoint is not None:
+        check_clouds(checkpoint, clouds)
     if moving_budgets and off:
         raise ValueError("Moving budgets require a powered wind")
     face_budgets = face_budgets or moving_budgets
@@ -128,10 +151,14 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         raise ValueError("outer_contact must be a boolean")
     if not isinstance(inner_contact, (bool, np.bool_)):
         raise ValueError("inner_contact must be a boolean")
+    if inner_contact and (geometry is not None or clouds is not None):
+        raise ValueError("inner_contact requires a spherical single-phase wind")
     if inner_contact and not outer_contact:
         raise ValueError("inner_contact requires outer_contact")
     if not isinstance(material_shell, (bool, np.bool_)):
         raise ValueError("material_shell must be a boolean")
+    if material_shell and (geometry is not None or clouds is not None):
+        raise ValueError("material_shell requires a spherical single-phase wind")
     if material_shell and (outer_contact or shell_cells < 4 or inflow_cells or transport is not None):
         raise ValueError("material_shell needs shell_cells >= 4, no contact fits, inflow refinement or conduction")
     if outer_contact and (shell_cells < 4 or inflow_cells or transport is not None):
@@ -155,11 +182,15 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if not 0 <= inflow_cells < np.inf or (inflow_cells and sonic is None):
         raise ValueError("inflow_cells requires a cooling flow and a nonnegative finite target")
 
+    if geometry is not None:
+        if not isinstance(geometry, (Flared, Fluted, Tabulated)) or geometry.R != rsrc:
+            raise ValueError("Use a Flared, Fluted or Tabulated geometry with R equal to rsrc")
+    tube = {} if geometry is None else dict(geometry=geometry)
     if sonic is None:
         profile, inflow, vc = None, 0., 0.
         reference = rho0
     else:
-        profile, inflow = sonic_flow(rin, rout, vc, sonic, cooling)
+        profile, inflow = sonic_flow(rin, rout, vc, sonic, cooling, **tube)
         reference = density_reference(profile, rin, rout)
 
     x, rc, focus = grid(n, rin, rsrc, rout, profile, cooling, inflow_cells, fixed, off,
@@ -169,45 +200,46 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     launch_radius = x[n//2]
     if _refinement is not None:
         x = jnp.asarray(_refinement.edges)
-    r = np.asarray(centers(x))
+    r = np.asarray(centers(x, geometry))
     q = profile(r) if profile else np.tile([rho0, 0., p0], (n, 1))
-    boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off) if profile else None
+    boundary = reservoir(profile, x, q, vc, inflow, cooling, stationary=off, **tube) if profile else None
     if perturb is not None:
         q = perturb(r, q.copy())
 
     gravity = (vc, rout)
-    state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power)
+    state, src = initial_state(x, q, gravity, rsrc, mdot, pdot, power, geometry=geometry)
     if model is not None:
-        # New wind and the inflow reservoir supply zero variance and length.
-        mass = state.U[:, 0]
-        scalars = [mass*model.initial_mach**2]
-        if model.length_growth:
-            initial = np.clip(model.initial_mach, model.length_min, model.length_max) if model.initial_mach else 0.
-            scalars.append(mass*r*initial)
-        state = state._replace(U=jnp.column_stack((state.U, *scalars)), out=jnp.zeros(4+len(scalars)))
-        src = jnp.pad(src, ((0, 0), (0, len(scalars))))
-        diagnose = jax.jit(turbulent_diagnostics, static_argnames=("model", "cooling"))
+        state, src = turbulent_initial(state, src, r, model)
     if moving_budgets:
         start = int(jnp.count_nonzero(src[:, 0]))
-        state = state._replace(moving=budgets.initial(x, state.U, start, gravity, cooling, reference))
+        state = state._replace(moving=budgets.initial(x, state.U[:, :4], start, gravity, cooling, reference, geometry=geometry))
     if face_budgets:
         state = state._replace(budgets=jnp.zeros((1 if off else 2, 4)))
     motion = stationary if off or fixed else redistribute(
         x, rsrc, cooling, transport, reference, field_cells, cooling_cells, focus,
         precursor_cells=precursor_cells, launch_radius=launch_radius, shell_target=shell_cells,
-        outer_contact=outer_contact, inner_contact=inner_contact, material_shell=material_shell, gravity=gravity)
+        outer_contact=outer_contact, inner_contact=inner_contact, material_shell=material_shell, gravity=gravity,
+        geometry=geometry)
     if outer_contact or material_shell:
         fitted_face = jax.jit(lambda t, x, q: motion(t, x, q, fitted_face=True))
     width = n//2 if field_cells else n//3
     vmax = 0. if off else np.sqrt(2*power/mdot)
     observe = None
     if parcel_edges is not None:
-        initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling)
+        initial, observe = tracker(parcel_edges, state, rsrc, gravity, cooling, geometry=geometry)
         state = state._replace(track=initial)
+    if clouds is not None:
+        state = multiphase.initial(state, gravity, clouds, cold_profile, geometry=geometry)
     if _refinement is not None:
-        state = _refinement.restore(state, gravity, observe)
-    step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
-                       subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit, turbulence=model)
+        state = _refinement.restore(state, gravity, observe, **tube)
+    if clouds is None:
+        step = timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl, reference, width, observe,
+                           subcycle_enabled=subcycle_enabled, thermal_limit=thermal_limit,
+                           geometry=geometry, turbulence=model)
+    else:
+        step = multiphase.timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl,
+                                      rsrc, clouds, thermal_limit, reference=reference,
+                                      geometry=geometry, turbulence=model)
     # Round away the last digits, so that a longer run passes through the same output times.
     times = np.array([float(f"{t:.12g}") for t in np.linspace(float(state.t), end, frames+1)])
     times[0] = float(state.t)
@@ -218,17 +250,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                                     parent=_refinement, material_shell=material_shell):
         if progress is not None:
             progress(float(state.t), int(state.steps), seconds)
-        q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity))
-        snapshot = dict(edges=state.x, q=q, U=state.U[:, :4], shell_radiated=state.rad,
-                        outward=state.out[:4], force=state.force, steps=state.steps,
-                        substeps=state.substeps, retries=state.retries,
-                        contact=tracer_contact(state.x, q[:, 3]), advance_seconds=seconds)
-        if face_budgets:
-            snapshot["inner_flux"] = state.budgets[0]
-            if not off:
-                snapshot["launch_flux"] = state.budgets[1]
-        if moving_budgets:
-            snapshot.update(budgets.snapshot(state.moving, state.x, state.U[:, :4], vc, rout))
+        snapshot = gas_snapshot(state, gravity, geometry, seconds)
+        q = snapshot["q"]
         if material_shell:
             snapshot["material_shell_faces"] = np.asarray(fitted_face(state.t, state.x, q))
         if outer_contact:
@@ -238,19 +261,17 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 snapshot["inner_contact_face"] = int(inner_face)
             snapshot["outer_contact_face"] = int(face)
         if model is not None:
-            rho, v, p, wind = q.T
-            X = state.U[:, 4]/state.U[:, 0]
-            L = state.U[:, 5]/state.U[:, 0] if model.length_growth else None
-            snapshot.update(jax.device_get(diagnose(p/rho, rho, v, X, state.x, centers(state.x), model, wind,
-                                                   L, cooling if model.entrainment else None)))
-            snapshot["turbulent_outward"] = state.out[4]
-            if model.length_growth:
-                snapshot["turbulent_length_outward"] = state.out[5]
+            snapshot.update(turbulent_snapshot(state, q, model, cooling, geometry))
+        if clouds is not None:
+            snapshot.update(multiphase.snapshot(state, q, clouds))
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
     src = src[:, :4]
     result = snapshot_data(times, snapshots, src, cfl, seconds, state.peaks)
+    result.update(describe(geometry))
+    if clouds is not None:
+        multiphase.budgets(result, clouds)
     result.update(thermal_limit=thermal_limit, subcycle_enabled=subcycle_enabled)
     if outer_contact:
         result["outer_contact"] = True
@@ -265,7 +286,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     if _refinement is not None:
         result.update(parent_n=_refinement.origin["n"], parent_sha256=_refinement.origin["sha256"])
     if observe:
-        result.update(parcel_data(parcel_edges, samples, state.track, crossings))
+        result.update(parcel_data(parcel_edges, samples, state.track, crossings, geometry=geometry))
     curve = np.empty((0, 2)) if cooling is None else np.column_stack((cooling.T, cooling.rate))
     return dict(fixed=off or fixed, p0=p0, diffusivity=diffusivity, spitzer=spitzer, saturation=saturation,
                 field_cells=field_cells, cooling_cells=cooling_cells, inflow_cells=inflow_cells,
@@ -360,10 +381,31 @@ def integrate(times, state, step, history, crossings, checkpoint, minutes, *, pa
             if i:
                 seconds += perf_counter()-start
             if host.t != stop:
+                if hasattr(host, "C"):
+                    raise FloatingPointError(
+                        f"Could not find a physical coupled step at t={host.t:.9g}. "
+                        "Check thermal limits and cloud rates. Gross mass and count rates must "
+                        "be finite and nonnegative, and drag must damp the slip.")
                 raise FloatingPointError(f"Could not find a physical step satisfying thermal limits at t={host.t:.9g}")
             if checkpoint is not None:
                 save(checkpoint, i, stop, host, seconds, crossings[drained:])
             yield host, seconds
+
+
+def gas_snapshot(state, gravity, geometry, seconds):
+    """Diffuse gas fields and cumulative fluxes on the current mesh."""
+    q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
+    gas = dict(edges=state.x, q=q, U=state.U[:, :4], shell_radiated=state.rad,
+               outward=state.out[:4], force=state.force, steps=state.steps,
+               substeps=state.substeps, retries=state.retries, advance_seconds=seconds,
+               contact=tracer_contact(state.x, q[:, 3], geometry=geometry))
+    if state.budgets is not None:
+        gas["inner_flux"] = state.budgets[0]
+        if len(state.budgets) == 2:  # A control has only the inner boundary.
+            gas["launch_flux"] = state.budgets[1]
+    if state.moving is not None:
+        gas.update(budgets.snapshot(state.moving, state.x, gas["U"], *gravity, geometry=geometry))
+    return gas
 
 
 def snapshot_data(times, rows, src, cfl, seconds, peaks):
@@ -385,14 +427,21 @@ if __name__ == "__main__":
     parser.add_argument("--power", type=float, help="Injected kinetic plus thermal power")
     parser.add_argument("--sonic", type=float, help="Sonic radius of the steady cooling flow")
     parser.add_argument("--no-wind", action="store_true", help="Turn off injection and hold the grid fixed")
-    for key in ("vc", "rho0", "p0", "rin", "rsrc", "rout"):
-        parser.add_argument("--"+key, type=float)
+    parser.add_argument("--vc", type=float, help="Circular speed with --sonic (default 1)")
+    parser.add_argument("--rho0", type=float, help="Uniform ambient density (default 1)")
+    parser.add_argument("--p0", type=float, help="Uniform ambient pressure (default 0.0025)")
+    parser.add_argument("--rin", type=float, help="Inner boundary radius (default 0.01)")
+    parser.add_argument("--rsrc", type=float, help="Outer radius of the hot source (default 0.04)")
+    parser.add_argument("--rout", type=float, help="Outer boundary radius (default 3)")
+    add_options(parser)
     common_options(parser)
-    parser.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")
-    parser.add_argument("--exponent", type=float, default=0.)
-    parser.add_argument("--cutoff", type=float, default=.0025)
-    parser.add_argument("--table", type=Path, help="Two whitespace-separated columns T and Lambda")
+    loss = parser.add_argument_group("radiative cooling")
+    loss.add_argument("--amplitude", type=float, default=3., help="Power law normalization, zero disables cooling")
+    loss.add_argument("--exponent", type=float, default=0., help="Temperature exponent (default 0)")
+    loss.add_argument("--cutoff", type=float, default=.0025, help="Lower temperature cutoff (default 0.0025)")
+    loss.add_argument("--table", type=Path, help="Two columns T and Lambda, overrides the power law")
     args = vars(parser.parse_args())
+    parse_options(args, args.get("rsrc", .04))
     table = args.pop("table", None)
     amp, index, cutoff = args.pop("amplitude"), args.pop("exponent"), args.pop("cutoff")
     cooling = Cooling(*np.loadtxt(table, unpack=True)) if table else (

@@ -29,7 +29,7 @@ class Moving(NamedTuple):
     unfed: jax.Array
 
 
-def locate(x, q, start, cooling, reference):
+def locate(x, q, start, cooling, reference, *, geometry=None):
     """Use the shell selected by the mesh, plus its contiguous hot wind side."""
     i = jnp.arange(len(q))
     rho, v, p, wind = q.T
@@ -37,7 +37,7 @@ def locate(x, q, start, cooling, reference):
     contact = jnp.where(tracer & (i[:-1] >= start), i[:-1]+1, start).max()
     if cooling is None:
         return jnp.stack((start, start, start, start, contact)), jnp.array(False)
-    ambient = reference(centers(x)) if callable(reference) else reference
+    ambient = reference(centers(x, geometry=geometry)) if callable(reference) else reference
     _, a, b, _ = shell_bounds(q, ambient, cooling.cutoff, start)
     # Collapse missing regions to zero width. Keep a contact even with no shell.
     present = b > a
@@ -49,18 +49,19 @@ def locate(x, q, start, cooling, reference):
     return jnp.stack((start, inner, a, b, contact)), fed
 
 
-def initial(x, U, start, gravity, cooling, reference):
-    faces, _ = locate(x, primitives(U, x, gravity), start, cooling, reference)
+def initial(x, U, start, gravity, cooling, reference, *, geometry=None):
+    q = primitives(U, x, gravity, geometry=geometry)
+    faces, _ = locate(x, q, start, cooling, reference, geometry=geometry)
     n = len(FACES)
     return Moving(faces, jnp.zeros((n, 8)), jnp.zeros((n, 6)), jnp.zeros(n),
                   jnp.zeros(len(REGIONS), dtype=int), jnp.array(0))
 
 
-def reclassify(old, new, x, U, gravity):
+def reclassify(old, new, x, U, gravity, *, geometry=None):
     """Outward transfer due only to a change in the face index at fixed time."""
     mass, mom, total, wind = U.T
     kinetic = .5*mom**2/mass
-    phi = mass*potential(centers(x), *gravity)
+    phi = mass*potential(centers(x, geometry=geometry), *gravity)
     pv = (GAMMA-1)*(total-kinetic-phi)
     # An advancing cut adds cells to its interior. Positive work P dV
     # cancels the pressure contribution in the inward enthalpy transfer.
@@ -70,12 +71,13 @@ def reclassify(old, new, x, U, gravity):
     return sign @ parts
 
 
-def advance(previous, x, U, losses, measured, start, gravity, cooling, reference):
+def advance(previous, x, U, losses, measured, start, gravity, cooling, reference, *, geometry=None):
     """Update once per accepted synchronization, after reflux and before output."""
     old = previous.faces
-    faces, fed = locate(x, primitives(U, x, gravity), start, cooling, reference)
+    q = primitives(U, x, gravity, geometry=geometry)
+    faces, fed = locate(x, q, start, cooling, reference, geometry=geometry)
     sweep = jax.lax.cond(jnp.any(faces != old),
-                         lambda: previous.sweep + reclassify(old, faces, x, U, gravity),
+                         lambda: previous.sweep + reclassify(old, faces, x, U, gravity, geometry=geometry),
                          lambda: previous.sweep)
     i = jnp.arange(len(U))
     radiated = jnp.where((i >= start) & (i < old[:, None]), losses, 0.).sum(1)
@@ -91,11 +93,11 @@ def advance(previous, x, U, losses, measured, start, gravity, cooling, reference
                   previous.resets+resets, previous.unfed+~fed)
 
 
-def snapshot(moving, x, U, vc, rout):
+def snapshot(moving, x, U, vc, rout, *, geometry=None):
     """Host-side inventories from the source to each face, independent of fluxes."""
     mass, mom, total, wind = U.T
     kinetic = .5*mom**2/mass
-    phi = mass*vc**2*(np.log(centers(x)/rout)-1.)
+    phi = mass*vc**2*(np.log(centers(x, geometry=geometry)/rout)-1.)
     cells = np.column_stack((mass, wind, total, total-kinetic-phi, kinetic, phi))
     start = moving.faces[0]
     content = np.array([cells[start:end].sum(0) for end in moving.faces])
@@ -122,6 +124,11 @@ def check_budgets(run):
     residual -= (launch-launch[0])[:, None, :]
     rad = run["moving_radiated"]
     residual[..., 2] += rad-rad[0]
+    if "moving_hot_exchange" in run:
+        # These inventories cover diffuse gas. Its signed cloud source
+        # already includes the energy lost to mixing radiation.
+        source = run["moving_hot_exchange"][..., [0, 3, 2]]
+        residual -= source-source[0]
     duration = run["t"][-1]-run["t"][0]
     mdot, _, power = run["injection"]
     scale = duration*np.array([mdot, mdot, power])
@@ -143,6 +150,8 @@ def region_budget(run, region):
     inner minus outer. Ignore intervals with persistent=False when interpreting
     mass exchange. The hot wind retention proxy also needs a reverse shock,
     near pressure support and force balance. See docs/outputs.md.
+    With clouds, hot_exchange adds a signed diffuse-gas source in U order
+    (mass, momentum, energy, wind mass). It includes mixing radiation.
     """
     a, b = REGIONS[region]
     dt = np.diff(run["t"])
@@ -170,9 +179,14 @@ def region_budget(run, region):
     data = dict(dt=dt, persistent=persistent, inner=inner, outer=outer, radiated=loss,
                 mass=mass, wind=wind, ambient=mass-wind, energy=energy, thermal=thermal,
                 kinetic=kinetic, potential=phi)
+    if "moving_hot_exchange" in run:
+        source = run["moving_hot_exchange"]
+        data["hot_exchange"] = np.diff(source[:, b]-source[:, a], axis=0)
     if region == "hot":
         fed = np.diff(run["moving_unfed"]) == 0
         supplied = inner["energy"]-outer["energy"]-loss-kinetic-phi+outer["work"]
+        if "hot_exchange" in data:
+            supplied += data["hot_exchange"][:, 2]
         data["fed"] = fed
         data["retention_proxy"] = np.where(persistent & fed, supplied/(dt*run["injection"][2]), np.nan)
     return data
