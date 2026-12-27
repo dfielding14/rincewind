@@ -34,7 +34,10 @@ def reference(xi):
                 grow*(enthalpy-.015+k+.5*w**2)]
 
     initial = [.1, 1., .9] + [0.]*8
-    return solve_ivp(rhs, [0., 100.], initial, rtol=2.e-11, atol=1.e-14).y[:, -1]
+    sol = solve_ivp(rhs, [0., 100.], initial, rtol=2.e-11, atol=1.e-14)
+    if not sol.success:
+        raise RuntimeError(sol.message)
+    return sol.y[:, -1]
 
 
 class CloudFeedback(unittest.TestCase):
@@ -82,14 +85,14 @@ class CloudFeedback(unittest.TestCase):
         gas = jnp.array([[1., 0., .9, 1.]])
         m, v = .1*jnp.array(sizes.weights), jnp.array([-1., 1., 0.])
         cold = jnp.column_stack((m, m*v, m*(.015+.5*v**2), 0.*m, m/jnp.array(sizes.masses)))
-        for b in (0., .5):
+        masses = []
+        for b, n in ((0., 128), (.5, 128), (.5, 256)):
             h, c, _, ledger, _ = evolve(model, Wake(entrainment=b), gas, cold[:, None],
-                                         jnp.zeros((1, 2)), volume, 1., 10., 128)
+                                         jnp.zeros((1, 2)), volume, 1., 10., n)
             np.testing.assert_allclose(h[..., 1], 0., atol=1.e-15)
             np.testing.assert_allclose(c[:, 2, :, 1], 0., atol=1.e-15)
             self.assertGreater(float(ledger.wake_energy.sum()), 0.)
-            active = c[-1, 2, 0, 0]/m[2]
-            if b:
-                self.assertGreater(active, 1.2)
-            else:
-                self.assertAlmostEqual(float(active), 1.)
+            masses.append(float(c[-1, 2, 0, 0]/m[2]))
+        self.assertAlmostEqual(masses[0], 1., delta=1.e-10)
+        self.assertGreater(masses[2], 1.4)
+        self.assertAlmostEqual(masses[1], masses[2], delta=1.e-4)

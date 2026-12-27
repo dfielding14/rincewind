@@ -69,11 +69,15 @@ def trace_mass(xi, t):
     B = 4*.5*40.**(2./3.)/(3*1.25*10.)
 
     def rhs(logF, y):
-        x = np.asarray(xi)*np.exp(logF)*y
+        x = np.asarray(xi)*np.exp(logF)*np.maximum(y, 0.)
         return B*(np.minimum(x**.5, x**.25)-1.)
 
     s = np.log1p(t)
     sol = solve_ivp(rhs, (0., s[-1]), np.ones(len(xi)), t_eval=s, rtol=1.e-10, atol=1.e-12)
+    if not sol.success:
+        raise RuntimeError(sol.message)
+    if np.any(sol.y <= .01**(2./9.)) or np.any(sol.y > 40.**(2./3.)):
+        raise ValueError("Trace limit ends at destruction or when the cloud outgrows the eddy")
     return sol.y.T**4.5
 
 
