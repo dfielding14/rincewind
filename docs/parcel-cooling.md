@@ -41,6 +41,11 @@ $$
 
 With binary collisions at fixed composition and temperature, cooling time scales as $1/P_{\rm hot}$. Cloud density scales as confining pressure. Scaling both pressures together leaves this critical column unchanged. The same symmetry holds for evolving ions when every photoionizing flux scales with pressure and the mixture is optically thin. Changing the shielding, collisional de-excitation or the ratio of turbulent to thermal pressure can break the symmetry. Surface area cancels out of the instantaneous threshold but affects later acceleration and stirring.
 
+Growth alone is insufficient if such large clouds cannot support
+themselves. [Compare the column for growth with the threshold for
+self-gravity](cloud-survival.md). This gives a pressure-dependent
+interval of permitted cloud sizes.
+
 ## What happens inside a wind step?
 
 The diffuse gas and each cloud layer can evolve their own ions and dust. The unresolved parcel follows a cheaper [collisional equilibrium table](../rincewind/radhydro/capture.py). It has the elemental gas abundances of the mixture. Write $h=\gamma P/[(\gamma-1)\rho]$ for thermal enthalpy. The starting specific energy is
@@ -96,4 +101,6 @@ population = dust.GrainState(weights @ phase["dust_mass"][i, [0, j]],
                              weights @ phase["grain_count"][i, [0, j]])
 ```
 
-The grain sizes and abundances are frozen in this diagnostic. They affect gas heating and cooling. The returned emission includes IR from the grains. The input flux is held fixed and photons emitted by the parcel leave freely. Repeat with a different stopping temperature to distinguish joining a warm skin from reaching the core temperature. Check that the local pressure and illumination change slowly over the inferred cooling time.
+By default the grain sizes and abundances are frozen. Add `sputter=True` to evolve thermal erosion. Each initial grain population shrinks at the local rate until its radius vanishes. Newly released atoms begin in the neutral stage. Check `history["dust_mass"]` and `history["grain_count"]`, both per initial gram of mixture. The thermal and ionization histories respond to the changing opacity, cooling and gas composition. There is no growth, relative drift or redistribution among size bins in this calculation.
+
+The returned emission includes IR from the grains. The input flux is held fixed and photons emitted by the parcel leave freely. Repeat with a different stopping temperature to distinguish joining a warm skin from reaching the core temperature. Check that the local pressure and illumination change slowly over the inferred cooling time.

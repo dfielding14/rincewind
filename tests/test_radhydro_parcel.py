@@ -62,3 +62,23 @@ class ParcelTests(unittest.TestCase):
         q = parcel.follow(net, self.P, (1.e5, ions), **opts)
         self.assertGreater(q["emitted"][-1], 0.)
         assert_allclose(q["enthalpy"]+q["emitted"], q["enthalpy"][0])
+
+    def test_sputtering_returns_each_element_to_the_gas(self):
+        from dust_inputs import plasma
+        from rincewind import dust
+
+        net = plasma()
+        model = dust.mixture(net, sizes=2, cooling=0.)
+        neutral = (net.electrons == 0.).astype(float)
+        ions, grains = dust.seed(model, net, neutral)
+        P = 1.e7*K_B
+        q = parcel.follow(net, P, (5.e6, ions), target=1.e4, limit=3.e13,
+                          grains=(model, grains), sputter=True)
+        self.assertFalse(q["hit"])
+        self.assertTrue(np.all(q["dust_mass"][-1] == 0.))
+        self.assertTrue(np.all(q["grain_count"][-1] == 0.))
+        assert_allclose(q["ions"][-1], neutral, rtol=1.e-12, atol=1.e-14)
+        solids = q["dust_mass"] @ model.nuclei / net.nuclei
+        assert_allclose(q["ions"] @ net.members + solids, 1., atol=1.e-12)
+        assert_allclose(q["enthalpy"]+q["emitted"], q["enthalpy"][0])
+        self.assertLess(q["temperature"][-1], q["temperature"][0])

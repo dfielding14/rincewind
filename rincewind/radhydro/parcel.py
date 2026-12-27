@@ -47,9 +47,29 @@ def blend(net, hot, cold, *, fraction=None, slip=0.):
     return Sample(float(h/_thermal(net, x)), x), float(f)
 
 
-def _rhs(y, net, P, light, h0, span, solid):
+def _erode(xp, net, model, initial, y):
+    """The last entries of y are radius lost in units of the initial radius."""
+    end = 3+len(net.weight)
+    left = xp.maximum(1.-y[..., end:], 0.)
+    mass = initial.mass*left**3
+    count = xp.where(mass > 0., initial.number, 0.)
+    # Atomic reactions conserve nuclei. Add liberated neutral atoms
+    # algebraically so the loss of the last grain conserves each element.
+    released = (initial.mass-mass) @ model.nuclei
+    fraction = released/xp.where(net.nuclei > 0., net.nuclei, 1.)
+    neutral = xp.where(net.electrons == 0., fraction[..., net.element], 0.)
+    return y[..., 3:end]+neutral, dust.GrainState(mass, count)
+
+
+def _rhs(y, net, P, light, h0, span, solid, erosion):
     """In units of the total integration span, with energies divided by h0."""
-    x = y[3:]
+    if erosion is None:
+        x = y[3:]
+    else:
+        model, initial, _ = solid
+        x, grains = _erode(jnp, net, model, initial, y)
+        power = dust.opacities(model, grains).absorption*light*net.photon
+        solid = model, grains, power
     h = h0*jnp.maximum(y[0], 1.e-12)
     T = h/_thermal(net, x)
     rho = CP*P/h
@@ -80,6 +100,9 @@ def _rhs(y, net, P, light, h0, span, solid):
         escaped += ir
         heat += added
     dE = jnp.stack((heat, absorbed, escaped))/h0
+    if erosion is not None:
+        speed = dust.sputtering(model, rho*net.nuclei[0], T)
+        dx = jnp.concatenate((dx, speed*erosion))
     return span*jnp.concatenate((dE, dx))
 
 
@@ -87,14 +110,16 @@ _rates = jax.jit(_rhs)
 _slopes = jax.jit(jax.jacfwd(_rhs))
 
 
-def follow(net, pressure, sample, *, target, limit, flux=0., grains=None, tol=1.e-6):
+def follow(net, pressure, sample, *, target, limit, flux=0., grains=None,
+           sputter=False, tol=1.e-6):
     """Integrate a single pressure-confined parcel until target [K] or limit [s].
 
     The cold boundary is absorbing. The mixture is transparent and sees a
-    constant scalar photon flux [cm⁻² s⁻¹ per group]. A depleted sample
-    keeps its initial solid composition. Pass (model, GrainState) per
-    gram as grains to include collisional cooling, IR and photoelectric
-    heating. This diagnostic has no self-light or dynamical feedback.
+    constant scalar photon flux [cm⁻² s⁻¹ per group]. Pass (model,
+    GrainState) per gram as grains for collisional cooling, IR and
+    photoelectric heating. With sputter=True, each grain population
+    erodes at its thermal rate, returning neutrals to the network.
+    This diagnostic has no self-light or dynamical feedback.
 
     Returns the temperature, density, ions, specific energies [erg/g]
     and a flag 'hit' for reaching target. SciPy's BDF integrator allows
@@ -115,9 +140,12 @@ def follow(net, pressure, sample, *, target, limit, flux=0., grains=None, tol=1.
     if not lo*(1.-1.e-12) <= target < start < hi:
         raise ValueError("Temperatures must lie inside the rate table in cooling order")
     h0 = start*_thermal(net, x)
-    solid = None
+    solid = erosion = None
+    initial = np.r_[1., 0., 0., x]
+    if sputter and grains is None:
+        raise ValueError("Sputtering requires grains")
     if grains is not None:
-        model, population = grains
+        model, population = jax.device_get(grains)
         if (not np.array_equal(model.photon, net.photon)
                 or any(np.shape(a) != model.size.shape or not np.isfinite(a).all()
                        or np.min(a) < 0. for a in population)):
@@ -127,7 +155,13 @@ def follow(net, pressure, sample, *, target, limit, flux=0., grains=None, tol=1.
             raise ValueError("Gas and grains must partition the same gram of material")
         power = dust.opacities(model, population).absorption*flux*net.photon
         solid = model, population, power
-    args = jax.device_put((net, pressure, flux, h0, limit, solid))
+        if sputter:
+            if np.any((population.mass > 0.) != (population.number > 0.)):
+                raise ValueError("Nonempty grain cohorts need both mass and number")
+            r = np.asarray(dust.radius(model, population))
+            erosion = np.divide(1., r, out=np.zeros_like(r), where=r > 0.)
+            initial = np.r_[initial, np.zeros_like(r)]
+    args = jax.device_put((net, pressure, flux, h0, limit, solid, erosion))
 
     def rhs(t, y):
         return np.asarray(_rates(y, *args))
@@ -135,22 +169,31 @@ def follow(net, pressure, sample, *, target, limit, flux=0., grains=None, tol=1.
     def jac(t, y):
         return np.asarray(_slopes(y, *args))
 
+    def composition(y):
+        return _erode(np, net, model, population, y)[0] if sputter else y[3:]
+
     def cold(t, y):
-        return h0*y[0]-target*_thermal(net, y[3:])
+        return h0*y[0]-target*_thermal(net, composition(y))
 
     def top(t, y):
-        return h0*y[0]-hi*_thermal(net, y[3:])
+        return h0*y[0]-hi*_thermal(net, composition(y))
 
     cold.terminal = top.terminal = True
-    result = solve_ivp(rhs, [0., 1.], np.r_[1., 0., 0., x], jac=jac, method="BDF",
+    result = solve_ivp(rhs, [0., 1.], initial, jac=jac, method="BDF",
                        rtol=tol, atol=tol*1.e-4, events=(cold, top))
     if not result.success or len(result.t_events[1]):
         raise ArithmeticError(result.message if not result.success else "Parcel too hot for rate table")
     conserved = x @ net.members
     x = result.y[3:].T
+    extra = {}
+    if sputter:
+        x, remaining = _erode(np, net, model, population, result.y.T)
+        liberated = (population.mass-remaining.mass) @ model.nuclei
+        conserved = conserved + liberated/np.where(net.nuclei > 0., net.nuclei, 1.)
+        extra = dict(dust_mass=remaining.mass, grain_count=remaining.number)
     if x.min() < -tol or np.max(abs(x @ net.members-conserved)) > tol:
         raise ArithmeticError("Charge populations left their physical range. Reduce tol")
     h, absorbed, emitted = h0*result.y[:3]
     return dict(time=limit*result.t, ions=x, temperature=h/_thermal(net, x),
                 density=pressure*CP/h, enthalpy=h, binding=x @ net.binding,
-                absorbed=absorbed, emitted=emitted, hit=bool(len(result.t_events[0])))
+                absorbed=absorbed, emitted=emitted, hit=bool(len(result.t_events[0])), **extra)
