@@ -65,6 +65,25 @@ def wave_limit_grid(C, grid, motion, cfl):
     return _limit(C, motion, grid.volume, grid.area, _cells(grid).acceleration, cfl)
 
 
+def launch_velocity(model):
+    """Scalar launch speed or one speed per class, broadcast across cells."""
+    speeds = getattr(model.mass, "velocities", None)
+    return model.velocity if speeds is None else jnp.asarray(speeds)[:, None]
+
+
+def launch_limits(model, x, motion, radius, cfl):
+    """Per-cell crossing times for injection in the dimensionless wind solver."""
+    if not model.mdot:
+        return jnp.full_like(x[:-1], jnp.inf)
+    # Preserve the original common launch interval for single-speed models.
+    classes = (model,) if getattr(model.mass, "velocities", None) is None else model.classes()
+    a, b, v = jnp.asarray([(c.launch_inner, c.launch_outer, c.velocity)
+                            for c in classes if c.mdot]).T[..., None]
+    launch = (x[1:] > a*radius) & (x[:-1] < b*radius)
+    speed = jnp.maximum(abs(motion[1:]-v), abs(motion[:-1]-v))
+    return jnp.where(launch, cfl*jnp.diff(x)/speed, jnp.inf).min(0)
+
+
 def injection(model, grid, radius, *, geometry=None):
     """Launch rates [class, cell, 5], normalized over each modeled annulus.
 
@@ -87,7 +106,7 @@ def injection(model, grid, radius, *, geometry=None):
     mass = jnp.where(rate > 0., rate*fraction, 0.)
     count = mass/jnp.asarray([c.mass for c in classes])[:, None]
     hc = GAMMA/(GAMMA-1)*model.temperature
-    v = jnp.asarray([c.velocity for c in classes])[:, None]
+    v = launch_velocity(model)
     energy = mass*(.5*v**2 + hc + grid.phi)
     return jnp.stack((mass, mass*v, energy, jnp.zeros_like(mass), count), -1)
 
