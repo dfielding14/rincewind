@@ -229,7 +229,6 @@ def _stage(g, model, state, dt, track, pressure=None):
     take = strip/groups.repeat(_safe(core[..., 0]))
     home = back/_safe(tail[..., 0])
     lost = escape/_safe(tail[..., 0])
-    thermal = GAMMA*hot/M
 
     # Withdrawing diffuse enthalpy includes the work done by its pressure.
     # Grains and ionic gram equivalents are carried in proportion to mass.
@@ -266,8 +265,10 @@ def _stage(g, model, state, dt, track, pressure=None):
     stir = law.stirring*energy
     mixed = mixed.at[..., 2].add(-stir)
     U = U.at[:, 2].add(stir.sum(0))
-    dropout = _portion(GAMMA*hot, M, cascade.energy(KL))
-    KL = KL*(1.-thermal.sum(0)[:, None])
+    # Displacement accounts for pressure work in the shrinking donor volume.
+    withdrawal = hot if model.displacement else GAMMA*hot
+    dropout = _portion(withdrawal, M, cascade.energy(KL))
+    KL = KL*(1.-(withdrawal/M).sum(0)[:, None])
     if law.stirring:
         source = jnp.stack((stir, stir*radius), axis=-1).sum(0)
         KL = KL.at[:, -2:].add(source)
@@ -292,9 +293,12 @@ def _stage(g, model, state, dt, track, pressure=None):
 
     drive = shed = jnp.zeros_like(strip)
     if K is not None:
-        # Diffuse dropout always includes its own pressure work.
+        # A volume-filling donor carries its actual K into the new stream.
+        # In the dilute closure the dropout already includes pressure work.
         drive = ((law.support*energy + dropout)/GAMMA if V is None
                  else law.support*energy + dropout/GAMMA)
+        if model.displacement:
+            drive = law.support*energy/GAMMA+dropout
         shed = lost*K[n:].sum(-1)
         K = carry_layers(K, drive)
 

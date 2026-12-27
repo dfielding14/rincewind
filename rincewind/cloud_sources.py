@@ -340,7 +340,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         g, l, d = f*g, f*l, f*d
     hm, cm = Mh+_sum_classes(l)-_sum_classes(g), Mc+g-l
     vm = vc+(g*slip+d)/safe
-    km, _, stored = _eddies(KL, wake, Mh, g, l, d, slip, r.radius)
+    km, withdrawn, stored = _eddies(KL, wake, Mh, g, l, d, slip, r.radius)
     shed = hc
     if skin is not None:
         dh, cmatter, shed = cloud_skin.exchange(skin, U, C, g, l)
@@ -360,10 +360,18 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         change = hc*(g-l)
         if K is not None:
             change += GAMMA*(remaining-K).sum(-1)
-        pressure = p+(GAMMA-1.)*_sum_classes(heat+change)/cell
-        z = (pressure/p)**(1./CP)
-        H = z*(CP*p*(cell-geom["volume"])+_sum_classes(change))
+        volume, initial = geom["volume"], p
+        if KL is not None:
+            initial += (GAMMA-1.)*cascade.energy(KL)/volume
+            heat += stored-GAMMA*withdrawn
+        pressure = initial+(GAMMA-1.)*_sum_classes(heat+change)/cell
+        z = (pressure/initial)**(1./CP)
+        H = z*(CP*initial*(cell-volume)+_sum_classes(change))
         geom["volume"] = cell-H/(CP*pressure)
+        if KL is not None:
+            keep = 1.-_sum_classes(g)/(Mh+.5*_sum_classes(l))
+            km = cascade.adiabatic(km, volume*keep/geom["volume"])
+            pressure -= (GAMMA-1.)*cascade.energy(km)/geom["volume"]
         geom["temperature"] = T*z
         if K is not None:
             geom["cloud_K"] = remaining*z[:, None]
@@ -406,7 +414,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
     target = hc if cell is None else midheat
-    radiation = G*(hh - target + .5*(hstar-cstar)**2)+dropout+partial
+    loss = dropout if cell is None or km is None else GAMMA*G*cascade.energy(km)/hm
+    radiation = G*(hh - target + .5*(hstar-cstar)**2)+loss+partial
     delta = jnp.stack((dm, dp, de, dw), axis=-1)
     C = C.at[..., :4].add(delta)
     C, added, removed = change_number(C, dt, counts, stream)
@@ -568,8 +577,10 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     if cell_volume is not None:
         if cloud_density is not None or volume_credit is not None:
             raise ValueError("Volume displacement requires instantaneous pressure balance")
-        if model.sectional or skin is not None or temperature is None or KL is not None:
-            raise ValueError("Volume displacement requires whole thermal streams without hot eddies")
+        if model.sectional or skin is not None or temperature is None:
+            raise ValueError("Volume displacement requires whole thermal streams")
+        if KL is not None and not confinement:
+            raise ValueError("Volume displacement requires total pressure confinement")
         geom["cell_volume"] = cell_volume
     if cloud_K is not None:
         if model.sectional or C.ndim != 3 or temperature is None:

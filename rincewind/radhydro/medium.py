@@ -76,8 +76,12 @@ class Medium:
         if self.displacement is not None:
             if not isinstance(self.displacement, occupied.Displacement):
                 raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
-            if self.clouds is None or self.turbulence is not None or self.exchange_depth != 1.:
-                raise ValueError("Displacement requires whole clouds without a diffuse Cascade")
+            if self.clouds is None or self.exchange_depth != 1.:
+                raise ValueError("Displacement requires whole clouds")
+            if getattr(self, "stress", None) is not None:
+                raise ValueError("Displacement requires isotropic pressure support")
+            if self.turbulence is not None and self.turbulence.flux_memory:
+                raise ValueError("Flux memory is unstable with displacement. Use diffusive mixing")
             if self.clouds.population != "fixed" or self.clouds.law != "fb22":
                 raise ValueError("Displacement supports fixed streams with FB22 or StrippedGas")
         if self.stripped is not None:
@@ -362,7 +366,9 @@ def initial(p, model, U, populations, T, cloud, eddies):
             raise ValueError(f"Initial clouds exhaust the available volume in shell {i}, "
                              f"r={float(g.center[i]):.6g} cm")
         ions = ions*diffuse[:, None]
+        K = K*diffuse
         extra = extra._replace(grains=extra.grains*diffuse[:, None],
+                               KL=KL*diffuse[:, None],
                                viscous_heat=jnp.zeros(1+len(C)))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))

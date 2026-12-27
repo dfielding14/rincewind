@@ -1,5 +1,6 @@
 """Transport, pressure forces and local exchange on the wind's moving grid."""
 
+from dataclasses import replace
 from functools import partial
 
 import jax.numpy as jnp
@@ -64,7 +65,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
 
 
 def _pressure(g, before, U, C, extra, model):
-    if model.turbulence is not None:
+    if model.turbulence is not None and not model.displacement:
         KL = buoyancy.eddies(g, before, U, extra.KL)
         extra = medium.record(extra, eddy_work=cascade.energy(KL-extra.KL))
         extra = extra._replace(KL=KL)
@@ -79,6 +80,13 @@ def _pressure(g, before, U, C, extra, model):
     if model.internal is not None:
         extra = internal.pressure(extra, cold, model.layers)
     return U, extra._replace(cold=cold)
+
+
+def _eddy_work(g, U, extra, old_volume):
+    """Preserve the entropy of diffuse eddies at their new intrinsic volume."""
+    hot, _ = occupied.intrinsic(g, U, extra.cold, True)
+    KL = cascade.adiabatic(extra.KL, old_volume/hot.volume)
+    return medium.record(extra, eddy_work=cascade.energy(KL-extra.KL))._replace(KL=KL)
 
 
 def compress(g, U, extra, previous, model, *, initial=None):
@@ -98,7 +106,11 @@ def compress(g, U, extra, previous, model, *, initial=None):
                 density = ratio[:, None]*H/jnp.where(trial+work > 0., trial+work, 1.)
                 K = initial.cloud_K*density**(GAMMA-1.)
                 extra = medium.record(extra, internal_work=K-extra.cloud_K)._replace(cloud_K=K)
-            return U.at[:, 2].add(-work.sum((0, 2))), extra._replace(cold=C)
+            U, extra = U.at[:, 2].add(-work.sum((0, 2))), extra._replace(cold=C)
+            if model.turbulence is not None:
+                volume = g.volume-occupied.BETA*H.sum((0, 2))/previous
+                extra = _eddy_work(g, U, extra, volume)
+            return U, extra
         work = matter.enthalpy(g, C)*(z-1.)
         new, C = U.at[:, 2].add(-work.sum(0)), C.at[..., 2].add(work)
     elif extra.cloud_V is not None:
@@ -106,6 +118,49 @@ def compress(g, U, extra, previous, model, *, initial=None):
     else:
         new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
     return _pressure(g, U, new, C, extra, model)
+
+
+def exchange_work(g, original, U, extra, model, growth, shedding):
+    """Withdraw the donor's share of hot volume before compressing its eddies."""
+    hot, E = original
+    U, extra = compress(g, U, extra, buoyancy.pressure(hot, E), model)
+    keep = 1.-growth.sum(0)/(E[:, 0]+.5*shedding.sum(0))
+    return U, _eddy_work(g, U, extra, keep*hot.volume)
+
+
+def _mix_eddies(model, g, U, extra, dt):
+    """Diffuse heat and K through open faces with work during the transfer."""
+    law, mass = model.turbulence, U[:, 0]
+    hot, E = occupied.intrinsic(g, U, extra.cold, True)
+    P = buoyancy.pressure(hot, E)
+    KL, first = cascade.decay(law, mass, extra.KL, .5*dt)
+    flux, mixed = cascade.diffuse(law, occupied.open_area(g, hot), E, KL, dt)
+    Q = -jnp.diff(flux.sum(1))
+    weight = occupied.heat_weight(P, g.volume, hot.volume, Q)
+    # Each population receives its share of the reversible work.
+    K = mixed[:, ::2]
+    work = (weight-1.)[:, None]*(K-KL[:, ::2])
+    KL = mixed.at[:, ::2].add(work)
+    KL = KL.at[:, 1::2].multiply(1.+work/jnp.where(K > 0., K, 1.))
+    extra = medium.record(extra, eddy_work=work)._replace(KL=KL)
+    U, extra = compress(g, U.at[:, 2].add(Q), extra, P, model, initial=extra)
+    KL, last = cascade.decay(law, mass, extra.KL, .5*dt)
+    return U, medium.record(extra, dissipated=first+last)._replace(KL=KL)
+
+
+def _displaced_eddies(model, g, s, h, U, stages, predict, extra, mass, power, dt):
+    """Transport adiabatic invariants in the diffuse volumes of both stages."""
+    old, before = occupied.intrinsic(g, s.U, s.medium.cold, True)
+    mid, u, flow, flow2 = stages
+    mid, u = occupied.interior(mid, u, predict(mid))
+    hot, E = occupied.intrinsic(h, U, extra.cold, True)
+    law = model.turbulence
+    stirring = replace(law, decay=0., growth=0., mixing=0.) if law.mixing else law
+    _, extra = _cascade(stirring, old, before, hot, E, (mid, u, flow, flow2),
+                        extra, mass, power, dt)
+    if law.mixing:
+        return _mix_eddies(model, h, U, extra, dt)
+    return U, extra
 
 
 def viscous(g, U, extra, dt, model):
@@ -219,7 +274,7 @@ def hydro(p, opt, s, dt, mass, power, move):
                                     outer_inflow=in1, inner_outflow=out0, outer_outflow=out1)
     ni = len(net.weight)
     ions, extra = x[:, :ni], extra._replace(grains=x[:, ni:])
-    if model.turbulence is not None:
+    if model.turbulence is not None and not model.displacement:
         new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt)
     if model.clouds is not None:
         if tally is not None:
@@ -274,10 +329,15 @@ def hydro(p, opt, s, dt, mass, power, move):
         proxy = occupied.full(g, s.U, s.medium.cold, model.displacement)
         previous = buoyancy.pressure(g, proxy, at=None if move is None else h.center)
         new, extra = compress(h, new, extra, previous, model)
+        eddies = model.displacement and model.turbulence is not None
+        if eddies:
+            new, extra = _displaced_eddies(model, g, s, h, new, stages, streams[1], extra,
+                                          mass, power, dt)
         previous = buoyancy.pressure(h, occupied.full(h, new, extra.cold, model.displacement))
         new, ions, extra, lost, peak, heating = interface.exchange(
             p, opt, h, new, ions, extra, s.time, dt, heating)
-        new, extra = compress(h, new, extra, previous, model)
+        if not eddies:
+            new, extra = compress(h, new, extra, previous, model)
         if model.displacement:
             new, extra, wall, change = viscous(h, new, extra, dt, model)
             added = added.at[1].add(wall)

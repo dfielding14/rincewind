@@ -335,14 +335,19 @@ class Wind:
         """Local complex phase speeds [cm/s] in the displacement model.
 
         Supply wavelengths in cm. Each shell has two modes per occupied
-        stream, including diffuse gas. Multiply imaginary speeds by
+        stream, including diffuse gas, plus an entropy mode where the
+        local unsaturated diffusivity is positive. Multiply imaginary speeds by
         2π/wavelength for growth rates [1/s]. See docs/displacement.md.
         """
         model = self.options.medium
         if model is None or model.displacement is None:
             raise ValueError("Pressure modes require Displacement")
+        D = 0.
+        if model.turbulence is not None and model.turbulence.mixing:
+            k, length = cascade.fields(state.U[:, 0], state.medium.KL)
+            D = model.turbulence.mixing*length*cascade.speed(k, length)
         return occupied.modes(self.grid(state), state.U, state.medium.cold,
-                              model.displacement.viscosity, wavelength)
+                              model.displacement.viscosity, wavelength, D)
 
     def transfers(self, state):
         """Cumulative mass, number and energy transfers in the optional medium.

@@ -85,6 +85,10 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     if extra.cloud_V is not None:
         from .multifluid import compress
         hot, extra = compress(g, hot, extra, buoyancy.pressure(g, U), model)
+    elif model.displacement and model.turbulence is not None:
+        from .multifluid import exchange_work
+        initial = occupied.intrinsic(g, U, state.cold, True)
+        hot, extra = exchange_work(g, initial, hot, extra, model, b.entrained, b.dispersed)
     return hot, new.material[:, :ni], extra, peak
 
 
@@ -128,6 +132,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
             fields = None
     C = extra.cold
     H = matter.enthalpy(g, C).sum(0) if model.displacement else None
+    grid = g
     cell = g.volume if model.displacement else None
     g, U = occupied.intrinsic(g, U, C, model.displacement)
     gap, density = None, None
@@ -215,4 +220,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     change = jnp.maximum(peak, transfer)/model.clouds.step_fraction
     if H is not None:
         after = after.at[:, 2].add(-occupied.BETA*H)
+        if KL is not None:
+            from .multifluid import exchange_work
+            after, extra = exchange_work(grid, (g, U), after[:, :4], extra, model,
+                                         book.grow, book.loss)
     return after[:, :4], material[:, :ni], extra, lost, change, heating

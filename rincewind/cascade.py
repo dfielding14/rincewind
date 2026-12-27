@@ -116,6 +116,13 @@ def decay(model, mass, KL, dt):
     return jnp.stack((energy, moment), axis=-1), -KL[:, 0]*jnp.expm1(exponent)
 
 
+def adiabatic(KL, density_ratio):
+    """Scale each surviving eddy population at fixed entropy and L sqrt(k)."""
+    x = jnp.cbrt(density_ratio)
+    factors = jnp.column_stack((x*x, x))
+    return KL*jnp.tile(factors, KL.shape[1]//2)
+
+
 def _invariants(mass, volume, KL):
     """Extensive adiabatic invariants Q and Q ρ^(1/3) L."""
     K = energy(KL)
@@ -282,6 +289,16 @@ def powers(model, g, U, KL, allowed=None):
                 turbulent_k_power=jnp.pad(power[:, 1], (1, 1)))
 
 
+def diffuse(model, g, U, KL, dt, allowed=None):
+    """Integrated face transfers of heat and K and new eddy inventories."""
+    mass = U[:, 0]
+    y, link, cap = links(model, g, U, KL, allowed)
+    if KL.shape[1] == 4:
+        return _shared(KL, mass, y, link, cap, dt)
+    _, transfer = bounded.exchange(y, mass, link, cap, dt)
+    return transfer[:, :2], KL-jnp.diff(transfer[:, 1:], axis=0)
+
+
 def step(model, g, U, KL, dt, allowed=None):
     """Return U, KL, integrated face transfers of heat and K, and K dissipated."""
     if model.flux_memory:
@@ -291,13 +308,7 @@ def step(model, g, U, KL, dt, allowed=None):
         KL, heat = decay(model, mass, KL, dt)
         return U, KL, jnp.zeros((len(U)+1, 2)), heat
     KL, first = decay(model, mass, KL, .5*dt)
-    y, link, cap = links(model, g, U, KL, allowed)
-    if KL.shape[1] == 4:
-        H, KL = _shared(KL, mass, y, link, cap, dt)
-    else:
-        _, transfer = bounded.exchange(y, mass, link, cap, dt)
-        H = transfer[:, :2]
-        KL = KL-jnp.diff(transfer[:, 1:], axis=0)
+    H, KL = diffuse(model, g, U, KL, dt, allowed)
     U = U.at[:, 2].add(-jnp.diff(H.sum(axis=1)))
     KL, last = decay(model, mass, KL, .5*dt)
     return U, KL, H, first+last

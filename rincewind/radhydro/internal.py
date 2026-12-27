@@ -12,6 +12,12 @@ def phase(K):
     return jnp.column_stack((jnp.zeros(K.shape[1]), matter.flatten(K)))
 
 
+def support(extra, mass):
+    """Extensive energy in isotropic motions of the wind and each layer."""
+    K = jnp.zeros_like(mass) if extra.cloud_K is None else phase(extra.cloud_K)
+    return K.at[:, 0].set(cascade.energy(extra.KL))
+
+
 def shift(C, dH, weights):
     """Change layer and total energy once by the same amount."""
     C = C.at[..., 2].add(dH.sum(-1))
