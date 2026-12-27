@@ -120,6 +120,8 @@ Each source $j$ now has its own energy $K_j=M k_j$ and length $L_j$. Sources rec
 
 The [wind comparison](cascade-tests.md#when-stars-and-wakes-drive-different-scales) shows a 6.4% gain in cold mass with one length and a 5.5% loss with separate wakes at $8.75R$ under the same forcing. Close to the cooling transition, using two scales delays recovery of the injected cold mass rate.
 
+In a radiating wind with separate wakes, [directional wake stresses](wake-stress.md) let the wind and tube walls feel different pressures. The model relaxes the wake anisotropy over a specified number of turnovers.
+
 In `simulate`, inspect `stellar_turbulent_energy`, `stellar_turbulent_length`, `wake_turbulent_energy` and `wake_turbulent_length`. In a radiating wind, `Wind.profile(state)` gives `k_stellar`, `length_stellar`, `k_wake`, `length_wake` and the combined one-dimensional `sigma` in cgs. Both solvers still report the combined energy and the arithmetic, energy-weighted mean length. **Use the separate lengths** to estimate mixing speeds and heating.
 
 ## Read the budgets

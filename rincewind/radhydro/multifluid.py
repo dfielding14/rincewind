@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from .. import cascade, cold_flow, dust, flux_memory
 from ..clouds import sphere_measure
 from ..physics import GAMMA
-from . import buoyancy, gas, grain_budget, interface, internal, matter, medium
+from . import buoyancy, gas, grain_budget, interface, internal, matter, medium, stress
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -39,28 +39,42 @@ def _carriers(p, model, g, material, mass, flow, dt):
     return flux, matter.seed(net, grains, x, model.wind_dust)
 
 
-def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
+def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     """Two-stage adiabatic transport, direct stellar stirring and dissipation."""
-    mid, u, flow, flow2 = stages
+    mid, u, flow, flow2, *wake = stages
     source = .5*dt*power*model.fraction
     before = extra.KL+cascade.inject(g.source*source, model.length, separate=model.separate_wakes)
-    kl, e1, w1 = cascade.advect(g, U, before, flow, dt, mid.volume, reservoir=True)
-    kl, e2, w2 = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
-                                 added_mass=dt*mid.source*mass, reservoir=True)
+    if wake:
+        kl, axial, export = wake
+        work = (cascade.energy(kl)-cascade.energy(before)).sum()+export
+    else:
+        axial = None
+        kl, e1, w1 = cascade.advect(g, U, before, flow, dt, mid.volume, reservoir=True)
+        kl, e2, w2 = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
+                                     added_mass=dt*mid.source*mass, reservoir=True)
+        work, export = .5*(w1+w2), .5*(e1[0]+e2[0])
     kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
     fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
-    kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
+    if wake:
+        kl, axial, limited = stress.pressure_limit(
+            g, U, extra.KL, extra.axial, h, new, kl, axial, fraction)
+        axial = stress.relax(tensor, model, new[:, 0], kl, axial, dt)
+    else:
+        kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
+    before = kl
     if model.flux_memory:
         added = .5*dt*mass*(g.source+mid.source)
         J = flux_memory.advect(extra.J, U[:, 0], u[:, 0], dt*flow, dt*flow2, added)
         J = flux_memory.pressure_limit(J, kl, limited)
-        new, kl, J, _, heat = flux_memory.step(model, h, new, kl, J, dt)
+        new, kl, J, moved, heat = flux_memory.step(model, h, new, kl, J, dt, axial=axial)
         extra = extra._replace(J=J)
     else:
-        new, kl, _, heat = cascade.step(model, h, new, kl, dt)
+        new, kl, moved, heat = cascade.step(model, h, new, kl, dt)
+    if axial is not None and model.mixing:
+        axial = stress.mix(model, new[:, 0], before, axial, moved, dt)
     extra = medium.record(extra, dissipated=heat, stellar_K=2*source, eddy_limited=limited,
-                          eddy_work=.5*(w1+w2), eddy_export=.5*(e1[0]+e2[0]))
-    return new, extra._replace(KL=kl)
+                          eddy_work=work, eddy_export=export)
+    return new, extra._replace(KL=kl, axial=axial)
 
 
 def _pressure(g, before, U, C, extra, model):
@@ -144,9 +158,16 @@ def hydro(p, opt, s, dt, mass, power, move):
     x = jnp.concatenate((s.ions, extra.grains), axis=1)
     carriers = None if p.medium.grains is None else partial(_carriers, p, model)
     tally = None if carriers is None else partial(grain_budget.transport, p)
+    wake = None
+    if extra.axial is not None:
+        t = model.turbulence
+        axial = stress.relax(model.stress, t, U[:, 0], extra.KL, extra.axial, dt)
+        extra = extra._replace(axial=axial)
+        stir = cascade.inject(g.source*(.5*dt*power*t.fraction), t.length, separate=True)
+        wake = extra.KL+stir, axial
     h, ok, new, x, added, out, boost, stages, *budget = gas.step(
         g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
-        carriers=carriers, stages=True, tally=tally)
+        carriers=carriers, stages=True, tally=tally, wake=wake)
     if tally is not None:
         supply, in0, in1, out0, out1 = budget[0]
         extra = grain_budget.record(extra, phase=0, injected=supply, inner_inflow=in0,
@@ -154,7 +175,7 @@ def hydro(p, opt, s, dt, mass, power, move):
     ni = len(net.weight)
     ions, extra = x[:, :ni], extra._replace(grains=x[:, ni:])
     if model.turbulence is not None:
-        new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt)
+        new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt, model.stress)
     lost = peak = heating = 0.
     if model.clouds is not None:
         src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)

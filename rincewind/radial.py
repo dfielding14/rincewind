@@ -101,15 +101,21 @@ def inflow_fluxes(flux, lo, hi, outer, *, probes=None, sample=None):
 
 def face_fluxes(lo, hi, area, w, face_phi, reservoir, *, probes=None):
     """Solve at each moving face and advect potential energy and wind mass."""
-    left = jnp.vstack((lo[0]*jnp.array([1., -1., 1., 1.]), hi))
+    tensor = lo.shape[1] > 4
+    left = jnp.vstack((jnp.asarray(lo[0]).at[1].multiply(-1.), hi))
     right = jnp.vstack((lo, hi[-1]))
     if reservoir is not None:
         # Absorb supersonic accretion. At subsonic inflow the exterior supplies
         # the incoming acoustic characteristic through the boundary Riemann solve.
-        sound = jnp.sqrt(GAMMA*lo[0, 2]/lo[0, 0])
+        index = lo[0, 5] if tensor else GAMMA
+        sound = jnp.sqrt(index*lo[0, 2]/lo[0, 0])
+        if tensor:
+            quiet = (lo[0, 1] <= 0.) & (lo[0, 1] >= -sound)
+            left = left.at[0, 4:].set(jnp.where(quiet, jnp.array([1., GAMMA]), left[0, 4:]))
         ghost = jnp.where(lo[0, 1] < -sound, lo[0, :3], reservoir.inner)
         left = left.at[0, :3].set(jnp.where(lo[0, 1] <= 0., ghost, left[0, :3]))
-    flux = hllc(left[:, :3], right[:, :3], w, GAMMA, probes=probes)
+    eos = (left[:, 5], right[:, 5]) if tensor else None
+    flux = hllc(left[:, :3], right[:, :3], w, GAMMA, probes=probes, eos=eos)
     if probes is not None:
         flux, sample = flux
     if reservoir is not None:

@@ -244,7 +244,7 @@ def _heat(g, C, weights):
     return C.at[..., 5:].set(row.reshape(C[..., 5:].shape))
 
 
-def transfer(g, model, state, dt, track=None):
+def transfer(g, model, state, dt, track=None, *, wake_source=False):
     """Two positive stages with a common clock and a conservative average."""
     first, a, peak = _stage(g, model, state, dt, track)
     last, b, change = _stage(g, model, first, dt, track)
@@ -252,4 +252,9 @@ def transfer(g, model, state, dt, track=None):
     new = jax.tree_util.tree_map(average, state, last)
     book, received = jax.tree_util.tree_map(average, a, b)
     new, book = _finish(g, model, new, book)
-    return new, book, received, jnp.maximum(peak, change)
+    result = new, book, received, jnp.maximum(peak, change)
+    if wake_source:
+        # Part of the first stage's stirring may leave gas in the second.
+        loss = b[0].dropout.sum(0)/_safe(cascade.energy(first.KL))
+        result += (book.stirring.sum(0)-.5*loss*a[0].stirring.sum(0),)
+    return result

@@ -15,17 +15,23 @@ def primitive(u, gamma):
     return jnp.stack((rho, v, (gamma-1)*(energy-.5*momentum*v)), axis=-1)
 
 
-def hllc(left, right, speed, gamma, *, probes=None):
+def hllc(left, right, speed, gamma, *, probes=None, eos=None):
     """Solve in the face frame. Optionally sample pressure, lab velocity and HLLE use."""
-    def face_state(q):
+    def face_state(q, side):
         rho, v, p = q.T
         v = v-speed
-        u = conserved(jnp.stack((rho, v, p), axis=-1), gamma)
+        # The active pressure mixes isotropic gas (gamma) with axial
+        # stress (index 3). Transverse energy follows the mass separately.
+        energy_p, index = p, gamma
+        if eos is not None:
+            index = eos[side]
+            energy_p = p*(1.-.5*(index-gamma))
+        u = conserved(jnp.stack((rho, v, energy_p), axis=-1), gamma)
         flux = jnp.stack((rho*v, rho*v*v+p, (u[..., 2]+p)*v), axis=-1)
-        return u, flux, v, jnp.sqrt(gamma*p/rho)
+        return u, flux, v, jnp.sqrt(index*p/rho)
 
-    ul, fl, vl, cl = face_state(left)
-    ur, fr, vr, cr = face_state(right)
+    ul, fl, vl, cl = face_state(left, 0)
+    ur, fr, vr, cr = face_state(right, 1)
     sl, sr = jnp.minimum(vl-cl, vr-cr), jnp.maximum(vl+cl, vr+cr)
     al, ar = ul[..., 0]*(sl-vl), ur[..., 0]*(sr-vr)
     pl, pr = left[..., 2], right[..., 2]

@@ -87,9 +87,10 @@ def grid(mesh, radius, layer=None, *, geometry=None):
 
 def contact(lo, hi, k):
     """Pressure and speed of the middle HLLC wave at face k."""
-    dl, vl, pl = hi[k-1, :3]
-    dr, vr, pr = lo[k, :3]
-    cl, cr = jnp.sqrt(GAMMA*pl/dl), jnp.sqrt(GAMMA*pr/dr)
+    dl, vl, pl = hi[k-1, :3].T
+    dr, vr, pr = lo[k, :3].T
+    gl, gr = (hi[k-1, 5], lo[k, 5]) if lo.shape[1] > 4 else (GAMMA, GAMMA)
+    cl, cr = jnp.sqrt(gl*pl/dl), jnp.sqrt(gr*pr/dr)
     al = dl*(jnp.minimum(vl-cl, vr-cr)-vl)
     ar = dr*(jnp.maximum(vl+cl, vr+cr)-vr)
     v = (pr-pl+al*vl-ar*vr)/(al-ar)
@@ -113,11 +114,16 @@ def fitted(mesh, lo, hi):
         return k, p, v
     end = k+len(mesh.layer)+1
     p, v = riemann.star(hi[k-1:end-1, :3], lo[k:end, :3])
+    if lo.shape[1] > 4:
+        # The ideal-gas wave curves apply only to quiet faces.
+        cp, cv = contact(lo, hi, jnp.arange(k, end))
+        active = (hi[k-1:end-1, 5] > GAMMA) | (lo[k:end, 5] > GAMMA)
+        p, v = jnp.where(active, cp, p), jnp.where(active, cv, v)
     return slice(k, end), p, v
 
 
-def speeds(mesh, g, U):
-    lo, hi, *_ = gas.reconstruct(g, U)
+def speeds(mesh, g, U, tensor=None):
+    lo, hi, *_ = gas.reconstruct(g, U, tensor=tensor)
     marked, _, v = fitted(mesh, lo, hi)
     def positions(r):
         return edges(mesh, r) if mesh.layer is None else edges(mesh, r[0], r[1:])
@@ -151,8 +157,8 @@ def _tube_radius(geometry, bounds, r, delta):
 
 
 def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
-          reservoir=None, geometry=None):
-    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir)
+          reservoir=None, geometry=None, tensor=None):
+    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir, tensor)
     marked, p, v = fitted(mesh, lo, hi)
     r = g.edge[marked]
     # Advance enclosed volume in both Runge–Kutta stages. In a sphere
@@ -175,6 +181,7 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
         volume += _swept(original.edge, h.edge, geometry)
     motion = volume/scale
     flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, reservoir)
+    index = GAMMA if tensor is None else tensor[2]
     # Only pressure and work cross material faces. Ions follow the mass flux.
     zero = jnp.zeros_like(p)
     fit = jnp.stack((zero, p, p*v, zero), axis=-1)
@@ -189,7 +196,7 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
         work = flux[:-1, 0]*dphi[0] - flux[1:, 0]*dphi[1] - shift/dt
         gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)
         speed = q[:, 1]
-        fast = q[:, 0]*speed**2 > GAMMA*q[:, 2]
+        fast = q[:, 0]*speed**2 > index*q[:, 2]
         fast &= work*speed*gravity > 0.
         gravity = jnp.where(fast, work/jnp.where(fast, speed, 1.), gravity)
         force += jnp.where(balanced, 0., gravity)
@@ -197,7 +204,7 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
     # substantially from the speeds used to propose this step.
     rho, speed, pressure, _ = q.T
     rel = jnp.maximum(abs(speed-motion[:-1]), abs(speed-motion[1:]))
-    travel = dt*(rel+jnp.sqrt(GAMMA*pressure/rho))
+    travel = dt*(rel+jnp.sqrt(index*pressure/rho))
     good = solved & jnp.all(p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
     good &= jnp.all(travel <= .8*jnp.diff(g.edge))
     return h, flux, force, good

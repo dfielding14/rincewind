@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from .. import flux_memory
 from ..physics import GAMMA
-from . import coupling, gas, material, multifluid, rays, reactions, tube
+from . import coupling, gas, material, multifluid, rays, reactions, stress, tube
 
 
 @dataclass(frozen=True)
@@ -140,6 +140,8 @@ def trial(p, opt, s, dt):
         floor_heat += heat
         change = jnp.maximum(change, peak*opt.change)
         good &= ok
+        if extra.axial is not None:
+            good &= jnp.all((extra.axial >= 0.) & (extra.axial <= 1.))
         if extra.J.shape[1]:
             good &= jnp.all(jnp.isfinite(extra.J))
     good &= s.time+dt > s.time
@@ -176,10 +178,18 @@ def integrate(p, opt, start, stop, limit):
         rho, velocity, pressure, _ = gas.primitive_gas(g, s.U).T
         relative = abs(velocity)
         w = jnp.zeros_like(g.edge)
+        tensor = None
+        if s.medium is not None and s.medium.axial is not None:
+            tensor = stress.tensor(g, s.U, s.medium.KL, s.medium.axial)
         if p.mesh is not None:
-            w = material.speeds(p.mesh, g, s.U)
+            w = material.speeds(p.mesh, g, s.U, tensor)
             relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
-        sound = jnp.sqrt(GAMMA*pressure/rho)
+        modulus = GAMMA*pressure
+        if tensor is not None:
+            # Check the frozen waves both before and after isotropization.
+            relaxed = modulus+(3.-GAMMA)*(GAMMA-1.)*s.medium.KL[:, 2]/g.volume
+            modulus = jnp.maximum(relaxed, tensor[2]*tensor[0])
+        sound = jnp.sqrt(modulus/rho)
         if s.medium is not None and s.medium.J.shape[1]:
             sound *= flux_memory.SIGNAL
         wave = relative+sound

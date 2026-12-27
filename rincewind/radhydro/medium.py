@@ -14,12 +14,13 @@ from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import capture, charge, coupling, grain_budget, matter, trapping
+from .stress import WakeStress
 from .stripped import Budget, StrippedGas
 
 
 @dataclass(frozen=True)
 class Medium:
-    """Pressure-confined clouds, isotropic eddies and comoving grains.
+    """Pressure-confined clouds, turbulent eddies and comoving grains.
 
     Layers gives the count or relative cloud mass fractions, center first.
     For integer counts, thin outer layers resolve the illuminated skin.
@@ -55,8 +56,12 @@ class Medium:
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
+    stress: WakeStress | None = None
 
     def __post_init__(self):
+        if self.stress is not None:
+            if self.turbulence is None or not self.turbulence.separate_wakes:
+                raise ValueError("Wake stress requires separate_wakes=True")
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:
@@ -185,6 +190,7 @@ class Components(NamedTuple):
     J: jax.Array            # signed turbulent flux moments, zero columns if disabled
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
     stripped: jax.Array | None = None  # cumulative transfers by parent
+    axial: jax.Array | None = None     # axial energy fraction of the diffuse wake
 
 
 def record(medium, **values):
@@ -305,6 +311,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
+    if model.stress is not None and model.stress.return_time:
+        extra = extra._replace(axial=jnp.full(n, 1./3.))
     if Kcloud is not None:
         extra = record(extra, internal_seed=Kcloud)
     if model.stripped is not None:

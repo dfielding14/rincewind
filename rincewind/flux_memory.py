@@ -24,16 +24,36 @@ def _compression(rho, width):
     return jnp.column_stack((rho, rho)+(moment,)*(width-2))
 
 
-def _imbalance(d, y):
+def carry(axial, energy, moved):
+    """Transfer the donor axial share with wake energy, at most one face."""
+    f = jnp.pad(axial, 1)
+    sent = moved*jnp.where(moved >= 0., f[:-1], f[1:])
+    wake = energy-jnp.diff(moved)
+    x = _ratio(energy*axial-jnp.diff(sent), wake)
+    return jnp.where(wake > 0., jnp.clip(x, 0., 1.), 1./3.)
+
+
+def _index(f, axial):
+    """Axial turbulent pressure per unit turbulent energy density."""
+    return None if axial is None else (2./3.)*f[:, 0]+2.*axial*f[:, 1]
+
+
+def _imbalance(d, y, index=None):
     """Bound directional heat and k by y, and their sum by (e+k)/3."""
     d, y = d[:, :2], y[:, :2]
     h = jnp.maximum(_ratio(abs(d), y).max(1), _ratio(3.*abs(d.sum(1)), y.sum(1)))
+    if index is not None:
+        # Opposing heat and wake fluxes can cancel in total energy
+        # without cancelling in pressure waves. See docs/wake-stress.md.
+        pressure = (2./3.)*d[:, 0]+index*d[:, 1]
+        modulus = (4./9.)*y[:, 0]+index**2*y[:, 1]
+        h = jnp.maximum(h, _ratio(2.*abs(pressure), modulus))
     return jnp.where(jnp.any((y <= 0.) & (d != 0.), axis=1), jnp.inf, h)
 
 
-def _relax(d, y, path, distance):
+def _relax(d, y, path, distance, index=None):
     """Relax with tau_eff = tau (1+h_old)(1-h_new)."""
-    h = _imbalance(d, y)
+    h = _imbalance(d, y, index)
     # The smaller root of h_new*(1+dt/tau_eff) = h lies below one.
     t = _ratio(path, path+distance)
     z = t*jnp.minimum(h, 1.e100)
@@ -68,7 +88,7 @@ def _fields(mass, heat, KL):
     return jnp.column_stack((heat, K/mass, _ratio(KL[:, 1::2], mass[:, None]*f))), f
 
 
-def _waves(model, g, U, KL, J, dt, allowed):
+def _waves(model, g, U, KL, J, dt, allowed, axial=None):
     y, link, cap = cascade.links(model, g, U, KL, allowed)
     mass = U[:, 0]
     y, f = _fields(mass, y[:, 0], KL)
@@ -88,7 +108,7 @@ def _waves(model, g, U, KL, J, dt, allowed):
     # Recover a full moment flux even if injection changed the population mix.
     length = _ratio(KL[:, 1::2], KL[:, ::2])
     d = d.at[:, 2:].add(length*d[:, 1:2])
-    h = _imbalance(d, y)
+    h = _imbalance(d, y, _index(f, axial))
     clipped = (h > INTERIOR) | jnp.any(abs(d[:, 2:]) > INTERIOR*y[:, 2:], axis=1)
     d /= jnp.maximum(1., h/INTERIOR)[:, None]
     bound = INTERIOR*y[:, 2:]
@@ -99,9 +119,9 @@ def _waves(model, g, U, KL, J, dt, allowed):
     return y, d, scale, carrier, share, jnp.minimum(h, INTERIOR), clipped, cap, power
 
 
-def powers(model, g, U, KL, J, allowed=None):
+def powers(model, g, U, KL, J, allowed=None, *, axial=None):
     """Instantaneous outward face powers and cell limits on stored fluxes."""
-    _, _, _, rate, _, h, clipped, cap, flux = _waves(model, g, U, KL, J, 0., allowed)
+    _, _, _, rate, _, h, clipped, cap, flux = _waves(model, g, U, KL, J, 0., allowed, axial)
     return dict(turbulent_blocked=jnp.pad(rate == 0., 1, constant_values=True),
                 turbulent_heat_cap=jnp.pad(cap[:, 0], 1), turbulent_k_cap=jnp.pad(cap[:, 1], 1),
                 turbulent_power=jnp.pad(flux[:, 0], 1), turbulent_k_power=jnp.pad(flux[:, 1], 1),
@@ -112,9 +132,9 @@ def _pad(z):
     return jnp.pad(z, ((1, 1), (0, 0)))
 
 
-def _transport(model, g, U, KL, J, dt, allowed):
+def _transport(model, g, U, KL, J, dt, allowed, axial=None):
     mass = U[:, 0]
-    y, d, scale, R, share, h, _, _, power = _waves(model, g, U, KL, J, dt, allowed)
+    y, d, scale, R, share, h, _, _, power = _waves(model, g, U, KL, J, dt, allowed, axial)
     H = dt*_pad(power[:, :2])
     change = -jnp.diff(H, axis=0)
     U = U.at[:, 2].add(change.sum(1))
@@ -134,7 +154,9 @@ def _transport(model, g, U, KL, J, dt, allowed):
     bound = after*jnp.sqrt(_ratio(after[:, 1], y[:, 1]))[:, None]
     path = jnp.sqrt(3.)*model.mixing*cascade.fields(mass, KL)[1]
     distance = dt*jnp.sqrt(2.*y[:, 1]/3.)
-    flux = _relax(trial, bound, (1.+h)*path, distance)
+    if axial is not None:
+        axial = carry(axial, KL[:, 2], moved[:, 1])
+    flux = _relax(trial, bound, (1.+h)*path, distance, _index(f, axial))
     flux = _lengths(y, d, bound, flux)
     opened = jnp.pad(R > 0., 1)
     flux = jnp.where((opened[:-1] & opened[1:])[:, None], flux, 0.)
@@ -160,10 +182,10 @@ def _decay(model, mass, KL, J, dt):
     return new, _heating(J, kept), heat
 
 
-def step(model, g, U, KL, J, dt, allowed=None):
+def step(model, g, U, KL, J, dt, allowed=None, *, axial=None):
     """Return gas, eddies, flux state, heat/K face transfers and dissipated K."""
     KL, J, first = _decay(model, U[:, 0], KL, J, .5*dt)
-    U, KL, J, H = _transport(model, g, U, KL, J, dt, allowed)
+    U, KL, J, H = _transport(model, g, U, KL, J, dt, allowed, axial)
     KL, J, last = _decay(model, U[:, 0], KL, J, .5*dt)
     return U, KL, J, H, first+last
 
