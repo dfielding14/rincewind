@@ -1,0 +1,72 @@
+[Choose a model](models.md) · [Exchange laws](cloud-laws.md) · [Radiating clouds](radiating-clouds.md)
+
+# Does fast cold gas come from the cloud or from the wind?
+
+Accelerating a dense cloud by pressure takes time. Diffuse gas that joins the cold phase brings its own momentum. A small amount of surviving cloud material can therefore accompany much faster gas. The optional `CloudTail` law asks how much material remains in the cloud, how much surface the tail presents to the wind and how long a heated blend takes to cool.
+
+~~~python
+from rincewind.bubble import bubble
+from rincewind.cloud_laws import CloudTail
+from rincewind.clouds import Clouds
+
+model = Clouds(.001, .3, 1.e-5, .02, f_cool=1., f_mix=1.,
+               law=CloudTail())
+run = bubble(sonic=.1, energy=50., speed=5., n=64,
+             end=.5, frames=10, clouds=model)
+cold = run["cold_U"][-1, :, 0].sum()
+original = run["cloud_retained_mass"][-1].sum()
+print("Launched material that stayed in clouds", original)
+print("Material acquired from the surrounding gas", cold - original)
+~~~
+
+At this resolution the wind receives $5.0\times10^{-4}$ mass units in clouds. At $t=0.5$, about $4.60\times10^{-4}$ of that supply has stayed in clouds and an additional $1.86\times10^{-4}$ has joined them.
+
+Give each seed and each newly injected cloud a label equal to its mass. Losses remove that label in proportion to the current labeled mass fraction $Z=M_o/M$. Gas that returns after stripping has lost the label. The ordinary wind tracer is independent of this bookkeeping. It tracks injection by the stars. Ambient halo gas and recycled cloud gas can also condense. The cold mass includes everything in the cloud streams, regardless of its instantaneous temperature.
+
+## A head and a tail
+
+For $N$ clouds with density $\rho_c$ and total mass $M$, use the equal-volume radius $R=(3M/4\pi N\rho_c)^{1/3}$ and head radius $R_h=R\,Z^{1/3}$. Let $w=v_h-v_c$ be the signed slip. A parcel with roughly the same momentum deficit **per gram of original material** as the mean but with $Z=1$ would lag the mean by $(1/Z-1)|w|$. Use that speed, bounded by the slip, to lengthen the tail. `stretch=0.` turns off the extra area.
+
+The transported [surface inventory](cloud-area.md) $B$ specifies $L/(2R)=B/(N m^{2/3})-1$ where $m=M/N$. This dimensionless length has source `stretch` $\times\min(1,1/Z-1)|w|/(2R)$ and damps at $(G/3+D)/M$ for gross growth and loss rates $G,D$. Compression also changes the physical length $L$. Hot gas condenses over area
+
+$$ S=4\pi N R_h^2 + 2\pi N R_h L.$$
+
+The law uses $A=\pi N R_h^2$ for the pressure force and $4A$ for stripping. `wind.phases(state)["interface_area"]` in the radiating solver gives $S$. In a moving-grid archive the array `cloud_surface` is the raw inventory $B$. Multiply the spherical area by `model.law.mixing_area(Z, B / sphere_measure(C))` in populated cells to get $S$. The projected area used for radiation is still $\pi N R^2$. These effective cross sections need not describe one physical surface.
+
+## What sets the rates?
+
+Take $\chi=\rho_c/\rho_h$. The turbulent speed $v$ at the cloud scale includes `f_turb` times the mean slip and optional [wake motions](feedback.md). Compare the turnover time $R_h/v$ to the time $\tau$ for a blend to cool at constant pressure. The Damköhler number is $\mathrm{Da}=R_h/(v\tau)$. The proposal is
+
+\[
+\begin{aligned}
+G &= f_{\rm cool}\,\rho_h S \,\min\left[c_h,\,v\min(\sqrt{\mathrm{Da}},\mathrm{Da}^{1/4})\right],\\
+D &= f_{\rm mix}\,\rho_h (4A)\sqrt{\chi}\,v\,\frac{\tau}{\tau+t_D},\qquad
+t_D=\frac{\chi R_h}{\max(|w|,v)},\\
+F &= C_{\rm drag}\,A\,(P_{\rm stag}-P_h)\,{\rm sign}(w).
+\end{aligned}
+\]
+
+Here $c_h$ is the thermal sound speed of the diffuse gas. For supersonic slip the stagnation pressure $P_{\rm stag}$ includes a normal shock followed by isentropic deceleration. A cosine-squared distribution of excess pressure over a hemisphere gives `c_drag=.5`. $t_D$ estimates the time to sweep up an incident column comparable to the head. Part of the sheared gas cools before it escapes. Only the escaping part contributes to $D$.
+
+The powers of the cooling time draw on [Fielding et al.](https://arxiv.org/abs/2003.08390) and [Tan et al.](https://arxiv.org/abs/2008.12302). [Nikolis & Gronke](https://arxiv.org/abs/2404.19380) also used a growing tail in a galactic wind. The area, escape time and relative normalization here are hypotheses. Set both area factors to 1 for this test. The solver default remains [Fielding & Bryan](https://doi.org/10.3847/1538-4357/ac2f41).
+
+## Which cooling time?
+
+Let $\theta=P/\rho$ be the thermal pressure per unit density and $x=f_{\rm cool}/(f_{\rm cool}+f_{\rm mix}\sqrt{\theta_h/\theta_c})$ the hot mass fraction in a trial blend. With $c_p=\gamma/(\gamma-1)$, use starting enthalpy
+\[
+h_i=c_p[x\theta_h+(1-x)\theta_c]+\tfrac12 x(1-x)w^2.
+\]
+The moving-grid solver integrates the isobaric cooling time from $h_i$ to $h_c=c_p\theta_c$. With no cooling, or an inaccessible endpoint, growth vanishes and the full stripping rate applies. The law adds no turbulent pressure to $h_i$. Random motions can still change $R$, $\chi$ and $v$.
+
+In a radiating wind, set `Medium(clouds=clouds, slip_heat=1.)` to count all shear heat. The same law then uses the [tabulated path](parcel-cooling.md) with the local composition. `slip_heat=0.`, the default in `Medium`, omits the last term. The independent fluids can have time-dependent ionization while the **unresolved cooling path** assumes collisional equilibrium. With time-dependent ionization, add the donors' actual ionization energies to the starting point and equilibrium ionization energy to the endpoint. This path omits external and local photoheating. The [stripped stream](stripped-gas.md) can instead follow the chemistry and light of material in transit.
+
+The complete cooling time diverges if the loss rate approaches zero linearly at the cloud temperature. Try `CloudTail(cooling_fraction=.98)` to use the time to lose 98% of the excess energy. The default is `1.`. An intervening interval with zero rate still stalls cooling. The algorithm changes only the **timescale**. It assumes fully cooled material joins the cloud, transfers hot momentum with it and charges the full radiated energy to the [exchange budget](multiphase.md). A shorter path changes the inferred rate and can change whether any capture occurs. Test the endpoint carefully, particularly for a cloud colder than the available table.
+
+## What should I check?
+
+1. Run with and without tail growth. Plot $M_o$ and $M-M_o$ separately. A cloud can gain fresh material at the same rate it loses original material.
+2. Compare the time and mass of first growth under small changes in `cooling_fraction`, the cloud temperature floor, the cooling law and radiation field. Look for heat supplied by any numerical temperature floor.
+3. Check [pressure balance](cloud-response.md), filling and whether the inferred length is small enough for a **local** exchange rate. Tails may share a supply of hot gas. The law ignores shielding of one head by its neighbor.
+4. A stream still has one bulk velocity per cell. Original material can lag the rest of the cloud even if its bulk speed prediction is accurate. Check line widths independently of mean speeds.
+
+For a user law, set `retained_mass=True` to obtain the instantaneous fraction `s.retained`. In the [local kernel](cloud-api.md), initialize `retained_mass=C[..., 0]` and pass `ledger.retained_mass` to the next exchange. Uniform stripping is an assumption about the surviving label, even when the model strips an irradiated skin. Wind and chemical tracers continue to follow the selected layers.

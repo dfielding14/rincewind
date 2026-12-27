@@ -204,17 +204,25 @@ def fields(p, opt, s):
     escape = None
     if getattr(law, "partial_cooling", False):
         escape = law.escape_rate(s, clouds)/s.pressure
-    endpoint = last
+    # A rate that vanishes at thermal equilibrium can give infinite
+    # time to remove the last infinitesimal excess. A cloud law may
+    # specify how much of that excess sets its entrainment timescale.
+    fraction = getattr(law, "cooling_fraction", 1.)
+    goal = last if fraction == 1. else last+(1.-fraction)*(first-last)
+    endpoint = goal
     if p.curve is not None:
         # The cutoff is a knot. Its nonzero rate must not be interpolated
         # backward into the interval where the supplied loss vanishes.
         cutoff = p.curve[0][0]
         knot = jnp.minimum(jnp.searchsorted(grid.logT, cutoff), len(grid.logT)-1)
-        endpoint = jnp.maximum(last, energy[..., knot])
+        endpoint = jnp.maximum(goal, energy[..., knot])
     elapsed, release = path(energy, loss/theta, first, endpoint, escape,
                             getattr(law, "deterministic", False))
     if p.curve is not None:
-        elapsed = jnp.where(jnp.log10(T) < cutoff-1.e-12, jnp.inf, elapsed)
+        stalled = jnp.log10(T) < cutoff-1.e-12
+        if fraction < 1.:
+            stalled = goal < energy[..., knot]
+        elapsed = jnp.where(stalled, jnp.inf, elapsed)
         if release is not None:
             available = jnp.maximum(first-endpoint, 0.)
             release *= available/jnp.where(first > last, first-last, 1.)

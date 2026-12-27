@@ -222,5 +222,86 @@ class FB22Net:
         return Exchange(jnp.maximum(net, 0.), jnp.maximum(-net, 0.), base.drag)
 
 
+def stagnation_excess(mach_squared):
+    """Stagnation pressure above ambient, in units of ambient pressure.
+
+    Decelerate subsonic gas isentropically. Above Mach one, first cross
+    a normal shock. expm1 keeps the small-slip limit accurate.
+    """
+    upstream = jnp.maximum(1., mach_squared)
+    jump = (2.*GAMMA/(GAMMA+1.))*(upstream-1.)
+    b = (GAMMA-1.)/2.
+    post = (1.+b*upstream)/(GAMMA*upstream-b)
+    post = jnp.where(mach_squared < 1., mach_squared, post)
+    compression = GAMMA/(GAMMA-1.)*jnp.log1p(b*post)
+    return jump+(1.+jump)*jnp.expm1(compression)
+
+
+@dataclass(frozen=True)
+class CloudTail:
+    """Pressure on the surviving head and entrainment along a radiative tail.
+
+    Try f_cool=f_mix=1, f_turb=.1 and c_drag=.5. In a radiating wind
+    set Medium(slip_heat=1.) to include shear heat in the cooling time.
+    Requires a retained mass per stream. See docs/cloud-growth.md.
+    """
+
+    stretch: float = 1.
+    cooling_fraction: float = 1.
+    retained_mass = True
+    cooling_path = True
+
+    def __post_init__(self):
+        if not isfinite(self.stretch) or self.stretch < 0.:
+            raise ValueError("stretch must be nonnegative and finite")
+        if not 0. < self.cooling_fraction <= 1.:
+            raise ValueError("cooling_fraction must be in (0, 1]")
+
+    @staticmethod
+    def mixing_area(retained, shape):
+        """Effective cooling area divided by the equal-volume sphere area."""
+        head = jnp.cbrt(retained)
+        return head*(head+(shape-1.))
+
+    def stretch_rate(self, s, grow, loss):
+        """Rate of increase in tail length, in units of two cloud radii."""
+        z = s.retained
+        factor = (1.-z)/jnp.maximum(z, 1.-z)
+        return .5*self.stretch*factor*jnp.abs(s.slip)/s.radius
+
+    def __call__(self, s, model, cooling):
+        head = jnp.cbrt(s.retained)
+        core = s.radius*head
+        surface = self.mixing_area(s.retained, s.shape)
+        cool = s.inv_capture
+        if cool is None:
+            # Constant molecular weight and full thermalization of the slip.
+            feed = model.f_cool+model.f_mix*jnp.sqrt(s.temperature_ratio)
+            x = model.f_cool/jnp.where(feed > 0., feed, 1.)
+            peak = s.temperature*(1.+x*(s.temperature_ratio-1.))
+            peak += .5*(GAMMA-1.)/GAMMA*x*(1.-x)*s.slip**2
+            stop = s.temperature+(1.-self.cooling_fraction)*(peak-s.temperature)
+            travel = isobaric_time(stop, peak, s.pressure, cooling)
+            cool = 1./jnp.where(travel > 0., travel, jnp.inf)
+
+        # v * min(Da^1/2, Da^1/4), Da = R_head / (v t_cool).
+        v = s.radius*s.inv_mix
+        slow = jnp.sqrt(v*core*cool)
+        cs2 = GAMMA*s.pressure/s.rho
+        speed = jnp.minimum(jnp.sqrt(cs2), jnp.minimum(slow, jnp.sqrt(v*slow)))
+        wind = jnp.maximum(jnp.abs(s.slip), v)
+        norm = wind+s.chi*core*cool
+        escaped = wind/jnp.where(norm > 0., norm, 1.)
+
+        # N * 4 pi R^2 * rho. Only the surviving head intercepts pressure.
+        scale = 3.*s.M/(s.chi*s.radius)
+        grow = model.f_cool*scale*surface*speed
+        loss = model.f_mix*scale*head**2*jnp.sqrt(s.chi)*v*escaped
+        pressure = stagnation_excess(s.slip**2/cs2)
+        drag = model.c_drag*.25*scale*head**2*pressure*(cs2/GAMMA)*jnp.sign(s.slip)
+        return Exchange(grow, loss, drag)
+
+
 LAWS = {"dutta25": Dutta25, "ng24-loss": NG24Loss, "fb22-net": FB22Net,
-        "turbulent-interface": TurbulentInterface, "mixing-parcel": MixingParcel}
+        "turbulent-interface": TurbulentInterface, "mixing-parcel": MixingParcel,
+        "cloud-tail": CloudTail}
