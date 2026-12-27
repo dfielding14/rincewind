@@ -7,7 +7,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rincewind.clouds import Clouds, Exchange, Sizes
+from rincewind.cloud_laws import MixingParcel
+from rincewind.clouds import Clouds, Exchange, Sizes, sphere_measure
 from rincewind.cold_flow import velocity
 from rincewind.multiphase import CP, cloud_temperature, exchange_cells, frequency_cells
 from rincewind.physics import GAMMA
@@ -131,11 +132,13 @@ class ExchangeCells(unittest.TestCase):
 
     def test_wind_and_model_roundtrip(self):
         grid = Sizes([1.e-8, 2.e-8, 4.e-8], [0., 1., 0.])
-        model = Clouds(.002, .3, grid, .0025, law="mixing-parcel",
+        model = Clouds(.002, .3, grid, .0025, law=MixingParcel(stretch=1.),
+                       f_mix=1., f_cool=1.,
                        population=Sectional(.3, .4, turbulent_speed=.05))
         run = simulate(n=32, end=.006, frames=2, clouds=model)
         self.assertEqual(Clouds.from_run(run), model)
         self.assertTrue(np.all(run["cold_classes"][-1, ..., 0].sum(1) > 0.))
+        self.assertGreater(run["cloud_surface"][-1].sum(), sphere_measure(run["cold_classes"][-1]).sum())
         for key in ("cloud_fragmented", "cloud_coagulated", "cloud_collision_loss",
                     "cloud_projection_loss", "cloud_grown", "cloud_shed"):
             self.assertGreater(run[key][-1], 0.)

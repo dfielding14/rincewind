@@ -9,7 +9,7 @@ import numpy as np
 
 from . import cold_flow
 from .advance import State, THERMAL_LIMIT, THERMAL_TARGET, split_step, valid, wave_limits
-from .clouds import Clouds, Sizes, coupled_rates
+from .clouds import Clouds, Sizes, coupled_rates, sphere_measure
 from .cloud_sources import (CP, _launch_mass, _sum_classes, cloud_temperature, exchange_cells,
                             frequency, frequency_cells)
 from .physics import potential
@@ -28,7 +28,10 @@ def population(M, v, x, gravity, model):
     if isinstance(model.mass, Sizes):
         M = jnp.asarray(model.mass.weights)[:, None]*M
     energy = CP*model.temperature + .5*v**2 + potential(centers(x), *gravity)
-    return jnp.stack((M, M*v, M*energy, jnp.zeros_like(M), M/_launch_mass(model)), axis=-1)
+    C = jnp.stack((M, M*v, M*energy, jnp.zeros_like(M), M/_launch_mass(model)), axis=-1)
+    if model.stretching:
+        C = jnp.concatenate((C, sphere_measure(C)[..., None]), axis=-1)
+    return C
 
 
 def source(x, gravity, rsrc, model):
@@ -64,8 +67,11 @@ def initial(state, gravity, model, cold_profile):
 def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None, resolved=False):
     """Local exchange. With resolved=True, keep one tally per cell."""
     volume, r = cold_flow._metrics(x, geometry)
-    gas, cold, ledger, peak = exchange_cells(U[:, :4], C, volume, potential(r, *gravity), dt,
-                                             model, cooling, position=r, time=time)
+    surface = C[..., 5] if model.stretching else None
+    gas, cold, ledger, peak = exchange_cells(U[:, :4], C[..., :5], volume, potential(r, *gravity), dt,
+                                             model, cooling, position=r, time=time, surface=surface)
+    if model.stretching:
+        cold = jnp.concatenate((cold, ledger.surface[..., None]), axis=-1)
     G, L = _sum_classes(ledger.grow), _sum_classes(ledger.loss)
     tally = Transfer(ledger.hot, G, L, _sum_classes(ledger.drag), _sum_classes(ledger.radiation),
                      _sum_classes(ledger.remnant[..., 0]), _sum_classes(ledger.remnant[..., 4]),
@@ -97,8 +103,9 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
             speed = jnp.maximum(abs(w[1:]-model.velocity), abs(w[:-1]-model.velocity))
             limits = jnp.minimum(limits, jnp.where(launch, cfl*jnp.diff(s.x)/speed, jnp.inf))
         cold_dt = cold_flow.wave_limit(s.C, s.x, w, gravity, cfl, 0.)
-        r, counts = coupled_rates(q, s.C, model, cooling, volume=volumes(s.x),
-                                  position=centers(s.x), time=s.t)
+        surface = s.C[..., 5] if model.stretching else None
+        r, counts = coupled_rates(q, s.C[..., :5], model, cooling, volume=volumes(s.x),
+                                  position=centers(s.x), time=s.t, surface=surface)
         freq = frequency(q, s.U[:, 0], s.C, r, hc, counts)
         short = jnp.minimum(jnp.minimum(limits.min(), cold_dt), 1.8*model.step_fraction/freq)
         dt = s.fraction*jnp.minimum(jnp.minimum(stop-s.t, horizon), short)
@@ -120,8 +127,8 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
             t=s.t+dt, x=xn, U=U, C=C, steps=s.steps+1, fraction=1.,
             rad=s.rad+loss, out=s.out+(flux[-1]-flux[0]), force=s.force+impulse.sum(),
             peaks=jnp.maximum(s.peaks, change.max(1)), caps=target*dt/change.max(0),
-            cold_outward=s.cold_outward+cold.outward, cold_force=s.cold_force+cold.force,
-            cold_injected=s.cold_injected+dt*inject.reshape(-1, 5).sum(0),
+            cold_outward=s.cold_outward+cold.outward[:5], cold_force=s.cold_force+cold.force,
+            cold_injected=s.cold_injected+dt*inject[..., :5].reshape(-1, 5).sum(0),
             cold_merged=s.cold_merged+cold.merged.sum(),
             cold_gravity_error=s.cold_gravity_error+cold.gravity_error.sum(),
             transfer=transfer, exchange_peak=jnp.maximum(s.exchange_peak, peak))
@@ -133,8 +140,11 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
 
 def snapshot(s, q, model):
     """The cloud volume fraction tests the dilute-cloud assumption."""
-    classes = dict(cold_classes=s.C) if s.C.ndim == 3 else {}
-    C = s.C.sum(0) if classes else s.C
+    C = s.C[..., :5]
+    classes = dict(cold_classes=C) if C.ndim == 3 else {}
+    C = C.sum(0) if classes else C
+    if model.stretching:
+        classes["cloud_surface"] = s.C[..., 5]
     filling = (C[:, 0]/s.U[:, 0]) * (model.temperature*q[:, 0]/q[:, 2])
     return dict(**classes, cold_U=C, cloud_filling=filling, cold_injected=s.cold_injected,
                 cold_outward=s.cold_outward, cold_force=s.cold_force,
