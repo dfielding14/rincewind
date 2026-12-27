@@ -59,7 +59,7 @@ With per-ion emission tables, `state.medium.interface` gives the prompt photon r
 
 ## Close the budgets
 
-The diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**, which pays for the volume it displaces on expansion. Binding energy is tallied from the ions separately. The calculations assume a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes.
+The diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. In pressure balance a cloud stream carries potential and bulk kinetic energy plus **enthalpy**, which pays for the volume it displaces on expansion. Binding energy is tallied from the ions separately. The calculations here assume a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes. For rapidly cooling clouds or rapid pressure changes, compare with a [finite pressure response](cloud-response.md).
 
 Use `wind.phases(state)["filling"]` for cloud volume divided by shell volume. The dilute model assigns the whole shell to diffuse gas, so this fraction must stay much smaller than one. `state.medium.peak_filling` tracks the largest fraction so far, including just before and after radiation updates. Within $10^{-8}$ of unity, further evolution raises `radhydro.AdvanceError`. Inspect or save its `state` and check earlier snapshots to see where the dilute assumption failed. Smaller timesteps cannot restore the missing volume.
 
