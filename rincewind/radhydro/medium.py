@@ -23,6 +23,8 @@ class Medium:
     For integer counts, thin outer layers resolve the illuminated skin.
     exchange_depth < 1 assigns exchange to an outer layer of that mass
     fraction. Integer counts then subdivide the remaining mass inside it.
+    skin_heat directs a fraction of the condensing donor's excess enthalpy
+    and dissipated slip energy into this layer's implicit energy equation.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -43,11 +45,14 @@ class Medium:
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
+    skin_heat: float = 0.
 
     def __post_init__(self):
         if (not 0. <= self.source_fraction < 1. or
                 (self.source_fraction and (not self.implicit or self.clouds is None))):
             raise ValueError("A source fraction in (0,1) requires implicit clouds")
+        if self.source_fraction and self.clouds.sectional:
+            raise ValueError("Deferred launch heating is incompatible with sectional rebinning")
         weights = self.layers
         depth = self.exchange_depth
         if not 0. < depth <= 1.:
@@ -55,6 +60,10 @@ class Medium:
         skin = depth < 1.
         if skin and self.clouds is None:
             raise ValueError("Surface exchange requires clouds")
+        if not 0. <= self.skin_heat <= 1.:
+            raise ValueError("Choose skin_heat in [0, 1]")
+        if self.skin_heat and (not skin or not self.implicit or self.clouds.sectional):
+            raise ValueError("skin_heat requires implicit surface exchange without sectional rebinning")
         if isinstance(weights, (int, np.integer)):
             if weights < 1:
                 raise ValueError("Choose at least one cloud layer")
@@ -131,7 +140,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "projection_loss", "stream_loss", "gravity_error", "wake", "dropout",
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
-          "scattering_work", "escaped_light", "shielded_light", "partial_loss")
+          "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat")
 
 
 class Components(NamedTuple):

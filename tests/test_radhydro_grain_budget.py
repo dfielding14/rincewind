@@ -37,8 +37,8 @@ class SolidBudget(unittest.TestCase):
     def test_gross_exchange_at_equal_depletion(self):
         w, s = self.wind, self.start
         dt = 1.e9
-        _, _, extra, _, _ = interface.exchange(w.inputs, w.options, w.grid(s), s.U,
-                                                s.ions, s.medium, s.time, dt)
+        _, _, extra, *_ = interface.exchange(w.inputs, w.options, w.grid(s), s.U,
+                                               s.ions, s.medium, s.time, dt)
         t = w.transfers(s._replace(medium=extra))
         expected = t["dust_initial"][1]*(dt*1.e-13)
         self.assertTrue(np.all(expected > 0.))
@@ -68,8 +68,8 @@ class SolidBudget(unittest.TestCase):
         options = replace(w.options, medium=model)
         # Move below the minimum mass per cloud while preserving all matter.
         extra = s.medium._replace(cold=s.medium.cold.at[..., 4].multiply(200.))
-        _, _, extra, _, _ = interface.exchange(w.inputs, options, w.grid(s), s.U,
-                                                s.ions, extra, s.time, 1.e9)
+        _, _, extra, *_ = interface.exchange(w.inputs, options, w.grid(s), s.U,
+                                               s.ions, extra, s.time, 1.e9)
         assert_array_equal(extra.cold, 0.)
         t = w.transfers(s._replace(medium=extra))
         shed, captured = t["dust_received"]

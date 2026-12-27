@@ -96,7 +96,9 @@ the implicit energy equation of that layer. Injection still supplies its
 full energy, momentum and composition. This allows radiative cooling to
 balance steady heating without forcing a large intermediate temperature
 excursion during grain reactions and mixing. New layers and cooler sources
-receive their full enthalpy during transport.
+receive their full enthalpy during transport. A destroyed cloud gives its
+reserved heat to the diffuse gas along with its remaining mass. Sectional
+rebinning has no unique destination for the reserved heat and is unsupported.
 
 While reserving heat, limit $\Delta M/M$ to `source_fraction`. Timestep
 checks still apply to thermal and ionic changes. Reduce both `source_fraction`

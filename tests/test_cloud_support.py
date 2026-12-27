@@ -45,6 +45,7 @@ class CloudSupport(unittest.TestCase):
         np.testing.assert_allclose(s["inferred_motion"], -crossing*rate/3., rtol=2.e-11)
         uniform = 5.*cloud.temperature*fields["cloud_radius"]/(G*1.e29)
         np.testing.assert_allclose(s["virial_ratio"], uniform, rtol=1.e-12)
+        np.testing.assert_allclose(s["surface_volume_fraction"], w.options.medium.layers[-1])
         self.assertTrue(np.all(s["freefall_time"] > 0.))
         with self.assertRaisesRegex(ValueError, "earlier"):
             cloud_checks(w, first, previous=state)

@@ -58,8 +58,8 @@ def cooling_times(p, opt, s):
     return rates
 
 
-def exchange(p, opt, g, U, ions, extra, time, dt):
-    """Exchange at common pressure. Normalized emission adds no extra loss."""
+def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
+    """Exchange at common pressure. Return any deferred heat [erg] by phase."""
     net, model = p.plasma, opt.medium
     weights = model.layers
     skin = weights if model.exchange_depth < 1. else None
@@ -79,6 +79,17 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
+    retained = 0.
+    if model.skin_heat:
+        # Only a surviving stream can accept heat. Turbulent dropout and
+        # partial cooling of escaping parcels remain prompt losses.
+        donor = jnp.maximum(book.radiation-book.dropout-book.partial, 0.)
+        retained = jnp.where(cold[..., 0] > 0., model.skin_heat*donor, 0.)
+        book = book._replace(radiation=book.radiation-retained)
+        # Phase 0 is diffuse. The last layer of each stream is its surface.
+        n = len(weights)
+        heat = jnp.zeros((len(U), 1+len(C)*n)).at[:, n::n].set(retained.T)
+        heating = heating+heat
     light = jnp.zeros_like(extra.interface)
     # Keep the last spectrum for sightlines even when feedback is off.
     if model.interface_light and p.curve is None:
@@ -96,11 +107,11 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
                           mixing_loss=book.radiation, partial_loss=book.partial,
                           collision_loss=book.collision_loss,
                           projection_loss=book.projection_loss, wake=book.wake_energy,
-                          dropout=book.dropout)
+                          dropout=book.dropout, skin_heat=retained)
     ni = len(net.weight)
     extra = extra._replace(KL=extra.KL if KL is None else book.KL,
                            surface=extra.surface if surface is None else book.surface,
                            cold=matter.partition(g, cold, weights) if skin is None else cold,
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
-    return after[:, :4], material[:, :ni], extra, lost, peak/model.clouds.step_fraction
+    return after[:, :4], material[:, :ni], extra, lost, peak/model.clouds.step_fraction, heating

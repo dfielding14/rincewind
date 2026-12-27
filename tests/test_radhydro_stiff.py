@@ -96,6 +96,14 @@ class ImplicitTests(unittest.TestCase):
         self.assertLess(abs(w.residuals(b)['energy'])/b.energy[0],1.e-8)
         self.assertEqual(b.floor_heat,0.)
 
+        # A population just below the remnant cutoff returns all of the
+        # supplied energy to the gas, including the deferred launch heat.
+        cold = s.medium.cold.at[0, 1, 4].multiply(101.)
+        tiny = s._replace(medium=s.medium._replace(cold=cold))
+        end = w.advance(tiny, dt)
+        self.assertEqual(end.medium.cold[..., 0].sum(), 0.)
+        self.assertLess(abs(w.residuals(end)["energy"])/end.source[2], 1.e-8)
+
     def test_opaque_illuminated_hydrogen(self):
         x = .38
         w, s, k, eq = self.opaque_cloud(x)

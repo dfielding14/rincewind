@@ -161,8 +161,15 @@ def hydro(p, opt, s, dt, mass, power, move):
         previous = buoyancy.pressure(g, s.U, at=None if move is None else h.center)
         new, extra = compress(h, new, extra, previous, model)
         previous = buoyancy.pressure(h, new)
-        new, ions, extra, lost, peak = interface.exchange(p, opt, h, new, ions, extra, s.time, dt)
+        new, ions, extra, lost, peak, heating = interface.exchange(
+            p, opt, h, new, ions, extra, s.time, dt, heating)
         new, extra = compress(h, new, extra, previous, model)
         if model.source_fraction:
+            # A destroyed stream returns its matter and deferred launch
+            # heat to the diffuse gas in the same shell.
+            clouds = matter.streams(heating[:, 1:], model.layers)
+            returned = jnp.where(extra.cold[..., :1] == 0., clouds, 0.)
+            heating = heating.at[:, 1:].add(-matter.flatten(returned))
+            heating = heating.at[:, 0].add(returned.sum((0, 2)))
             peak = jnp.maximum(peak, injected/model.source_fraction)
     return h, ok, new, ions, added, out, boost, extra, lost, peak, heating

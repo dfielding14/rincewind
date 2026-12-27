@@ -88,7 +88,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     m = a.mass
     endpoint = a
     if opt.medium.implicit:
-        # Include deferred launch heat in the energy equation while
+        # Include deferred launch and interface heat in the energy equation while
         # keeping the pre-heating density and temperature for the first guess.
         source = a._replace(heat=a.heat+heating)
         y, field, error, count, endpoint = stiff.solve(

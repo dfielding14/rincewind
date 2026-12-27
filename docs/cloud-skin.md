@@ -39,3 +39,27 @@ Let $G$ and $L$ be the masses gained and shed. At a boundary enclosing mass frac
 The [transfer calculation](../rincewind/cloud_skin.py) treats each layer as stirred. For mass $m(t)$ receiving material at rate $I$ with specific abundance $y$, its own abundance obeys $m\,dz/dt=I(y-z)$. Integrate this with steady mass rates and constant $y$ over a source step. Use the mean $z$ from that integral as the outgoing abundance. Solve for the mean donors of adjacent layers and a single diffuse donor shared by all streams. Outflow and inflow then carry exactly the same inventory on either side of each boundary.
 
 **Balanced exchange leaves the core untouched.** Growth and stripping occur in the same stirred region. Without internal mixing, progressively thinner skins allow progressively less original material to reach the wind. Under net stripping, finite layers smear sharp transitions and can expose grains early. Splitting and merging conserve the layer inventories but assume that the relative layer structure survives. Grain survival also depends on the time spent in hot gas and on grain processing during mixing, which this transfer rule does not model.
+
+## Let the surface radiate over time
+
+By default the condensing gas promptly radiates its excess thermal enthalpy and dissipated relative kinetic energy. How would the ionization and emission change if some of this energy stayed in the mixed gas? Try the following in a run with evolving ions.
+
+```python
+from rincewind.radhydro import Medium
+
+model = Medium(clouds=clouds, layers=3, exchange_depth=.1,
+               implicit=True, skin_heat=.25)
+```
+
+For an increment of condensing mass $\Delta M$ the surface receives
+
+$$
+Q_{\rm skin}= \epsilon\,\Delta M\left(h_h-h_{\rm skin}
+                       +\tfrac12\Delta v^2\right).
+$$
+
+Here $\epsilon$ is `skin_heat`. The solver removes the same energy from the prompt spectrum and adds it to the implicit enthalpy equation in the outer layer. Evolving ions and grains can then radiate it, or the cloud can keep the heat and expand. `wind.transfers(state)["skin_heat"]` reports cumulative energy received in erg. This transfer is internal. The estimated emission from escaping parcels and the loss of eddy energy in condensation remain prompt. Dissolved remnants have no skin to heat.
+
+This experiment assumes an attached layer with the bulk velocity of its cloud. It requires fixed stream labels, without sectional rebinning. The transfer changes the next step's rates through the skin state. It does not evolve a new population of detached mixing parcels. In particular, `slip_heat` in the [return-time calculation](parcel-cooling.md) changes the estimated time to cool and `skin_heat` changes where the energy goes. Test these assumptions independently. Vary the participating mass, the other layer weights and the timestep. A heated layer may expand faster than pressure can equilibrate.
+
+Check `radhydro.cloud_checks(wind, state)["surface_volume_fraction"]`, the fraction of the cloud volume in its last layer. A hot surface with only 10% of the mass can occupy nearly all the volume. The wind then sees a large cross section even if much of the original dense core remains. Compare the mass in a specified temperature interval to the full mass in the cloud streams.

@@ -81,6 +81,7 @@ def cloud_checks(wind, state, *, previous=None, net_heat=None):
     ratio = 3.*P*volume/binding
     freefall = np.sqrt(3.*np.pi*total/(32.*G*mass.sum(axis=-1)))
     result = dict(virial_ratio=ratio, freefall_time=freefall,
+                  surface_volume_fraction=volumes[..., -1]/total,
                   sound_time=crossing, adiabatic_motion=adiabatic,
                   inferred_motion=crossing*motion)
     if net_heat is not None:
