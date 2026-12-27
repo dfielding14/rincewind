@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .. import cascade
-from ..clouds import Clouds
+from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -94,6 +94,7 @@ class Components(NamedTuple):
     totals: jax.Array
     peak_filling: float
     cloud_out: jax.Array
+    surface: jax.Array      # cloud surface times density^(2/3) / (36π)^(1/3)
 
 
 def record(medium, **values):
@@ -170,10 +171,13 @@ def initial(p, model, U, populations, T, cloud, eddies):
         count = m/np.asarray([c.mass for c in classes])[:, None]
         source = jnp.stack((m, m*v, m*(h+.5*v*v+g.phi), jnp.zeros_like(m), count), -1)
     C = populate(setup, model.layers, g, source)
+    stretch = model.clouds is not None and model.clouds.stretching
+    surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
     bands = len(net.photon)
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
-                       jnp.zeros((n, bands)), jnp.zeros(len(TOTALS)), 0., jnp.zeros(5))
+                       jnp.zeros((n, bands)), jnp.zeros(len(TOTALS)), 0., jnp.zeros(5),
+                       surface)
     a = matter.phases(g, U, ions, extra, model.layers)
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
@@ -190,9 +194,14 @@ def profile(p, model, g, s):
     ne, T = matter.thermal(net, a, x)
     ions, grains = matter.unpack(net, a.material)
     flux = jnp.concatenate((s.flux[:, None], s.medium.flux), axis=1)
+    area = 4.*jnp.pi*radius**2*s.medium.cold[..., 4]
+    if model.clouds is not None and model.clouds.stretching:
+        spheres = sphere_measure(s.medium.cold)
+        area *= s.medium.surface/jnp.where(spheres > 0., spheres, 1.)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
                   ions=ions, dust_mass=grains.mass, grain_count=grains.number,
-                  cloud_radius=radius, filling=volume.sum(axis=(0, 2))/g.volume,
+                  cloud_radius=radius, interface_area=area,
+                  filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
     return jax.device_get(fields)

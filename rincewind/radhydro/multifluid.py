@@ -5,6 +5,7 @@ from functools import partial
 import jax.numpy as jnp
 
 from .. import cascade, cold_flow, dust
+from ..clouds import sphere_measure
 from . import buoyancy, gas, interface, matter, medium
 
 
@@ -103,10 +104,18 @@ def hydro(p, opt, s, dt, mass, power, move):
     if model.clouds is not None:
         src = cold_flow.injection(model.clouds, g, p.medium.radius, geometry=opt.geometry)
         src = medium.populate(p.medium, model.layers, g, src)
-        result = cold_flow.transport_grid(extra.cold, g, h, dt, src, hc=None,
+        added += dt*matter.inventory(net, src, model.layers)
+        C = extra.cold
+        if model.clouds.stretching:
+            C = jnp.concatenate((C, extra.surface[..., None]), axis=-1)
+            src = jnp.concatenate((src, sphere_measure(src)[..., None]), axis=-1)
+        result = cold_flow.transport_grid(C, g, h, dt, src, hc=None,
                                           sink=g.edge[0] > 0., source_phi=g.phi)
         ok &= result.ok
-        added += dt*matter.inventory(net, src, model.layers)
+        if model.clouds.stretching:
+            surface = jnp.maximum(result.C[..., -1], sphere_measure(result.C))
+            extra = extra._replace(surface=surface)
+            result = result._replace(C=result.C[..., :-1], outward=result.outward[:-1])
         added = added.at[1].add(result.force)
         export = matter.inventory(net, result.outward, model.layers)
         extra = extra._replace(cold=result.C, cloud_out=extra.cloud_out+export)

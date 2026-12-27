@@ -64,10 +64,11 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
     passive = matter.distribute(material, jnp.zeros(len(ions)), weights)
     hot = jnp.concatenate((U, passive), axis=-1)
     KL = None if model.turbulence is None else extra.KL
+    surface = extra.surface if model.clouds.stretching else None
     after, cold, book, peak = cloud_sources.exchange_cells(
         hot, C, g.volume, g.phi, dt, model.clouds, position=g.center, time=time,
         temperature=Tc, fields=partial(cooling_times, p, weights),
-        KL=KL, wake=model.wake, confinement=True)
+        KL=KL, wake=model.wake, confinement=True, surface=surface)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     light = jnp.zeros_like(extra.interface)
     if opt.self_light and model.interface_light:
@@ -85,6 +86,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt):
                           dropout=book.dropout)
     ni = len(net.weight)
     extra = extra._replace(KL=extra.KL if KL is None else book.KL,
+                           surface=extra.surface if surface is None else book.surface,
                            cold=matter.partition(g, cold, weights),
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()

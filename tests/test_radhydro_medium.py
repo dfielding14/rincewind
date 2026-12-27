@@ -11,6 +11,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from dust_inputs import plasma
 from rincewind import dust
 from rincewind.cascade import Cascade
+from rincewind.cloud_laws import MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.feedback import Wake
 from rincewind.geometry import Flared
@@ -56,7 +57,8 @@ class MediumTests(unittest.TestCase):
 
     def test_cloud_growth_and_internal_light_in_sphere(self):
         net = hydrogen()
-        model = Medium(clouds=Clouds(1.e18, 2.e6, 1.e29, 7.e11), layers=3,
+        law = MixingParcel(stretch=1.)
+        model = Medium(clouds=Clouds(1.e18, 2.e6, 1.e29, 7.e11, law=law), layers=3,
                        turbulence=Cascade(.1, R/10, mixing=.3), wake=Wake())
         wind = Wind(edges, R, net, medium=model, mass=1.e19, power=1.e34,
                     photons=1.e42, light_travel=True)
@@ -79,6 +81,8 @@ class MediumTests(unittest.TestCase):
         self.assertGreater(intensity(wind, state, [0.])["wind"].sum(), 0.)
         field = wind.phases(state)["flux"][:, 1:, 0]
         self.assertGreater(np.max(field[:, -1]-field[:, 0]), 0.)
+        sphere = 4*np.pi*wind.phases(state)["cloud_radius"]**2*state.medium.cold[..., 4]
+        self.assertTrue(np.any(wind.phases(state)["interface_area"] > 1.00001*sphere))
 
     def test_stars_and_dust_in_a_tube_with_two_cloud_streams(self):
         net = plasma()
