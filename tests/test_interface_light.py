@@ -1,0 +1,123 @@
+"""A cooling layer partitions its prompt loss among photon bands."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+import unittest
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from numpy.testing import assert_allclose
+
+from dust_inputs import plasma
+from rincewind.cloud_laws import CloudTail, MixingParcel
+from rincewind.clouds import Clouds, Sizes
+from rincewind.radhydro import CloudSeed, Medium, Wind, capture, hydrogen, interface
+from rincewind.radiation.atoms import K_B
+
+
+class PromptSpectra(unittest.TestCase):
+    def test_escaping_light_weights_earlier_hotter_stages(self):
+        # Power proportional to E and unit escape hazard give S(E) = E/E_i.
+        # A hard band whose fraction is proportional to E has a known yield.
+        hi, lo = .92, .17
+        errors = []
+        for n in (50, 100):
+            E = jnp.linspace(.1, 1., n)
+            full, part = capture.spectral_weights(E, E, hi, lo, 1., True)
+            assert_allclose([full.sum(), part.sum()], 1., rtol=1.e-13)
+            assert_allclose(full @ E, (hi+lo)/2., rtol=1.e-13)
+            errors.append(abs(part @ E - (2.*hi+lo)/3.))
+        self.assertLess(errors[1], 1.e-8)
+        self.assertLess(errors[1], .1*errors[0])
+
+    def test_rapid_escape_inside_one_interval(self):
+        E = jnp.array([0., 1.])
+        k = 1000.
+        # At constant power, integrate E * (S(E)-S(0)) analytically.
+        p, q = 1./(1.+k), np.log1p(k)/k
+        for fixed, exact in [(True, 1.-1./k), (False, (q-(1.-q)/k-p/2.)/(q-p))]:
+            _, part = capture.spectral_weights(E, jnp.ones(2), 1., 0., k, fixed)
+            assert_allclose(part @ E, exact, rtol=1.e-13)
+
+    def test_stall_and_inaccessible_start(self):
+        E = jnp.array([1., 2., 3.])
+        rate = jnp.array([1., 0., 1.])
+        # A parcel approaching E=2 can lose only half the full excess.
+        full, part = capture.spectral_weights(E, rate, 3., 1., 1.)
+        assert_allclose(full, [0., 0., .5])
+        assert_allclose(part, [0., 0., 1.])
+        full, part = capture.spectral_weights(E, rate, 4., 1., 1.)
+        assert_allclose([full, part], 0.)
+
+    def test_depleted_carbon_and_sub_band_power(self):
+        net = plasma()
+        # Hold H ionized and C neutral. At full abundance they cool
+        # equally. Half the C light lies outside the transported bands.
+        net.impact[:, 0] = 1.e-8
+        net.power[:, 1] = 1.e-22
+        net.power[:, 2] = 1.e-22*net.nuclei[0]/net.nuclei[1]
+        net.bands[:, 1, 0] = net.power[:, 1]/net.photon[0]
+        net.bands[:, 2, 1] = .5*net.power[:, 2]/net.photon[1]
+        x = (net.electrons == 0.).astype(float)
+        x[:2] = 0., 1.
+        cold = x.copy()
+        cold[2] = 0.
+        theta = 1.e4*K_B*(cold @ (net.weight+net.electrons))
+        model = Medium(clouds=Clouds(0., 0., 1.e28, theta, law=CloudTail()), interface_light="path")
+        table = capture.table(net, spectrum=True)
+        p = SimpleNamespace(plasma=net, medium=SimpleNamespace(capture=table, grains=True), curve=None)
+        s = SimpleNamespace(passive_hot=np.r_[x, 0.][None], passive_cold=np.r_[cold, 0.][None],
+                            pressure=1.e-9, rho=1.e-9/(81*theta), temperature=theta,
+                            temperature_ratio=jnp.array([81.]), slip=0., inv_cool=1.,
+                            present=np.array([True]), active=np.array([True]))
+        photons, missing = capture.spectrum(p, SimpleNamespace(medium=model, mode="nei"), s)
+        # One part hot to nine cold restores 10% of the gas-phase C.
+        assert_allclose(photons[0]*net.photon, np.array([1., .05, 0., 0.])/1.1)
+        assert_allclose(missing, 0., atol=1.e-14)
+
+    def test_two_streams_and_retained_skin_heat(self):
+        net = hydrogen([13.6, 55., 500.])
+        net.bands[:] = net.power[..., None]*np.array([.3, .1])/net.photon
+        sizes = Sizes((1.e28, 1.e30), (.5, .5))
+        clouds = Clouds(0., 0., sizes, 8.e11, law=MixingParcel(partial_cooling=True))
+        model = Medium(clouds=clouds, layers=2, exchange_depth=.25, skin_heat=.7,
+                       slip_heat=1., implicit=True, interface_light="path")
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model)
+        s = w.initial(1., 1.e6, 1.e7, ions=[0., 1.], clouds=CloudSeed(1.e-25, temperature=1.e4))
+        dt = 1.e7
+        step = jax.jit(interface.exchange, static_argnames="opt")
+        _, _, m, loss, _, heat = step(w.inputs, w.options, w.grid(s), s.U, s.ions, s.medium, 0., dt)
+        self.assertGreater(heat.sum(), 0.)
+        self.assertGreater(w.transfers(s._replace(medium=m))["partial_loss"], 0.)
+        assert_allclose(dt*m.interface.sum(0)*net.photon/loss, [.3, .1], rtol=1.e-12)
+
+    def test_coupled_emission_and_absorption_converge(self):
+        net = hydrogen([13.6, 54.4, 500.])
+        law = CloudTail(cooling_fraction=.98)
+        clouds = Clouds(0., 0., 1.e28, 8.e11, law=law)
+        model = Medium(clouds=clouds, slip_heat=1., interface_light="path")
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model)
+        start = w.initial(1., 1.e6, 5.e7, ions=[0., 1.], clouds=CloudSeed(1.e-25, temperature=1.e4))
+        counts = []
+        for n in (1, 2, 4):
+            s, prompt, dt = start, 0., 2.e8/n
+            for i in range(n):
+                s = w.advance(s, (i+1)*dt)
+                prompt += dt*s.medium.interface.sum(0)
+            self.assertEqual(s.steps, n)
+            counts.append(np.r_[prompt, s.photons[2]])
+        self.assertTrue(np.all(counts[-1] > 0.))
+        coarse, fine = np.diff(counts, axis=0)
+        self.assertTrue(np.all(abs(fine) < .6*abs(coarse)))
+        residual = w.residuals(s)
+        assert_allclose(residual["energy"]/s.initial[2], 0., atol=1.e-12)
+        assert_allclose(residual["photons"]/s.photons[1], 0., atol=1.e-12)
+
+    def test_requires_a_path_and_per_ion_emission(self):
+        clouds = Clouds(0., 0., 1.e28, 8.e11)
+        for law in ("fb22", MixingParcel()):
+            with self.assertRaisesRegex(ValueError, "cooling path"):
+                Medium(clouds=replace(clouds, law=law), interface_light="path")
+        with self.assertRaisesRegex(ValueError, "per-ion"):
+            capture.table(hydrogen(), curve=([4., 5.], [1., 2.]), spectrum=True)

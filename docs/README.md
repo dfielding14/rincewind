@@ -28,6 +28,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How much light escapes through the sides of a confined wind? | [Gas and light in a circular lobe](radhydro-tube.md) |
 | What if the lobe carries clouds, dust and turbulence? | [Evolve a cloudy, radiating wind](radiating-clouds.md) |
 | Can a bright mixing layer be destroying its cloud? | [Follow a reacting parcel](parcel-cooling.md) and [test how much cool material returns](partial-cooling.md) |
+| How much mass has an accelerating cloud retained since launch? | [Follow its surviving head and growing tail](cloud-growth.md) |
 | Can a growing cloud support itself? | [Cooling, pressure and gravity](cloud-survival.md) |
 | Can drag or inherited motions support a cloud? | [Internal cloud turbulence](cloud-internal.md) |
 | Can a cloud adjust to the wind pressure before it cools? | [Finite cloud pressure response](cloud-response.md) |

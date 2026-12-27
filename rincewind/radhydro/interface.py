@@ -63,6 +63,21 @@ def cooling_times(p, opt, s):
     return rates
 
 
+def _emit(p, opt, s, book):
+    """Keep photons a surviving cloud can retain separate until the last substep."""
+    full, escaped = book.radiation-book.partial, book.partial
+    if opt.medium.skin_heat or book.stirring is not None:
+        donor = jnp.maximum(full-book.dropout, 0.)
+        stir = 0. if book.stirring is None else book.stirring
+        reserve = stir + opt.medium.skin_heat*(donor-stir)
+        full = jnp.stack((full-reserve, reserve))
+        escaped = jnp.stack((escaped, jnp.zeros_like(escaped)))
+    if s is None:
+        return jnp.zeros((*full.shape, len(p.plasma.photon)))
+    photons, _ = capture.spectrum(p, opt, s, full, escaped)
+    return photons
+
+
 def _stream(p, model, g, U, ions, extra, dt, track):
     """Account for detached gas before applying drag and remnant loss."""
     material = jnp.concatenate((ions, extra.grains), axis=-1)
@@ -125,6 +140,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     weights = model.layers
     skin = weights if model.exchange_depth < 1. else None
     track = None if p.medium.grains is None else partial(grain_budget.layers, p)
+    emit = partial(_emit, p, opt) if model.interface_light == "path" else None
+    stir = model.internal.incident if model.internal and model.internal.capture else None
     clouds, fields = model.clouds, partial(cooling_times, p, opt)
     transfer = 0.
     if model.stripped is not None:
@@ -166,7 +183,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         position=g.center, time=time,
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
         cloud_density=density, volume_credit=gap, cell_volume=cell,
-        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
+        KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track,
+        retained_mass=extra.retained_mass, emit=emit, stir=stir)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
     if extra.axial is not None:
@@ -179,6 +197,9 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                                  book.grow.sum(0), book.loss.sum(0))
         extra = extra._replace(J=J)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
+    if stir is not None:
+        gain = jnp.where(cold[..., 0] > 0., book.stirring, 0.)
+        book = book._replace(stirring=gain, radiation=book.radiation-gain)
     retained = 0.
     if model.skin_heat:
         # Only a surviving stream can accept heat. Turbulent dropout and
@@ -192,7 +213,13 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         heating = heating+heat
     light = jnp.zeros_like(extra.interface)
     # Keep the last spectrum for sightlines even when feedback is off.
-    if model.interface_light and p.curve is None and fields is not None:
+    if book.photons is not None:
+        photons = book.photons
+        if model.skin_heat or stir is not None:
+            prompt, reserve = photons
+            photons = prompt + jnp.where(cold[..., :1] > 0., 0., reserve)
+        light = photons.sum(0)/dt
+    elif model.interface_light and p.curve is None and fields is not None:
         thermal = U.at[:, 2].add(-cascade.energy(extra.KL))
         rho, _, P, _ = gas.primitive_gas(g, thermal).T
         hot0 = passive/U[:, :1]
@@ -223,7 +250,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         peak = jnp.maximum(peak, change)
     extra = extra._replace(KL=extra.KL if KL is None else book.KL,
                            surface=extra.surface if surface is None else book.surface,
-                           cold=cold,
+                           cold=cold, retained_mass=book.retained_mass,
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
     change = jnp.maximum(peak, transfer)/model.clouds.step_fraction

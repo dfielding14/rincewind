@@ -34,7 +34,7 @@ def pressure(extra, new, weights):
 
 
 def exchange(g, model, extra, U, C, book, skin, radius, chi, dt):
-    """Restore surviving K and redirect only available donor drag work.
+    """Restore surviving K and stir it with donor drag and capture work.
 
     The thermal mass exchange already counted enthalpy, binding, momentum,
     prompt interface losses and any hot eddy injection. At fixed external
@@ -60,7 +60,8 @@ def exchange(g, model, extra, U, C, book, skin, radius, chi, dt):
         bound -= cascade.energy(book.KL)
     amount = drive.sum(0)
     drive *= jnp.clip(bound/jnp.where(amount>0., amount, 1.), 0., 1.)
-    gain = drive[..., None]*jnp.asarray(weights)
+    capture = 0. if book.stirring is None else book.stirring
+    gain = (drive+capture)[..., None]*jnp.asarray(weights)
     mass = C[..., 0, None]*jnp.asarray(weights)
     if extra.cloud_V is None:
         after, work, heat = cloud_internal.advance(law, K, H, gain, mass, radius[..., None], dt)
@@ -78,7 +79,7 @@ def exchange(g, model, extra, U, C, book, skin, radius, chi, dt):
         change *= jnp.minimum(1., ratio)[..., None]
     C = shift(C, gain, weights)
     U = U.at[:, 2].add(-drive.sum(0))
-    extra = medium.record(extra, internal_shed=lost, internal_drive=gain,
+    extra = medium.record(extra, internal_shed=lost, internal_drive=gain, internal_capture=capture,
                           internal_work=work, internal_decay=heat)
     return U, C, extra._replace(cloud_K=after), change.max()
 

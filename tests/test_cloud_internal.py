@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -19,6 +20,49 @@ from rincewind.radhydro import matter, reactions
 
 
 class InternalTests(unittest.TestCase):
+    def test_stirring_by_captured_gas(self):
+        model = rh.CloudTurbulence(capture=.6)
+        state = SimpleNamespace(temperature_ratio=100., temperature=1./GAMMA)
+        book = SimpleNamespace(grow=2., hstar=jnp.array([0., 1.e-5, -1.e6, 40.]),
+                               cstar=0., dropout=2., partial=1.,
+                               radiation=jnp.array([11., 11., 11., 4.]))
+        # No heating at zero slip, a quadratic at low Mach number, a
+        # sonic cap for large slip and no use of dropout or partial losses.
+        assert_allclose(model.incident(state, book), [0., .6e-10/11., 6., 1.], rtol=2.e-10)
+        with self.assertRaises(ValueError):
+            rh.CloudTurbulence(capture=1.01)
+
+    def test_capture_divides_its_budget_with_skin_and_light(self):
+        from rincewind.cloud_laws import CloudTail
+        from rincewind.radhydro import interface
+
+        net = rh.hydrogen([13.6, 55., 500.])
+        net.bands[:] = net.power[..., None]*np.array([.3, .1])/net.photon
+        clouds = Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(cooling_fraction=.98))
+        budgets = []
+        dt = 1.e7
+        for efficiency in (0., 1.):
+            model = rh.Medium(clouds=clouds, layers=2, skin_heat=.7, exchange_depth=.25,
+                              internal=rh.CloudTurbulence(drag=0., capture=efficiency),
+                              slip_heat=1., implicit=True, interface_light="path")
+            w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model)
+            s = w.initial(1., 1.e6, 1.e7, ions=[0., 1.], clouds=rh.CloudSeed(1.e-25))
+            step = jax.jit(interface.exchange, static_argnames="opt")
+            _, _, m, radiated, _, heat = step(w.inputs, w.options, w.grid(s), s.U,
+                                               s.ions, s.medium, 0., dt)
+            gain = w.transfers(s._replace(medium=m))["internal_capture"]
+            assert_allclose(m.interface.sum(0)*dt*net.photon/radiated, [.3, .1])
+            budgets.append([gain, radiated, heat.sum()])
+        base, active = np.asarray(budgets)
+        self.assertEqual(base[0], 0.)
+        self.assertGreater(active[0], 0.)
+        assert_allclose((base[1:]-active[1:])/active[0], [.3, .7])
+        end = w.advance(s, 2.*dt)
+        res = w.residuals(end)
+        self.assertGreater(w.transfers(end)["internal_capture"], 0.)
+        assert_allclose(res["energy"]/end.initial[2], 0., atol=1.e-12)
+        assert_allclose(res["internal_energy"]/end.medium.cloud_K.sum(), 0., atol=1.e-12)
+
     def test_thermal_floor_and_adiabat(self):
         thermal = jnp.geomspace(1.e-9, 1.e8, 71)[:, None]
         bound = jnp.geomspace(1.e-9, 1.e8, 61)

@@ -13,6 +13,8 @@ Does condensation stop when a cloud catches up with the wind? How fast does a su
 
 Also try [turbulent-interface and mixing-parcel](interface-law.md) for turbulent winds. The latter can follow the [changing area of a cloud](cloud-area.md).
 
+[CloudTail](cloud-growth.md) tracks surviving original mass. It applies pressure to the head and lets diffuse gas condense along the tail. Try it when loss and growth act over different areas.
+
 All four choices in the table use the same explicit ram-pressure force, donor velocities and energy budget. The laws return **shell totals** $G,L\ge 0$ in mass per time and signed force $F$ in momentum per time. They do not create cloud seeds or change the cloud count directly. Choose a separate [population model](population.md) for fragmentation or coagulation.
 
 ```python

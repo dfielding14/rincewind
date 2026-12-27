@@ -204,6 +204,8 @@ class Clouds:
                 raise ValueError(f"Cloud {kind} must be a built-in name or a callable")
         if self.law is fb22:
             object.__setattr__(self, "law", "fb22")
+        if self.retained_mass and not (self.sectional or self.population == "fixed"):
+            raise ValueError("Retained cloud mass requires a fixed population or sectional bins")
         if self.stretching and not (self.sectional or self.population == "fixed"):
             raise ValueError("Evolving area requires 'fixed' or a sectional population")
         if self.sectional:
@@ -228,6 +230,11 @@ class Clouds:
     @property
     def stretching(self):
         return getattr(self.law, "stretch", 0.) > 0.
+
+    @property
+    def retained_mass(self):
+        """Whether the law tracks launch material that never left the cloud."""
+        return getattr(self.law, "retained_mass", False)
 
     def classes(self):
         """Scalar-mass models for individual launch classes, in output order."""
@@ -378,6 +385,7 @@ class Local(NamedTuple):
     inv_capture: jax.Array | None = None
     release: jax.Array | None = None
     cold_pressure: jax.Array | None = None
+    retained: jax.Array | None = None
 
 
 def sphere_measure(C):
@@ -388,9 +396,48 @@ def sphere_measure(C):
     return jnp.where(valid, M/jnp.cbrt(m), 0.)
 
 
+def _moments(model):
+    """Cold-only transport columns, in order, and their values at launch."""
+    fields = {}
+    if model.stretching:
+        fields["surface"] = sphere_measure
+    if model.retained_mass:
+        fields["retained_mass"] = lambda C: C[..., 0]
+    return fields
+
+
+def pack_moments(C, model, state=None):
+    """Append cold-only inventories from a mapping or initialize fresh clouds."""
+    values = [seed(C) if state is None else state[key]
+              for key, seed in _moments(model).items()]
+    return jnp.concatenate((C, jnp.stack(values, axis=-1)), axis=-1) if values else C
+
+
+def split_moments(C, model, *, projected=False):
+    """Separate moment columns. After projection enforce the new sphere area."""
+    fields = _moments(model)
+    width = C.shape[-1]-len(fields)
+    if width < 5:
+        raise ValueError("Cold transport state lacks required cloud inventories")
+    moments = {key: C[..., i] for i, key in enumerate(fields, width)}
+    if projected and model.stretching:
+        moments["surface"] = jnp.maximum(moments["surface"], sphere_measure(C))
+    return C[..., :width], moments
+
+
+def retained_fraction(C, retained_mass):
+    """Fraction still present since launch. Empty streams have fraction zero."""
+    M = C[..., 0]
+    R = jnp.asarray(retained_mass)
+    if R.shape != M.shape or jnp.iscomplexobj(R):
+        raise ValueError("Supply one real retained_mass per cloud stream and cell")
+    valid = (R >= 0.) & (R <= (1.+1.e-12)*M)
+    return jnp.where(valid, jnp.minimum(R/jnp.where(M > 0., M, 1.), 1.), jnp.nan)
+
+
 def local(q, C, model, cooling, *, volume=None, position=None, time=None,
           temperature=None, fields=None, confining=None, surface=None, skin=None, cloud_K=None,
-          cloud_density=None):
+          cloud_density=None, retained_mass=None):
     """Pressure-confined spheres. The ambient thermal pressure is q[:, 2].
 
     confining is the pressure inside each cloud, shared across bins (one
@@ -402,6 +449,8 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     internal pressure and gives s.cold_pressure at the participating face.
     With independent volumes, cloud_density=(bulk, face) supplies the
     actual densities of the cloud and its participating material.
+    For laws tracking launch material, retained_mass is extensive and
+    s.retained is its fraction of the current cloud mass.
     """
     if isinstance(model.mass, Sizes):
         if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
@@ -466,12 +515,16 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     if surface is not None:
         area = _checked(surface, present)
         shape = jnp.maximum(1., area/(safe/jnp.cbrt(mass)))
+    if model.retained_mass != (retained_mass is not None):
+        raise ValueError("Supply retained_mass only for a law tracking launch material")
+    retained = None if retained_mass is None else retained_fraction(C, retained_mass)
     s = Local(M, N, mass, rho, pressure, v, momentum/safe, zh, wind/safe,
               radius, chi, slip, tcc, tcool, xi, inv_cool, inv_mix, drag,
               present, active, volume, position, time, jnp.broadcast_to(T, M.shape),
               jnp.zeros_like(M), None, q[:, 4:] if q.shape[1] > 4 else None,
               C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None,
-              confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure)
+              confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure,
+              retained=retained)
     if fields is None:
         return s
     supplied = fields(s)

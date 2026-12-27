@@ -9,7 +9,8 @@ import numpy as np
 
 from .. import cascade
 from ..cloud_internal import CloudTurbulence
-from ..clouds import Clouds, sphere_measure
+from ..cloud_laws import CloudTail, MixingParcel
+from ..clouds import Clouds, retained_fraction, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -30,6 +31,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
+    interface_light="path" integrates prompt emission along that path.
+    True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
     response gives the weak-wave adjustment time in sound crossings.
@@ -52,7 +55,7 @@ class Medium:
     ambient_dust: float = 0.
     wind_dust: float = 0.
     cloud_dust: float = 1.
-    interface_light: bool = True
+    interface_light: bool | str = True
     implicit: bool = False
     cloud_trace: float = 0.
     scattering: bool = False
@@ -142,6 +145,11 @@ class Medium:
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
         law = None if self.clouds is None else self.clouds.law
+        if self.interface_light not in (True, False, "path"):
+            raise ValueError("Choose True, False or 'path' for interface_light")
+        if self.interface_light == "path" and not (
+                isinstance(law, (CloudTail, MixingParcel)) and capture.enabled(law)):
+            raise ValueError("interface_light='path' requires CloudTail or a MixingParcel cooling path")
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
         if (not 0. <= self.slip_heat <= 1. or
@@ -201,7 +209,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "dissolved")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
-            "internal_drive", "internal_work", "internal_decay")
+            "internal_drive", "internal_work", "internal_decay", "internal_capture")
 
 
 def accounts(K):
@@ -226,6 +234,7 @@ class Components(NamedTuple):
     cloud_V: jax.Array | None = None   # actual volume per stream, shell and layer [cm³]
     viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
     axial: jax.Array | None = None     # axial energy fraction of the diffuse wake
+    retained_mass: jax.Array | None = None  # surviving launch material [stream, cell], g
 
 
 def record(medium, **values):
@@ -279,7 +288,8 @@ def setup(model, net, radius, g, curve):
             collisions = ShockLoss(jnp.log10(theta), power)
     path = None
     if clouds is not None and capture.enabled(clouds.law):
-        path = capture.table(net, curve, lines=model.capture_lines)
+        path = capture.table(net, curve, lines=model.capture_lines,
+                             spectrum=model.interface_light == "path")
     return replace(model, dust=None), Setup(radius, grains, material, cie, collisions,
                                           capture=path)
 
@@ -351,6 +361,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
+    if model.clouds is not None and model.clouds.retained_mass:
+        extra = extra._replace(retained_mass=C[..., 0])
     if model.stress is not None and model.stress.return_time:
         extra = extra._replace(axial=jnp.full(n, 1./3.))
     if Kcloud is not None:
@@ -402,15 +414,21 @@ def profile(p, model, g, s):
     ions, grains = matter.unpack(net, a.material)
     flux = jnp.concatenate((s.flux[:, None], s.medium.flux), axis=1)
     area = 4.*jnp.pi*radius**2*s.medium.cold[..., 4]
+    shape = 1.
     if model.clouds is not None and model.clouds.stretching:
         spheres = sphere_measure(s.medium.cold)
-        area *= s.medium.surface/jnp.where(spheres > 0., spheres, 1.)
+        shape = jnp.maximum(1., s.medium.surface/jnp.where(spheres > 0., spheres, 1.))
+    if s.medium.retained_mass is not None and hasattr(model.clouds.law, "mixing_area"):
+        fraction = retained_fraction(s.medium.cold, s.medium.retained_mass)
+        shape = model.clouds.law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
                   ions=ions, dust_mass=grains.mass, grain_count=grains.number,
-                  cloud_radius=radius, interface_area=area,
+                  cloud_radius=radius, interface_area=area*shape,
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
+    if s.medium.retained_mass is not None:
+        fields["cloud_retained_mass"] = s.medium.retained_mass
     if model.internal is not None:
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]

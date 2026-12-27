@@ -19,6 +19,8 @@ class CloudTurbulence:
     Drag heating is bounded by the available work times both drag and
     transmission/(1+sqrt(density contrast)). Unit transmission assigns the
     planar cold shock share to turbulence, an uncalibrated assumption.
+    Capture redirects some of the slip power of condensing gas from
+    prompt radiation into internal motions. See docs/cloud-internal.md.
     At decay=1, the initial energy decay time is R/v_rms.
     """
 
@@ -26,6 +28,7 @@ class CloudTurbulence:
     drag: float = .02
     transmission: float = 1.
     decay: float = 1.
+    capture: float = 0.
 
     def __post_init__(self):
         v = self.dispersion
@@ -38,6 +41,8 @@ class CloudTurbulence:
         if not (0. <= self.drag <= 1. and 0. <= self.transmission < inf
                 and 0. <= self.decay < inf):
             raise ValueError('Check internal drag, transmission and decay coefficients')
+        if not 0. <= self.capture <= 1.:
+            raise ValueError('Capture stirring efficiency must be in [0, 1]')
 
     def injection(self, mass, weights):
         """Layer kinetic energy or injection rate for stream × shell masses."""
@@ -48,6 +53,17 @@ class CloudTurbulence:
         """Energy redirected from prompt hot heating, using the donor velocities."""
         f = jnp.minimum(self.drag, self.transmission/(1.+jnp.sqrt(chi)))
         return jnp.maximum(jnp.minimum(f*work, available), 0.)
+
+    def incident(self, s, book):
+        """Random kinetic energy supplied by capture during one exchange [erg]."""
+        root = jnp.sqrt(s.temperature_ratio)
+        # Variance from independent encounters, limited by the sound speed
+        # of the cooling mixture. Use the recoil-corrected donor velocities.
+        variance = (book.hstar-book.cstar)**2/(1.+root)
+        sound2 = GAMMA*s.temperature*root
+        energy = .5*self.capture*book.grow*variance*sound2/(sound2+variance)
+        available = jnp.maximum(book.radiation-book.dropout-book.partial, 0.)
+        return jnp.minimum(energy, available)
 
     def heat(self, K, mass, radius, dt):
         """Dissipated energy [erg]. Exact decay at fixed mass and radius."""

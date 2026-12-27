@@ -68,11 +68,14 @@ def _class_powers(run, frame, s, units, model, mix_fraction, hot_fraction, cold_
             surface = run["cloud_surface"][frame] if "cloud_surface" in run else None
             if surface is None and model.stretching:
                 raise ValueError("Mixing power with stretching requires cloud_surface")
+            if model.retained_mass and "cloud_retained_mass" not in run:
+                raise ValueError("This mixing law requires cloud_retained_mass")
+            retained = run["cloud_retained_mass"][frame] if model.retained_mass else None
             k, stirring = _stirring(run, frame, rho*s.volume)
             r = rates(jnp.asarray(s.q), jnp.asarray(C), model, cooling,
                       volume=jnp.asarray(s.volume), position=jnp.asarray(s.position),
                       time=jnp.asarray(s.time), confining=s.cloud_pressure,
-                      surface=surface, fields=stirring)
+                      surface=surface, retained_mass=retained, fields=stirring)
             # Instantaneous limit of the energy loss in multiphase.exchange.
             specific = GAMMA/(GAMMA-1)*(Th-Tc) + .5*(vh-s.vc)**2 + k
             L[:, 0] = mix*(np.asarray(r.grow)*specific+np.asarray(r.partial))*units.luminosity_erg_s

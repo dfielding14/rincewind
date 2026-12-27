@@ -1,0 +1,156 @@
+"""Check area, pressure and radiative capture for a cloud with a tail."""
+
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import jax
+import numpy as np
+
+from rincewind.cloud_laws import CloudTail, stagnation_excess
+from rincewind.clouds import Clouds, rates, sphere_measure
+from rincewind.physics import GAMMA, Cooling
+
+
+class CloudGrowth(unittest.TestCase):
+    model = Clouds(0., 0., 1., 1., f_cool=1., f_mix=1., law="cloud-tail")
+
+    def test_pressure(self):
+        m2 = np.array([0., 1.e-18, .25, 1., 2.25, 9., 100.])
+        excess = stagnation_excess(m2)
+        self.assertEqual(excess[0], 0.)
+        self.assertAlmostEqual(excess[1]/m2[1], GAMMA/2.)
+        np.testing.assert_allclose(1.+excess[2:4], (1.+m2[2:4]/3.)**2.5)
+        # Rayleigh pitot relation for gamma = 5/3.
+        t = m2[3:]
+        np.testing.assert_allclose(1.+excess[3:], (4.*t/3.)**2.5*(4./(5.*t-1.))**1.5)
+
+    def test_capture_and_pressure_on_half_radius(self):
+        q = np.tile([1., 0., 100., .7], (4, 1))
+        q[:, 1] = [-30., 30., 0., 30.]
+        C = np.zeros((4, 5))
+        C[:, 0] = 4.*np.pi*100./3.
+        C[:, 4] = 1.
+        retained = C[:, 0]*np.array([1./8., 1./8., 1., 0.])
+        table = Cooling.power_law(10., 0., 1.)
+
+        def measure(q, C):
+            return rates(q, C, self.model, table, retained_mass=retained,
+                         surface=2.*sphere_measure(C))
+
+        r = jax.jit(measure)(q, C)
+        peak = 10.+.2*30.**2*10./11.**2
+        tau = 2.5*(peak**2-1.)/(2.*100.*10.)
+        da = .5/(3.*tau)
+        speed = 3.*min(da**.25, da**.5)
+        escaped = tau/(tau+100.*.5/30.)
+        np.testing.assert_allclose(r.grow[:2], 4.*np.pi*.75*speed)
+        np.testing.assert_allclose(r.loss[:2], 4.*np.pi*.25*10.*3.*escaped)
+        force = .5*np.pi*.25*100.*stagnation_excess(9./GAMMA)
+        np.testing.assert_allclose(r.drag[:2], [-force, force])
+        np.testing.assert_array_equal(np.asarray(r[:3])[:, 2:], 0.)
+
+    def test_stirred_comoving_cloud(self):
+        q = np.array([[1., 0., 100., 0.]])
+        C = np.array([[4.*np.pi*100./3., 0., 0., 0., 1.]])
+
+        def trial(rate):
+            return rates(q, C, self.model, None, retained_mass=C[:, 0],
+                         fields=lambda s: dict(inv_mix=.1, inv_capture=rate))
+
+        stalled, rapid = trial(0.), trial(1.e16)
+        np.testing.assert_allclose(stalled.loss, 4.*np.pi)
+        np.testing.assert_array_equal(stalled.grow, 0.)
+        np.testing.assert_allclose(rapid.grow, 4.*np.pi*np.sqrt(GAMMA*100.))
+        np.testing.assert_array_equal(rapid.drag, 0.)
+        self.assertLess(float(rapid.loss[0]), 1.e-15)
+        with self.assertRaises(ValueError):
+            CloudTail(stretch=-1.)
+        with self.assertRaises(ValueError):
+            CloudTail(cooling_fraction=0.)
+
+    def test_last_part_of_the_path(self):
+        # Stop near the cutoff only if the requested drop in enthalpy fits.
+        q = np.array([[1., 1., 100., 0.]])
+        C = np.array([[1., 0., 0., 0., 1.]])
+        table = Cooling.power_law(1., 0., 1.05)
+
+        def capture(fraction):
+            cl = replace(self.model, law=CloudTail(cooling_fraction=fraction))
+            return rates(q, C, cl, table, retained_mass=C[:, 0]).grow[0]
+
+        self.assertEqual(capture(1.), 0.)
+        self.assertEqual(capture(.999), 0.)
+        self.assertGreater(capture(.99), 0.)
+
+    def test_moving_grid_restart(self):
+        from rincewind.bubble import bubble
+
+        model = Clouds(.001, .3, 1.e-5, .02, f_cool=1., f_mix=1., law=CloudTail(.5))
+        opts = dict(sonic=.1, energy=50., speed=5., n=16, clouds=model)
+        run = bubble(**opts, end=.03, frames=3)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"wind"
+            bubble(**opts, end=.02, frames=2, checkpoint=path)
+            again = bubble(**opts, end=.03, frames=3, checkpoint=path)
+        self.assertEqual(Clouds.from_run(run), model)
+        for key in ("U", "cold_U", "cloud_surface", "cloud_retained_mass"):
+            np.testing.assert_array_equal(run[key], again[key])
+
+    def test_tabulated_cutoff(self):
+        from types import SimpleNamespace
+        from rincewind import radhydro as rh
+        from rincewind.radhydro import capture
+        from rincewind.radiation.atoms import K_B
+
+        net = rh.hydrogen()
+        net = net._replace(impact=np.zeros_like(net.impact))
+        theta = 1.e4*K_B*net.nuclei[0]
+        curve = ([1.05e4, 1.e8], [1.e-22, 1.e-22])
+        medium = rh.Medium(clouds=replace(self.model, mass=1.e29, temperature=theta))
+        wind = rh.Wind([0., 1.e19, 2.e19], 1.e19, net, mode="cie",
+                       cie_curve=curve, medium=medium)
+        x = np.array([[1., 0., 0.]])
+        P = 1.e-10
+        s = SimpleNamespace(passive_hot=x, passive_cold=x, pressure=np.array([P]),
+                            present=np.array([True]), active=np.array([True]), slip=0.,
+                            temperature=theta, rho=P/(100.*theta), temperature_ratio=100.)
+
+        def rate(fraction):
+            clouds = replace(medium.clouds, law=CloudTail(cooling_fraction=fraction))
+            opt = replace(wind.options, medium=replace(medium, clouds=clouds))
+            return capture.fields(wind.inputs, opt, s)["inv_capture"][0]
+
+        self.assertEqual(rate(.999), 0.)
+        tau = 2.5*theta**2*(100.-1.09**2)/(2.*P*net.nuclei[0]**2*1.e-22)
+        np.testing.assert_allclose(rate(.99)*tau, 1., rtol=1.e-4)
+
+    def test_radiating_wake_restart(self):
+        from rincewind import radhydro as rh
+        from rincewind.cascade import Cascade
+        from rincewind.feedback import Wake
+        from rincewind.geometry import Flared
+
+        R = 3.e18
+        clouds = Clouds(1.e18, 2.e6, 1.e29, 7.e11, f_cool=1., f_mix=1., law=CloudTail())
+        medium = rh.Medium(clouds=clouds, slip_heat=1., layers=2,
+                           turbulence=Cascade(.1, R/10, separate_wakes=True), wake=Wake())
+        wind = rh.Wind(np.linspace(0., 2.*R, 7), R, rh.hydrogen(),
+                       mass=1.e19, power=1.e34, photons=1.e42, medium=medium,
+                       geometry=Flared(R, 2.*R, 1.), tube=4)
+        start = wind.initial(.2, 2.e6, 1.e7, clouds=rh.CloudSeed(1.e-26))
+        first = wind.advance(start, 1.e9)
+        with TemporaryDirectory() as folder:
+            file = Path(folder)/"state.npz"
+            wind.save(first, file)
+            a = wind.advance(wind.resume(file), 2.e9)
+            b = wind.advance(first, 2.e9)
+        for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b)):
+            np.testing.assert_array_equal(x, y)
+        self.assertGreater((a.medium.cold[..., 0] - a.medium.retained_mass).sum(), 0.)
+        self.assertGreater(float(wind.transfers(a)["wake"]), 0.)
+        residual = wind.residuals(a)
+        scale = np.abs(a.initial)+np.abs(a.source)
+        np.testing.assert_allclose(residual["energy"]/scale[2], 0., atol=2.e-12)
+        np.testing.assert_allclose(residual["mass"]/scale[0], 0., atol=2.e-12)
