@@ -43,7 +43,10 @@ class StirredWind(unittest.TestCase):
         clouds = Clouds(.002, .3, 1.e-7, .0025, launch_inner=.9)
         run = simulate(turbulence=Cascade(mixing=.1), wake=Wake(), clouds=clouds,
                        geometry=Flared(.04, .1), rho0=.01, n=32, end=.01, frames=2,
-                       moving_budgets=True)
+                       moving_budgets=True, confinement=True)
+        expected = (run["cold_U"][..., 0]/run["U"][..., 0]
+                    * clouds.temperature*run["q"][..., 0]/run["pressure_total"])
+        np.testing.assert_allclose(run["cloud_filling"], expected)
         np.testing.assert_array_equal(run["turbulent_injected"], 0.)
         for k in ("turbulent_dissipated", "turbulent_wakes", "turbulent_dropout"):
             self.assertGreater(run[k][-1], 0.)

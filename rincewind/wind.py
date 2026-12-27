@@ -80,7 +80,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
              perturb=None, parcel_edges=None,
              face_budgets=False, moving_budgets=False, subcycle_enabled=True, thermal_limit=THERMAL_LIMIT, progress=None,
              checkpoint=None, checkpoint_minutes=np.inf, _refinement=None,
-             clouds=None, cold_profile=None, wake=None):
+             clouds=None, cold_profile=None, wake=None, confinement=False):
     """Return snapshots and integrated source, boundary, force and cooling budgets.
 
     By default the cells are spherical. A Flared, Fluted or Tabulated geometry
@@ -93,6 +93,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     turbulence=cascade.Cascade(...) reserves part of the non-directed input
     power for an isotropic turbulent reservoir with pressure and dissipation.
     With clouds, wake=feedback.Wake(...) also stirs eddies using slip losses.
+    Set confinement=True to include turbulent pressure in cloud densities.
     Optional shell_cells targets the estimated cold shell thickness near the
     moving tracer without requiring an independent conductivity.
     outer_contact=True additionally follows a detached material interface
@@ -157,6 +158,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         wake = Wake(**wake)
     if wake is not None and (not isinstance(wake, Wake) or not cascade or clouds is None):
         raise ValueError("Use wake=Wake(...) together with clouds and turbulence=Cascade(...)")
+    if not isinstance(confinement, (bool, np.bool_)) or (confinement and (not cascade or clouds is None)):
+        raise ValueError("Use confinement=True together with clouds and turbulence=Cascade(...)")
     if not 0 <= shell_cells <= n//2:
         raise ValueError("Use shell_cells between zero and n//2")
     if shell_cells and (off or fixed or cooling is None or model is None or field_cells):
@@ -256,7 +259,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     else:
         step = multiphase.timestepper(motion, src, vmax, gravity, boundary, cooling, transport, cfl,
                                       rsrc, clouds, thermal_limit, reference=reference,
-                                      geometry=geometry, turbulence=model, wake=wake)
+                                      geometry=geometry, turbulence=model, wake=wake, confinement=confinement)
     # Round away the last digits, so that a longer run passes through the same output times.
     times = np.array([float(f"{t:.12g}") for t in np.linspace(float(state.t), end, frames+1)])
     times[0] = float(state.t)
@@ -282,7 +285,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         elif model is not None:
             snapshot.update(turbulent_snapshot(state, q, model, cooling, geometry))
         if clouds is not None:
-            snapshot.update(multiphase.snapshot(state, snapshot["q"], clouds))
+            snapshot.update(multiphase.snapshot(state, q if confinement else snapshot["q"], clouds))
         snapshots.append(snapshot)
         if observe:
             samples.append({k: state.track[k] for k in ("r", "T", "rho", "sources", "sink", "front", "persistent")})
@@ -307,6 +310,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                       turbulent_residual=balance-balance[0])
         if wake is not None:
             result.update({"wake_"+k: v for k, v in vars(wake).items() if v is not None})
+        if confinement:
+            result["cloud_confinement"] = True
     elif model is not None:
         params = model.parameters()
         result.update(turbulence_parameters=np.asarray(params), turbulence_names=np.asarray(model._fields[:len(params)]),

@@ -70,12 +70,13 @@ def initial(state, gravity, model, cold_profile, *, geometry=None):
 
 
 def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
-             resolved=False, turbulence=None, wake=None):
+             resolved=False, turbulence=None, wake=None, confinement=False):
     """Local exchange. With resolved=True, keep one tally per cell."""
     volume, r = cold_flow._metrics(x, geometry)
     KL = U[:, 4:6] if isinstance(turbulence, Cascade) else None
-    gas, cold, ledger, peak = exchange_cells(U[:, :4], C, volume, potential(r, *gravity), dt,
-                                             model, cooling, position=r, time=time, KL=KL, wake=wake)
+    gas, cold, ledger, peak = exchange_cells(
+        U[:, :4], C, volume, potential(r, *gravity), dt, model, cooling,
+        position=r, time=time, KL=KL, wake=wake, confinement=confinement)
     G, L = _sum_classes(ledger.grow), _sum_classes(ledger.loss)
     tally = Transfer(ledger.hot, G, L, _sum_classes(ledger.drag), _sum_classes(ledger.radiation),
                      _sum_classes(ledger.remnant[..., 0]), _sum_classes(ledger.remnant[..., 4]),
@@ -95,13 +96,15 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
 
 
 def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
-                rsrc, model, thermal_limit, *, reference=None, geometry=None, turbulence=None, wake=None):
+                rsrc, model, thermal_limit, *, reference=None, geometry=None,
+                turbulence=None, wake=None, confinement=False):
     """Strang split the coupled update on one adaptive clock with full rollback."""
     hc = CP*model.temperature
     target = THERMAL_TARGET * thermal_limit/THERMAL_LIMIT
     start = int(jnp.count_nonzero(src[:, 0]))
     cascade = isinstance(turbulence, Cascade)
-    options = dict(geometry=geometry, resolved=True, turbulence=turbulence, wake=wake)
+    options = dict(geometry=geometry, resolved=True, turbulence=turbulence, wake=wake,
+                   confinement=confinement)
 
     def step(s, stop, rows, used):
         probes = None if s.moving is None else s.moving.faces
@@ -118,7 +121,7 @@ def timestepper(motion, src, vmax, gravity, reservoir, cooling, transport, cfl,
         r = centers(s.x, geometry)
         freq = frequency_cells(s.U[:, :4], s.C, volumes(s.x, geometry), potential(r, *gravity),
                                model, cooling, position=r, time=s.t, wake=wake,
-                               KL=s.U[:, 4:6] if cascade else None)
+                               KL=s.U[:, 4:6] if cascade else None, confinement=confinement)
         short = jnp.minimum(jnp.minimum(limits.min(), cold_dt), 1.8*model.step_fraction/freq)
         dt = s.fraction*jnp.minimum(jnp.minimum(stop-s.t, horizon), short)
         xn = move(dt)
