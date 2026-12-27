@@ -103,9 +103,12 @@ def _rates(g, model, state, hh):
     law, clouds = model.stripped, model.clouds
     U, C, KL = state.hot, state.cold, state.KL
     n = len(C)//2
-    m, count = C[..., 0], C[..., 4]
+    # In a dilute transport tail the count can underflow before the mass.
+    # Leave its inventories for cloud_sources to return to the diffuse gas.
+    count = C[..., 4]
+    m = jnp.where(count > 0., C[..., 0], 0.)
     v = cold_flow.velocity(C)
-    hc = matter.enthalpy(g, C)/_safe(m)
+    hc = jnp.where(m > 0., matter.enthalpy(g, C)/_safe(m), 0.)
     # Specific enthalpies include turbulent pressure. At common
     # pressure the density contrast is the inverse enthalpy ratio.
     chi = hh/_safe(hc)
