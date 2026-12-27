@@ -121,6 +121,18 @@ Near the launch zone, the flow with separate eddies has **less turbulent energy 
 
 With 2,048 cells the mean absolute relative errors over $2.25R$ to $8.75R$ in the two energies, two lengths and $u_c$ are 0.14%, 0.15%, 0.19%, 0.36% and 0.04%, respectively. With only one source of eddies active, both prescriptions agree to within $3\times10^{-13}$ of the peak value of each field on a 512-cell grid. The two populations omit interactions between cascades. Agreement with their steady equations tests the numerical treatment of this assumption.
 
+At the end of the two-scale run, direct stellar stirring supplies 30% of the stellar power to eddies. Drag and shedding convert relative kinetic energy into wakes at a rate equal to 2.95% of the stellar power. Dissipation returns 21.06% of the stellar power to heat. Work drains 11.54%, condensation drains 0.30% and 0.046% leaves the grid as turbulent energy. Work includes numerical mixing. The gas-plus-cloud and turbulent energy budgets close within $2\times10^{-14}$ of their respective cumulative inputs in both winds.
+
+### When does the sign change persist?
+
+![Gain or loss in cold mass for three choices of stellar length and confining pressure, with and without radial mixing](figures/cascade-confinement.png)
+
+Each line joins a pair of 512-cell winds. Solid symbols enable radial mixing with $C_{\rm mix}=0.33$. The two cases at $L_d=0.2R$ use $A=0.00084$. This puts both pressure prescriptions near the transition. They use `confinement=False` or `True` to set cloud density by thermal or total pressure, respectively.
+
+- At $L_d=0.1R$, radial mixing removes the sign change. With mixing at 1,024 cells the escaping rates are 0.19882 and 0.17809. At 2,048 cells they are 0.19844 and 0.17797, losses of 0.78% and 11.02% of the cold input.
+- At $L_d=0.2R$ and thermal confinement, the sign change persists with radial mixing. With total pressure confinement and mixing, both winds lose cold mass.
+- Turning off eddy stirring of the clouds with `Wake(entrainment=0)` in the original $L_d=0.1R$ example gives 0.25859 and 0.24788 at 512 cells without radial mixing. Both winds gain mass. The different dissipation rates still affect the flow.
+
 ## A stirred upstream wind
 
 In a supersonic outflow with no eddies upstream of a cloud source, the turbulent heat and energy fluxes across an aligned source edge vanish. Once the **stars** stir the upstream gas, the restriction based on the smaller neighbor speed no longer insulates the boundary. In the steady, constant-coefficient advection–diffusion equation, a small disturbance applied at $r_c$ decays upstream as $\exp[(r-r_c)v/D]$. A speed cap on the *magnitude* of the flux leaves this small-amplitude behavior intact.
@@ -133,7 +145,11 @@ With one length and $C_{\rm mix}=0.33$, the nominal $D/v$ at $2R$ is $0.126R$. A
 
 With `separate_wakes=True`, the wake energy is exactly zero at $r<2R$. The stellar heat and energy fluxes still cross that boundary. At $r<1.75R$ the largest thermal pressure change is 0.064%, 0.074% and 0.080% at 512, 1,024 and 2,048 cells. In the last upstream cell of the finest grid it reaches 0.69%, compared to 0.55% with one scale. Separating the sources protects the wake inventory. It cannot prevent an upstream response of the stellar eddies.
 
-The marginal cooling case with $\eta=0.3$ above is also sensitive to radial transport. At 1,024 cells with $C_{\rm mix}=0.33$, the escaping rates become 0.19882 and 0.17809. Both lie below the injection rate. Compare the two-scale wind to an otherwise identical cloud-bearing wind that stores no new wake power. In the last upstream cell $\sigma$ increases by 1.73% and $T$ drops by 0.24%. The dispersion disturbance falls approximately as an exponential with length $0.012R$, close to $D/v$ at the launch edge. The turbulent energy flux there now points **inward** with 0.028% of the stellar power. The heat flux points outward with 0.069%. Both carried energies can respond upstream even though the stored wake energy there remains zero.
+A different control isolates the change caused by storing energy in wakes. Use the $L_d=0.1R$, $\eta=0.3$ two-scale wind near marginal cooling with $C_{\rm mix}=0.33$. Keep the same cloud source and entrainment in the control, setting only `Wake(fraction=0)`.
+
+![Decay of an upstream disturbance in stellar eddies and opposing changes in the two energy fluxes](figures/cascade-edge.png)
+
+At 2,048 cells $\sigma$ increases by 1.89% and $T$ drops by 0.26% in the last upstream cell when wakes draw power. Total pressure increases by only 0.0023%. The dispersion disturbance falls by a factor $e$ over $0.0124R$, close to $D/v=0.0121R$ at launch. The turbulent energy flux there points **inward** with 0.027% of the stellar power. Heat flows outward with 0.071%. The right panel shows the changes from the control. The sum of the two fluxes changes by only $-5.9\times10^{-6}$ times the stellar power. The heat and stellar eddies can both transmit an upstream disturbance even when changes in their fluxes nearly cancel and the wake inventory upstream remains zero.
 
 ## What happens at a shock?
 
