@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import coupling, rays
+from . import coupling, layers, matter, rays
 
 
 def redistribute(area, primary, emit, *, tol=1.e-7, limit=256, guess=None, velocity=None):
@@ -106,48 +106,85 @@ def pair(x):
     return jnp.concatenate((x, x), axis=-1)
 
 
+def response(source, fixed, weights):
+    """Response to unit outside flux and internal emission after all scatterings."""
+    _, volume, diameter, paths, s = fixed
+    a, eta, own = source.area, source.eta, source.own
+    if paths is None:
+        # Sum the probability of returning to the same uniform cloud.
+        denominator = a + s*eta
+        factor = 1. + s*(1.-eta)/jnp.where(denominator > 0., denominator, 1.)
+        return eta*factor, own*factor
+
+    def cold(x):
+        return matter.streams(x[:, 1:], weights)
+
+    def cloud(path, tau, absorb, scatter, external, inside):
+        # A column is the flux when one layer reemits all incident light.
+        eye = jnp.eye(len(weights))
+        def column(unit):
+            source = (path.fraction*unit)[:, None]*tau
+            return layers.transfer(path, tau, source).own
+        response = jax.vmap(column)(eye).transpose(2, 1, 0)
+        # Loss from a layer is escape plus absorption plus exchange with
+        # other layers. This sum avoids 1 - return when nearly opaque.
+        off = response*(1.-eye)
+        loss = external.T + off.sum(-1) + absorb.T*(response*eye).sum(-1)
+        matrix = eye - (off*scatter.T[:, None, :])/loss[..., None]
+        rhs = jnp.stack((external.T, inside.T), axis=-1)
+        solved = jnp.linalg.solve(matrix, rhs/loss[..., None])
+        return solved[..., 0].T, solved[..., 1].T
+
+    tau = diameter[..., None, None]*cold(a+s)/jnp.where(volume > 0., volume, 1.)[..., None]
+    norm = jnp.where(a+s > 0., a+s, 1.)
+    b, y = jax.vmap(jax.vmap(cloud))(paths, tau, cold(a/norm), cold(s/norm),
+                                     cold(eta), cold(own))
+    return eta.at[:, 1:].set(matter.flatten(b)), own.at[:, 1:].set(matter.flatten(y))
+
+
 def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
-    """Scatter in the wind and inside clumps, with the same total extinction."""
-    from .irradiance import exposure
+    """Scatter in the wind after accounting for all local scatterings."""
     from .reactions import _midpoint
 
     photon = p.plasma.photon
     weights = opt.medium.layers
     k = len(photon)
-    _, volume, diameter, paths, area = fixed
-    extinction = source.area + area
-    eta = pair(source.eta)
+    area, eta = fixed[-1], source.eta
+    b, y = response(source, fixed, weights)
+    extinction = eta*(source.area+area)
+    # Effective area for a scattered photon to leave its parent cloud.
+    scatter = area*eta*b
+    wind = source.wind+(eta*area*y).sum(1)
 
-    def sweep(stars, wind, sky, old, own):
+    def sweep(stars, wind, sky, old):
         light, outer = coupling.transport(g, chords, pair(source.opacity),
                                           stars, wind, sky, old, dt)
-        factor = eta/g.volume[:, None, None]
-        scalar = factor*light.path[:, None] + own
-        radial = factor*light.radial[:, None]
-        return scalar, radial, light, outer
+        factor = 1./g.volume[:, None, None]
+        return factor*light.path[:, None], factor*light.radial[:, None], light, outer
 
-    first = sweep(pair(stars), pair(source.wind), pair(p.background), stored, pair(source.own))
+    first = sweep(pair(stars), pair(wind), pair(p.background), stored)
     empty = jax.tree.map(jnp.zeros_like, stored)
     dark = jnp.zeros(2*k)
 
     def emit(q):
-        own = jnp.zeros_like(q)
-        if opt.medium.clouds is not None:
-            _, local = exposure(weights, volume, diameter, paths,
-                                pair(extinction[:, 1:]), q[:, 1:])
-            own = own.at[:, 1:].set(local)
-        return sweep(dark, (eta*q).sum(1), dark, empty, own)
+        return sweep(dark, q.sum(1), dark, empty)
 
     def velocity(radial):
         kick = dt*((extinction*radial[..., k:]) @ (photon/rays.C))
         v = _midpoint(weights, a.mass, a.velocity, kick)
         return v[..., None]/rays.C*(jnp.arange(2*k) >= k)
 
-    guess = None if incident is None else pair(incident.reshape(area.shape))
-    total, error, _ = redistribute(pair(area), first, emit, guess=guess,
+    guess = None if incident is None else pair(incident.reshape(area.shape)[:, :1])
+    total, error, _ = redistribute(pair(scatter), first, emit, guess=guess,
                                    tol=opt.field_tol, velocity=velocity)
     flux, radial, light, outer = total
-    work = (area*radial[..., k:]*velocity(radial)[..., k:]) @ photon
+    beta = velocity(radial)[..., k:]
+    count = b*flux[..., :k]+y
+    # All layers share one velocity. Only the scattered part of the
+    # internal field pays for mechanical work.
+    energy = b*flux[..., k:]+y - beta*(b-eta)*radial[..., k:]
+    radial = eta*radial[..., k:]
+    work = (area*radial*beta) @ photon
     screened = 0. if p.screen is None else (p.screen*light.path[:, k:]).sum(0) @ photon
     budget = Budget(error, work, light.escaped[k:] @ photon, screened)
     boundary = light.boundary
@@ -156,4 +193,5 @@ def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
         boundary = jnp.concatenate((boundary[:3, :k], boundary[3:, k:]))
     beam = rays.Light(light.path[:, :k], light.radial[:, k:], light.escaped[:k],
                       light.stored, boundary)
-    return flux[..., :k], flux[..., k:], radial[..., k:], beam, outer[:k], budget
+    return count, energy, radial, beam, outer[:k], budget
+

@@ -17,7 +17,7 @@ model = Medium(dust=dust.mixture(net, sizes=8, mixing=True),
 wind = Wind(edges, radius, net, medium=model, photons=stars)
 ```
 
-Here only ambient gas starts with grains. Supply clouds or set `wind_dust` to seed other material. Tighten `field_tol` to check convergence. In an example with 48 shells, 24 annuli, 12 groups and three layers per cloud, a fixed-population field calculation on one CPU core took 6–7 ms with scattering and 1–2 ms without, excluding compilation. Albedo, opacity and the previous field all affect the cost.
+Here only ambient gas starts with grains. Supply clouds or set `wind_dust` to seed other material. Tighten `field_tol` to check convergence. In an example with 48 shells, 24 annuli, 12 groups and three layers per cloud, a fixed-population field calculation on one CPU core took 3–5 ms with scattering and 1–2 ms without, excluding compilation. Albedo, opacity and the previous field all affect the cost.
 
 - `state.photons` counts true absorptions only. `state.energy[1]` includes both absorbed energy and scattering work. `wind.transfers(state)` reports `scattering_work`, `escaped_light` and `shielded_light` in erg. `wind.residuals(state)["light_energy"]` checks their balance with external and intrinsic photon sources and light still in flight.
 - With spherical `light_travel=True`, each ray inventory has twice as many columns. The first half counts photons. Multiply the second half by `net.photon` to get erg in flight. Both halves move through the same optical depths and survive a checkpoint.
@@ -51,6 +51,26 @@ $$
 Use the phase velocity $u$ halfway through the **total** impulse, shared by all the layers of one cloud. The scattering work is signed. An inflow opposing the light can add energy to the scattered photons. Scattering alone does not heat the gas or power infrared emission. Pay for gas ionization and grain heating out of true absorption alone.
 
 Transport photon number and energy divided by the nominal group energy as two parallel arrays. Sources start with one nominal energy per photon. Scattering changes the mean energy inside each group. Charge rates still use counts and tabulated cross sections. This captures leading [mechanical work in streaming radiation](https://arxiv.org/abs/1404.4652). It omits radiation drag, aberration and transfer across group edges. Use it for $|u|/c\ll1$, $|u|\tau_{\rm tr}/c\ll1$ and shifts small compared with the widths of spectral features and the distance to ionization thresholds. Here $\tau_{\rm tr}$ is the transport optical depth. A more complete [mixed-frame treatment](https://arxiv.org/abs/2407.18304) is needed in other regimes.
+
+## Solve local scattering before transporting light between clouds
+
+For several concentric layers let $W_{ij}$ be the mean scalar flux in layer $i$ from a unit isotropic source in layer $j$, propagated at extinction $A+S$. Write $P$ for the intrinsic group photon emission rate in each layer, $\eta$ for the unscattered exposure to external light and $S$ for the diagonal matrix of scattering areas. Solve two small linear systems with the same matrix,
+
+$$
+(I-WS)b=\eta,\qquad (I-WS)y=WP .
+$$
+
+The scalar number flux inside a layer is $b J_N^{\rm ext}+y$. Its radial energy flux is $\eta H_E^{\rm ext}$. Since all layers move together, the scalar energy flux is
+
+$$
+J_E=b J_E^{\rm ext} + h\nu y
+    - (u/c)(b-\eta)H_E^{\rm ext} .
+$$
+
+Here $h\nu$ is the nominal group energy. These expressions follow by summing the repeated local emissions $Q_N$ and $Q_E$ above. The photons leaving a layer after redistribution are $\eta S y$ from internal sources and $\eta S b J_N^{\rm ext}$ from the external field. Include the internal contribution in the primary sweep. Use $\eta S b$ as the scattering area in the global iteration. **The force still uses the entire $\eta(A+S)$.** No angular sweep through the individual clouds is needed during global iteration.
+
+For nearly opaque, nearly conservative layers the diagonal entries $1-W_{ii}S_i$ can lose accuracy. The invariant uniform field at unit albedo gives $\eta_i+\sum_j W_{ij}(A_j+S_j)=1$. Compute the diagonal from the positive sum $\eta_i+W_{ii}A_i+\sum_{j\ne i}W_{ij}(A_j+S_j)$. Scale each row by its diagonal before solving. The layer solution is instantaneous even when light travel is enabled between shells. Check that the residence time of light inside a cloud is short compared with the variability being modeled.
+
 
 ## Iteration and budgets
 

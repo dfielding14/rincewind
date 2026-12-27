@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from dataclasses import replace
+import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
@@ -108,3 +109,29 @@ class WindScattering(unittest.TestCase):
             if layers > 1:
                 flux = field.flux.reshape(*a.mass.shape, -1)[..., 1]
                 self.assertTrue(np.all(flux[:, -1] > 2.*flux[:, 1]))
+
+    def test_repeated_scattering_inside_opaque_layers(self):
+        # Inject light in two layers of a sphere. Test a dust-like albedo
+        # and an extreme, purely scattering group. No photons can go missing.
+        from rincewind.radhydro import layers, scattered
+        weights = (.4, .6)
+        vol = np.array([[weights]])
+        diameter = np.ones((1, 1))
+        paths = layers.Layers(*(x[None, None] for x in layers.geometry(weights)))
+        a = np.array([[[.1, 0.], [3., 0.]]])
+        s = np.array([[[.2, 1.e9], [1., 1.e10]]])
+        q = np.array([[[3., 1.], [1., 2.]]])
+        E, J = irradiance.exposure(weights, vol, diameter, paths, a+s, q)
+        def hot(x):
+            return jnp.pad(x, ((0, 0), (1, 0), (0, 0)))
+        fixed = None, vol, diameter, paths, hot(s)
+        source = irradiance.Sources(None, None, hot(a), hot(E), hot(J), None, None)
+        b, y = (x[:, 1:] for x in scattered.response(source, fixed, weights))
+        assert_allclose(b[..., 1], 1., rtol=1.e-12)
+        assert_allclose((b*(a+E*s)).sum(1), (E*(a+s)).sum(1), rtol=1.e-12)
+        assert_allclose((y*(a+E*s)+E*q).sum(1), q.sum(1), rtol=1.e-12)
+        # A unit beam toward moving clouds. Verify the local emission directly.
+        beta = .003
+        energy = b+y-beta*(b-E)
+        _, own = irradiance.exposure(weights, vol, diameter, paths, a+s, q+s*(energy-beta*E))
+        assert_allclose(E+own, energy, rtol=1.e-12)
