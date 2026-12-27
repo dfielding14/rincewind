@@ -36,7 +36,7 @@ class StirredWind(unittest.TestCase):
         np.testing.assert_allclose(run["residual"][:, 2], 0., atol=2.e-12)
 
     def test_cloud_wakes_can_supply_all_the_turbulence(self):
-        from rincewind.budgets import check_budgets
+        from rincewind.budgets import check_budgets, region_budget
         from rincewind.clouds import Clouds
         from rincewind.feedback import Wake
 
@@ -55,6 +55,10 @@ class StirredWind(unittest.TestCase):
                                    atol=1.e-12*run["turbulent_wakes"][-1])
         np.testing.assert_allclose(run["residual"], 0., atol=1.e-11)
         self.assertLess(max(check_budgets(run).values()), 1.e-10)
+        zone = region_budget(run, "contact")
+        np.testing.assert_allclose(zone["energy"], zone["thermal"]+zone["turbulent"]
+                                   +zone["kinetic"]+zone["potential"], atol=1.e-13)
+        self.assertGreater(zone["turbulent"].sum(), 0.)
 
     def test_refine_a_stretched_cloud_and_turbulent_wind(self):
         from pathlib import Path

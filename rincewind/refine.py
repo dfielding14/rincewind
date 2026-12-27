@@ -12,6 +12,7 @@ import numpy as np
 
 from . import checkpoint as files
 from .bubble import R_in, R_star, R_t, bubble
+from .cascade import Cascade
 from .cli import run_and_save
 from .clouds import Clouds
 from .geometry import from_run
@@ -70,8 +71,13 @@ def split_clouds(edges, C, mix, gravity, geometry=None):
     return child.reshape(*C.shape[:-2], -1, C.shape[-1]), loss
 
 
-def check_gas(state, gravity, geometry=None, clouds=None):
-    q = np.asarray(primitives(jnp.asarray(state.U), state.x, gravity, geometry))
+def check_gas(state, gravity, geometry=None, clouds=None, turbulence=None):
+    U = jnp.asarray(state.U)
+    if isinstance(turbulence, Cascade):
+        if not np.all(np.isfinite(U[:, 4:])) or np.any(np.asarray(U[:, 4:6]) < 0.):
+            raise ValueError("Invalid turbulent energy or length in checkpoint refinement")
+        U = U.at[:, 2].add(-U[:, 4])
+    q = np.asarray(primitives(U, state.x, gravity, geometry))
     if (not np.isfinite(q).all() or not np.all(q[:, ::2] > 0)
             or q[:, 3].min() < -1.e-10 or q[:, 3].max() > 1+1.e-10
             or not np.isfinite(state.rad).all() or not np.all(state.caps > 0)
@@ -86,7 +92,7 @@ def check_gas(state, gravity, geometry=None, clouds=None):
         if (not np.isfinite(state.C).all() or not np.isfinite(gas).all()
                 or not np.isfinite(state.mix_shell_radiated).all() or np.any(state.mix_shell_radiated < 0)
                 or np.any(mass < 0) or np.any(count < 0) or np.any((mass > 0) != (count > 0))
-                or np.any((mass == 0) & (mom != 0))
+                or np.any((mass == 0) & (mom != 0)) or np.any(state.C[..., 5:] < 0)
                 or np.any(wind < -1.e-10*mass) or np.any(wind > (1+1.e-10)*mass)
                 or not np.all(abs(energy-gas-binding) <= tolerance)):
             raise ValueError("Invalid cloud state in checkpoint refinement")
@@ -125,6 +131,8 @@ class Refinement:
             raise ValueError("Parent code or JAX differs. Check compatibility before using --allow-code-change")
         if setup.get("clouds") is not None:
             setup["clouds"] = Clouds.from_run({"cloud_"+k: v for k, v in setup["clouds"].items()})
+        if isinstance(setup.get("turbulence"), dict):
+            setup["turbulence"] = Cascade(**setup["turbulence"])
         old = setup.get("n", 256)
         if not isinstance(n, (int, np.integer)) or n <= old or n % old:
             raise ValueError(f"Choose an integer multiple of {old} larger than the parent grid")
@@ -169,14 +177,14 @@ class Refinement:
                 for a, b in zip(leaves, self.leaves)):
             raise ValueError("Checkpoint state layout does not match the recorded options")
         state = jax.tree.unflatten(tree, self.leaves)
-        check_gas(state, gravity, geometry, clouds)
+        check_gas(state, gravity, geometry, clouds, self.setup.get("turbulence"))
         U, rad = split_cells(self.edges, state.U, state.rad, gravity, geometry)
         if clouds is not None:
             C, mix = split_clouds(self.edges, state.C, state.mix_shell_radiated, gravity, geometry)
             state = state._replace(C=C, mix_shell_radiated=mix)
         caps = np.repeat(state.caps, self.factor)/self.factor**2
         state = jax.device_put(state._replace(x=self.edges, U=U, rad=rad, caps=caps))
-        check_gas(state, gravity, geometry, clouds)
+        check_gas(state, gravity, geometry, clouds, self.setup.get("turbulence"))
         if state.moving is not None:
             # The old cuts are still exact faces, including the launch cut.
             state = state._replace(moving=state.moving._replace(faces=state.moving.faces*self.factor))

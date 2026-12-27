@@ -152,6 +152,8 @@ def region_budget(run, region):
     near pressure support and force balance. See docs/outputs.md.
     With clouds, hot_exchange adds a signed diffuse-gas source in U order
     (mass, momentum, energy, wind mass). It includes mixing radiation.
+    With Cascade, turbulent and thermal are separate inventory changes.
+    The boundary heat flux includes diffusive transfer of K.
     """
     a, b = REGIONS[region]
     dt = np.diff(run["t"])
@@ -179,6 +181,13 @@ def region_budget(run, region):
     data = dict(dt=dt, persistent=persistent, inner=inner, outer=outer, radiated=loss,
                 mass=mass, wind=wind, ambient=mass-wind, energy=energy, thermal=thermal,
                 kinetic=kinetic, potential=phi)
+    if "turbulent_energy" in run:
+        # Raw moving_content stores total internal energy. Use the same
+        # face indices to partition each snapshot before differencing.
+        K = run["turbulent_energy"]
+        stored = [row[left:right].sum() for row, (left, right) in zip(K, faces[:, [a, b]])]
+        data["turbulent"] = np.diff(stored)
+        data["thermal"] = thermal-data["turbulent"]
     if "moving_hot_exchange" in run:
         source = run["moving_hot_exchange"]
         data["hot_exchange"] = np.diff(source[:, b]-source[:, a], axis=0)

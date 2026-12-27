@@ -114,7 +114,7 @@ $$
 -\mathrm{outward}-\mathrm{dissipated}-\mathrm{dropout}-\mathrm{limited}).
 $$
 
-A small residual verifies accounting. It can coexist with inaccurate pressure work. `work` includes numerical mixing in advection, and `limited` is an explicit numerical transfer from $K$ to heat. Inspect both as resolution changes. `dissipated` counts the modeled decay only. `dropout` is also part of `mix_radiated`. The moving region inventory labeled `thermal` includes $K$, and the boundary `heat` includes conduction and the radial transport of heat and $K$. The cold-shell temperature test uses $P_{\rm th}/\rho$.
+A small residual verifies accounting. It can coexist with inaccurate pressure work. `work` includes numerical mixing in advection, and `limited` is an explicit numerical transfer from $K$ to heat. Inspect both as resolution changes. `dissipated` counts the modeled decay only. `dropout` is also part of `mix_radiated`. In `moving_content[..., 3]` the stored internal energy includes $K$. The [region reader](outputs.md#follow-moving-boundaries) returns separate `thermal` and `turbulent` changes. The boundary `heat` includes conduction and the radial transport of heat and $K$. The cold-shell temperature test uses $P_{\rm th}/\rho$.
 
 ### Compression and shocks
 
