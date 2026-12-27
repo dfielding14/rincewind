@@ -33,3 +33,21 @@ class StirredWind(unittest.TestCase):
         np.testing.assert_allclose(total + run["turbulent_outward"] + run["turbulent_dissipated"],
                                    run["turbulent_injected"] + run["turbulent_work"], rtol=2.e-12)
         np.testing.assert_allclose(run["residual"][:, 2], 0., atol=2.e-12)
+
+    def test_cloud_wakes_can_supply_all_the_turbulence(self):
+        from rincewind.budgets import check_budgets
+        from rincewind.clouds import Clouds
+        from rincewind.feedback import Wake
+
+        clouds = Clouds(.002, .3, 1.e-7, .0025, launch_inner=.9)
+        run = simulate(turbulence=Cascade(mixing=.1), wake=Wake(), clouds=clouds,
+                       geometry=Flared(.04, .1), rho0=.01, n=32, end=.01, frames=2,
+                       moving_budgets=True)
+        np.testing.assert_array_equal(run["turbulent_injected"], 0.)
+        for k in ("turbulent_dissipated", "turbulent_wakes", "turbulent_dropout"):
+            self.assertGreater(run[k][-1], 0.)
+        self.assertGreater(run["mix_radiated"][-1], run["turbulent_dropout"][-1])
+        np.testing.assert_allclose(run["turbulent_residual"], 0.,
+                                   atol=1.e-12*run["turbulent_wakes"][-1])
+        np.testing.assert_allclose(run["residual"], 0., atol=1.e-11)
+        self.assertLess(max(check_budgets(run).values()), 1.e-10)

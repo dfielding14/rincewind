@@ -18,12 +18,13 @@ def grid(x, gravity, geometry):
     return Grid(x, r, radial.volumes(x, geometry), area, potential(r, *gravity))
 
 
-def initial(state, src, model, mdot, pdot, power):
-    """Append K, K L, cumulative work and cumulative dissipation to U."""
+def initial(state, src, model, mdot, pdot, power, clouds):
+    """Append K, K L, work, dissipation and optional wake and dropout tallies."""
     free = max(0., power-.5*pdot**2/mdot) if mdot else 0.
     drive = (model.fraction*free/mdot)*src[:, 0] if mdot else src[:, 0]
     src = jnp.column_stack((src, cascade.inject(drive, model.length)))
-    return state._replace(U=jnp.pad(state.U, ((0, 0), (0, 4))), out=jnp.zeros(6)), src
+    columns = 4 if clouds is None else 6
+    return state._replace(U=jnp.pad(state.U, ((0, 0), (0, columns))), out=jnp.zeros(6)), src
 
 
 def thermal(U, model):
@@ -66,9 +67,11 @@ def snapshot(state, q, model, drive):
     pressure = (GAMMA-1)*q[:, 0]*k
     gas = q.copy()
     gas[:, 2] -= pressure
+    wakes, dropout = (0., 0.) if U.shape[1] == 8 else U[:, 8:10].sum(axis=0)
     return dict(q=gas, pressure_total=q[:, 2], turbulent_pressure=pressure,
                 turbulent_energy=K, turbulent_length=length, sigma=np.sqrt(2.*k/3.),
                 turbulent_mach2=2.*k*gas[:, 0]/(GAMMA*gas[:, 2]),
                 turbulent_diffusivity=model.mixing*length*np.sqrt(2.*k),
                 turbulent_outward=state.out[4], turbulent_injected=state.t*drive,
-                turbulent_work=U[:, 6].sum(), turbulent_dissipated=U[:, 7].sum())
+                turbulent_work=U[:, 6].sum(), turbulent_dissipated=U[:, 7].sum(),
+                turbulent_wakes=wakes, turbulent_dropout=dropout)
