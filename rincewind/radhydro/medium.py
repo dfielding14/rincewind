@@ -13,7 +13,7 @@ from ..clouds import Clouds, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, grain_budget, matter
+from . import capture, charge, coupling, grain_budget, matter, trapping
 from .stripped import Budget, StrippedGas
 
 
@@ -29,6 +29,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
+    line_width enables line trapping in uniform clouds and specifies the
+    extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -52,6 +54,7 @@ class Medium:
     skin_heat: float = 0.
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
+    line_width: float | None = None
 
     def __post_init__(self):
         if self.stripped is not None:
@@ -94,6 +97,9 @@ class Medium:
         if skin and (len(weights) < 2 or not np.isclose(weights[-1], depth, rtol=1.e-12, atol=0.)):
             raise ValueError("The outermost layer mass fraction must equal exchange_depth")
         object.__setattr__(self, "layers", tuple(weights))
+        if self.line_width is not None and (self.clouds is None or len(weights) != 1
+                                            or not 0. <= self.line_width < np.inf):
+            raise ValueError("Line trapping requires single-layer clouds and a nonnegative width")
         if self.cloud_ions is not None:
             object.__setattr__(self, "cloud_ions", tuple(self.cloud_ions))
         if self.wake is not None and (self.clouds is None or self.turbulence is None):
@@ -336,4 +342,13 @@ def profile(p, model, g, s):
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]
         fields['cloud_dispersion'] = jnp.sqrt((GAMMA-1.)*K/jnp.where(m > 0., m, 1.))
+    if model.line_width is not None:
+        number = x.reshape(T.size, -1)*net.weight*a.density.ravel()[:, None]
+        at = charge.interval(net.logT, T.ravel())
+        line, count = trapping.clouds(p, model, a, s.medium, 2.*radius, at, number, ne.ravel())
+        shape = (*T.shape, *line.depth.shape[1:])
+        fields.update(line_depth=line.depth.reshape(shape),
+                      line_continuum=line.continuum.reshape(shape),
+                      line_escaped=(count[..., None]*line.escaped).reshape(shape),
+                      line_destroyed=(count[..., None]*line.destroyed).reshape(shape))
     return jax.device_get(fields)

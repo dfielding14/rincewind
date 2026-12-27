@@ -45,7 +45,8 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release):
                               escaped_light=dt*s.escaped, shielded_light=dt*s.shielded)
     _, solids = matter.unpack(net, a.material)
     ne, T = matter.thermal(net, a, y)
-    heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work)
+    heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work,
+                             line_dust=field.line_dust)
     extra = medium.record(extra, dust_absorbed=dt*power, dust_heat=dt*heat,
                           infrared=dt*ir.sum()+release)
     return extra, dt*ir

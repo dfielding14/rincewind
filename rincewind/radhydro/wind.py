@@ -161,6 +161,9 @@ class Wind:
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
         model = setup = None
         if medium is not None:
+            if medium.line_width is not None and (mode == "cie" or plasma.fine_structure is None
+                                                  or plasma.atomic_weight is None):
+                raise ValueError("Line trapping needs illuminated per-ion rates and ground terms")
             if medium.scattering and mode == "cie":
                 raise ValueError("Scattering needs a radiation field")
             if medium.implicit and mode != "nei":

@@ -97,7 +97,11 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
                        pressure=(rho*theta).reshape(a.mass.shape))
         at = charge.interval(net.logT, T)
         optics = irradiance.optics(p, model, b, extra)
-        field = irradiance.field(p, opt, g, chords, b, extra, optics, dt, stars, stored,
+        motion = extra
+        if model.line_width is not None and model.internal is not None:
+            ratio = matter.streams((b.density/a.density)[:, 1:], model.layers)
+            motion = extra._replace(cloud_K=extra.cloud_K*ratio**(GAMMA-1.))
+        field = irradiance.field(p, opt, g, chords, b, motion, optics, dt, stars, stored,
                                  y, ne, at, incident=light)
         other = None
         if net.exchange is not None:
