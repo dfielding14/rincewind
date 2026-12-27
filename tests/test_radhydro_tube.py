@@ -9,7 +9,7 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.integrate import quad
 
-from rincewind.geometry import Flared, Tabulated
+from rincewind.geometry import Flared, Fluted, Tabulated
 from rincewind.radhydro import Wind, gas, hydrogen, rays, tube
 
 
@@ -44,13 +44,17 @@ class OpenLobe(unittest.TestCase):
         v = np.pi*np.diff(z)
         k = np.zeros((len(v), 1))
         k[0] = 1.e6
-        p = tube.geometry(z, area, v, 16, radius=1.)
+        p = tube.geometry(z, area, v, 32, radius=1.)
         assert_allclose(2*p.weight @ np.array([p.mu**i for i in range(3)]).T,
                         [1., .5, 1/3], rtol=2.e-14)
         light, _ = tube.transport(p, k, 4*np.pi*k*v[:, None], np.zeros(1))
-        q = 2+h*h
+        q = 2+(z[1:]-1.)**2
         exact = 2/(q+np.sqrt(q*q-4))
-        assert_allclose(light.boundary[1]/np.pi**2, exact, rtol=.001)
+        assert_allclose(light.boundary[1]/np.pi**2, exact[-1], rtol=.0001)
+        assert_allclose(4/np.pi*p.cap[1:, :, 0] @ p.weight, exact, rtol=.035)
+        # Both end disks and the full cylinder wall see unit background.
+        _, incoming = tube.transport(p, k, k*0, np.ones(1))
+        assert_allclose(incoming, 2*np.pi**2*(h+2), rtol=1.e-8)
 
     def test_alternating_throats(self):
         # Light from the wide first face must pass through BOTH narrow
@@ -64,6 +68,13 @@ class OpenLobe(unittest.TestCase):
         lens = 2*.2**2*(np.arccos(t)-t*np.sqrt(1-t*t))
         assert_allclose(p.cap[-1, :, 0], p.mu*lens, atol=1.e-13)
         self.assertTrue(np.all(p.through <= np.minimum(p.cap[1:], p.cap[:-1])))
+
+        # Roundoff from a much larger disk must not inflate a tiny aperture.
+        r[[0, 2]] *= 1.e6
+        area = np.pi*r*r
+        v = np.pi*(r[:-1]**2 + r[:-1]*r[1:] + r[1:]**2)/3
+        p = tube.geometry(z, area, v, radius=z[0], faces=z[1:3])
+        assert_allclose(p.cap.sum(-1), area[:, None]*p.mu, rtol=1.e-14)
 
     def test_extended_source(self):
         # A glowing transparent cylinder, radius and height both one.
@@ -135,3 +146,19 @@ class OpenLobe(unittest.TestCase):
                 Wind(*args, geometry=law, **options)
         dark = Wind(*args, geometry=law, mode="cie")
         self.assertIsNone(dark.inputs.chords)
+
+    def test_dark_cone_at_fixed_injection_per_area(self):
+        R = 1.e18
+        net = hydrogen([13.6, 40.])
+        cone = Fluted(R, 1., R, R, omega=np.pi)
+        states = []
+        for shape, share in ((None, 1.), (cone, .25)):
+            w = Wind(np.linspace(0., 3*R, 7), R, net, geometry=shape, mode="cie",
+                     mass=1.e20*share, power=5.e35*share,
+                     cie_curve=([1.e4, 1.e8], [1.e-22, 1.e-23]))
+            end = w.advance(w.initial(.4, 1.e5), 1.e9)
+            self.assertIsNone(end.light_boundary)
+            states.append(w.profile(end))
+        for key in ("density", "pressure", "temperature", "velocity"):
+            scale = abs(states[0][key]).max()
+            assert_allclose(states[0][key], states[1][key], atol=1.e-11*scale, rtol=0.)
