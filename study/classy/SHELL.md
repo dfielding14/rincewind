@@ -30,6 +30,8 @@ At 1.545 Myr two grids agree on total Hα to 0.04%. The mass below 30,000 K and 
 
 During one pulse at 1.65 Myr, slower Hα along the same directions limits fast Hα to **12.08** for simultaneous starts or **15.34** for any primary age. This assumes one transmission per wind and direction. Seeing, gas motion and nitrogen subtraction matter.
 
+After this pulse we sampled two launches, with 64 and 96 ambient cells, 261 times each from 1.665 to 1.730 Myr. No swept gas exceeded 450 km/s. Even allowing extra line broadening, different obscuration of every layer and an older clumpy wind, fast Hα in these two models cannot exceed **14.97**. The fully sampled exposures run from 1.6685 to 1.7265 Myr. During the interval the temperature floor supplied substantial heat on the finer grid, which could have affected the later dynamics.
+
 ## Which light is missing?
 
 Model Hubble’s UV aperture as a circle of radius 1.25″ (2.6 kpc). In the first view the excited Si II pair near 1265 Å removes direct light equivalent to a black trough 94 km/s wide. The [reported column](https://arxiv.org/pdf/2301.11498#page=19) plus two errors permits 39 km/s *if it counts the whole outflow against the same stars*. Re-emission reduces the apparent deficit to 31–51 km/s depending on dust.
