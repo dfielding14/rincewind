@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from math import isfinite
 
 import jax.numpy as jnp
-import numpy as np
 
-from .clouds import Exchange, TEMPERATURE_RTOL, fb22
+from . import cloud_cooling
+from .cloud_cooling import isobaric_time
+from .clouds import Exchange, RadiatingExchange, TEMPERATURE_RTOL, fb22
 from .physics import GAMMA
 
 
@@ -64,14 +65,17 @@ class MixingParcel(TurbulentInterface):
     residence is the mean escape time in eddy times. Equal f_mix and
     f_cool imply sqrt(T_hot/T_cold) of cold mass per unit hot mass.
     cooling_path uses the time from mixed to cold at constant pressure
-    for the cooling probability. Supply s.inv_capture to override it.
-    Only material changing reservoirs contributes to the gross transfers.
+    for the cooling probability. deterministic uses a fixed travel time.
+    partial_cooling also lets escaping material cool along that path.
+    Supply s.inv_capture and s.release to override the tabulated trajectory.
     See docs/interface-law.md for the assumptions and empirical tests.
     """
 
     residence: float = 5.
     stretch: float = 0.
     cooling_path: bool = False
+    deterministic: bool = False
+    partial_cooling: bool = False
 
     def __post_init__(self):
         super().__post_init__()
@@ -79,8 +83,13 @@ class MixingParcel(TurbulentInterface):
             raise ValueError("residence must be positive and finite")
         if not isfinite(self.stretch) or self.stretch < 0.:
             raise ValueError("stretch must be nonnegative and finite")
-        if not isinstance(self.cooling_path, bool):
-            raise ValueError("cooling_path must be a boolean")
+        for key in ("cooling_path", "deterministic", "partial_cooling"):
+            if not isinstance(getattr(self, key), bool):
+                raise ValueError(f"{key} must be a boolean")
+
+    def escape_rate(self, s, model):
+        """Inverse mean time before a parcel leaves the interface."""
+        return self.mixing_rate(s, model)/self.residence
 
     def stretch_rate(self, s, grow, loss):
         """Production of excess area relative to spheres [1/time]."""
@@ -97,15 +106,20 @@ class MixingParcel(TurbulentInterface):
         mix = self.mixing_rate(s, model)
         cool = s.inv_cool
         capture = s.inv_capture
-        if capture is None and self.cooling_path:
+        if capture is None and (self.cooling_path or self.partial_cooling):
             if cooling is None:
-                raise ValueError("cooling_path requires a cooling table or an inv_capture field")
+                raise ValueError("A cooling path requires a cooling table or an inv_capture field")
             mixed = s.temperature*jnp.sqrt(s.temperature_ratio)
             path = isobaric_time(s.temperature, mixed, s.pressure, cooling)
             capture = 1./jnp.where(path > 0., path, jnp.inf)
         capture = cool if capture is None else jnp.where(cool > 0., capture, 0.)
         escape = mix/self.residence
-        total = jnp.where(escape+capture > 0., escape+capture, 1.)
+        if self.deterministic:
+            depth = jnp.where(capture > 0., escape/jnp.where(capture > 0., capture, 1.), jnp.inf)
+            p, lost = jnp.exp(-depth), -jnp.expm1(-depth)
+        else:
+            total = jnp.where(escape+capture > 0., escape+capture, 1.)
+            p, lost = capture/total, escape/total
         # mix * max(1, (cool/mix)^.25), regular at zero shear and cooling.
         root = jnp.sqrt(mix)
         rate = jnp.maximum(mix, root*jnp.sqrt(root*jnp.sqrt(cool)))
@@ -116,7 +130,22 @@ class MixingParcel(TurbulentInterface):
             supply *= s.shape
         hot = model.f_cool*supply
         cold = model.f_mix*supply*jnp.sqrt(s.temperature_ratio)
-        return Exchange(hot*(capture/total), cold*(escape/total), s.drag)
+        exchange = Exchange(hot*p, cold*lost, s.drag)
+        if not self.partial_cooling:
+            return exchange
+
+        release = s.release
+        if release is None:
+            if cooling is None:
+                raise ValueError("partial_cooling requires a cooling table or a release field")
+            mixed = s.temperature*jnp.sqrt(s.temperature_ratio)
+            release = cloud_cooling.released_fraction(s.temperature, mixed, s.pressure,
+                                                       cooling, escape, self.deterministic)
+        # Captured gas already pays its full excess enthalpy. Escaping
+        # gas can radiate up to the rest of the mixture's available heat.
+        fraction = jnp.clip(release-p, 0., lost)
+        excess = (GAMMA/(GAMMA-1))*s.temperature*(s.temperature_ratio-1.)
+        return RadiatingExchange(*exchange, hot*fraction*excess)
 
 
 @dataclass(frozen=True)
@@ -191,54 +220,6 @@ class FB22Net:
         base = fb22(s, model, cooling)
         net = base.grow-base.loss
         return Exchange(jnp.maximum(net, 0.), jnp.maximum(-net, 0.), base.drag)
-
-
-def _path_piece(low, high, knot, rate, slope, xp):
-    """Integral of T²/Lambda(T) d ln T on one power-law segment."""
-    width = xp.log1p((high-low)/low)
-    a = 2.-slope
-    scale = xp.where(a == 0., width, xp.expm1(a*width)/xp.where(a == 0., 1., a))
-    return knot**2/rate * (low/knot)**a * scale
-
-
-def isobaric_time(low, high, pressure, cooling):
-    """Time to cool from high to low at fixed thermal pressure, in solver units.
-
-    Integrate gamma/(gamma-1) T²/[P Lambda(T)] d ln T with T=P/rho.
-    The table extends its last slope. Return infinity below the cutoff or
-    without cooling, zero for an empty accessible interval.
-    """
-    low, high, pressure = jnp.broadcast_arrays(low, high, pressure)
-    if cooling is None:
-        return jnp.full(low.shape, jnp.inf)
-    lo = jnp.maximum(low, cooling.cutoff)
-    hi = jnp.maximum(lo, high)
-    knots, rates, slopes = map(jnp.asarray, (cooling.T, cooling.rate, cooling.slope))
-
-    def piece(left, right, i):
-        return _path_piece(left, right, knots[i], rates[i], slopes[i], jnp)
-
-    if len(cooling.slope) == 1:
-        area = piece(lo, hi, 0)
-    else:
-        i = jnp.searchsorted(knots[1:-1], lo, side="right")
-        j = jnp.searchsorted(knots[1:-1], hi, side="right")
-        # Integrate both edges directly, even across a very narrow break.
-        area = piece(lo, jnp.where(i == j, hi, knots[i+1]), i)
-        area += piece(jnp.where(i == j, hi, knots[j]), hi, j)
-        T = cooling.T
-        full = _path_piece(T[:-1], T[1:], T[:-1], cooling.rate[:-1], cooling.slope, np)
-        prefix = np.r_[0., np.cumsum(full)]
-        if np.allclose(np.diff(prefix), full, rtol=1.e-12, atol=0.):
-            prefix = jnp.asarray(prefix)
-            area += jnp.where(j > i+1, prefix[j]-prefix[i+1], 0.)
-        else:
-            # A slow segment near the cutoff can erase entire later intervals.
-            k = jnp.arange(len(full))
-            between = (i[..., None] < k) & (k < j[..., None])
-            area += jnp.sum(jnp.where(between, full, 0.), axis=-1)
-    time = (GAMMA/(GAMMA-1))*area/jnp.where(hi > lo, pressure, 1.)
-    return jnp.where(low >= cooling.cutoff*(1.-TEMPERATURE_RTOL), time, jnp.inf)
 
 
 LAWS = {"dutta25": Dutta25, "ng24-loss": NG24Loss, "fb22-net": FB22Net,
