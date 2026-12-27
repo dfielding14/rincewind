@@ -129,7 +129,7 @@ def hydro_step(U, x, xn, dt, gravity, reservoir, src, probes=None, *, geometry=N
     final, flux = .5*(gas+(gas+k1+k2)), .5*(flux1+flux2)
     if cascade:
         final, extra = stirred.advect(U, gas+k1, final, x, trial, xn, dt*src,
-                                      flux1, flux2, gravity, geometry, reservoir)
+                                      flux1, flux2, gravity, geometry, reservoir, turbulence)
         flux = jnp.column_stack((flux, extra))
     result = final, flux, .5*(impulse1+impulse2), ok1 & ok2, parts
     if contacts is not None:

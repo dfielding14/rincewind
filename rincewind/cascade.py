@@ -8,6 +8,7 @@ K L. K is included in U[:, 2]. Use consistent units, e.g. g, cm and s.
 from dataclasses import dataclass
 from math import isfinite
 
+import jax
 import jax.numpy as jnp
 
 from . import bounded
@@ -143,6 +144,26 @@ def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
         change += energy-KL0[:, 0]
     transfer = F[:, 2:] if faces else F[-1, 2:]-F[0, 2:]
     return inject(energy, length), transfer, change+jnp.diff(F[:, 2])
+
+
+def pressure_limit(before, after, fraction=0.):
+    """Bound the turbulent share of pressure after hydro, returning KL and lost K.
+
+    Supply (grid, U, KL) before and after both stages and the fraction
+    of the local source power in eddies. Equal adiabatic indices imply
+    a maximum principle for the fraction during hydro. Cooling, heating
+    and cloud exchange must be split off before applying this test.
+    """
+    def internal(g, U):
+        return U[:, 2]-U[:, 0]*g.phi-.5*U[:, 1]**2/U[:, 0]
+
+    g0, U0, KL0 = before
+    g, U, KL = after
+    share = jnp.maximum(KL0[:, 0]/internal(g0, U0), fraction)
+    upper = jax.lax.reduce_window(share, 0., jax.lax.max, (5,), (1,), "SAME")
+    energy = jnp.minimum(KL[:, 0], upper*jnp.maximum(internal(g, U), 0.))
+    kept = energy/jnp.where(KL[:, 0] > 0., KL[:, 0], 1.)
+    return jnp.column_stack((energy, kept*KL[:, 1])), KL[:, 0]-energy
 
 
 def links(model, g, U, KL, allowed=None):

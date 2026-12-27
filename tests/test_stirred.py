@@ -30,7 +30,8 @@ class StirredWind(unittest.TestCase):
         self.assertGreater(run["radiated"][-1], 0.)
         self.assertTrue(np.any(run["edges"][0] != run["edges"][-1]))
         total = run["turbulent_energy"].sum(axis=1)
-        np.testing.assert_allclose(total + run["turbulent_outward"] + run["turbulent_dissipated"],
+        np.testing.assert_allclose(total + run["turbulent_outward"] + run["turbulent_dissipated"]
+                                   + run["turbulent_limited"],
                                    run["turbulent_injected"] + run["turbulent_work"], rtol=2.e-12)
         np.testing.assert_allclose(run["residual"][:, 2], 0., atol=2.e-12)
 

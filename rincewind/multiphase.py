@@ -84,7 +84,7 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
     if KL is not None:
         gas = jnp.column_stack((gas, ledger.KL, U[:, 6:8],
                                 U[:, 8]+_sum_classes(ledger.wake_energy),
-                                U[:, 9]+_sum_classes(ledger.dropout)))
+                                U[:, 9]+_sum_classes(ledger.dropout), U[:, 10]))
     elif U.shape[1] > 4:
         # Legacy specific turbulent moments are dilute on stripping and
         # drop out with the condensing gas. They store no extra energy.

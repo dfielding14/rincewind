@@ -116,3 +116,16 @@ class Cascade(unittest.TestCase):
             np.testing.assert_array_equal(F[incoming], 0.)
             np.testing.assert_allclose(F[outgoing], sign*.2*KL[outgoing])
             np.testing.assert_allclose(a[:, 0]-KL[:, 0], work-jnp.diff(F[:, 0]))
+
+    def test_adiabatic_limiter_conserves_total_energy_and_eddy_size(self):
+        g = planar(6)
+        # A hypothetical rarefaction leaves less total heat than the
+        # extrapolated turbulent reservoir can supply at a single cell.
+        U = jnp.tile(jnp.array([1., 2., 3., 0.]), (6, 1))
+        KL = c.inject(jnp.full(6, .25), 3.)
+        after = U.at[1, 2].set(2.1)
+        limited, heat = c.pressure_limit((g, U, KL), (g, after, KL))
+        k, L = c.fields(after[:, 0], limited)
+        np.testing.assert_allclose(k, [.25, .025, .25, .25, .25, .25])
+        np.testing.assert_allclose(k+heat, KL[:, 0])
+        np.testing.assert_allclose(L, 3.)

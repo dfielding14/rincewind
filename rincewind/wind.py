@@ -300,7 +300,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         result["material_shell"] = True
     if cascade:
         balance = (result["turbulent_energy"].sum(axis=1) + result["turbulent_outward"]
-                   + result["turbulent_dissipated"] + result["turbulent_dropout"]
+                   + result["turbulent_dissipated"] + result["turbulent_dropout"] + result["turbulent_limited"]
                    - result["turbulent_injected"] - result["turbulent_wakes"] - result["turbulent_work"])
         result.update(turbulence_parameters=np.array(list(vars(model).values())),
                       turbulence_names=np.array(list(vars(model))), shell_cells=shell_cells,
