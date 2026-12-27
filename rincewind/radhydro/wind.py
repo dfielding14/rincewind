@@ -321,7 +321,7 @@ class Wind:
         if state.medium is None:
             return {}
         result = dict(zip(components.TOTALS, np.asarray(state.medium.totals)))
-        for key, value in zip(grain_budget.ENTRIES, np.asarray(state.medium.dust_budget)):
+        for key, value in grain_budget.transfers(np.asarray(state.medium.dust_budget)).items():
             result["dust_"+key] = value
         return result
 

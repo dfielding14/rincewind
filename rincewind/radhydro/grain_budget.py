@@ -3,7 +3,8 @@
 import jax.numpy as jnp
 
 
-ENTRIES = ("initial", "injected", "inflow", "outflow", "received", "accreted", "eroded")
+ENTRIES = ("initial", "injected", "inner_inflow", "outer_inflow",
+           "inner_outflow", "outer_outflow", "received", "accreted", "eroded")
 
 
 def _materials(p, mass):
@@ -33,9 +34,9 @@ def transport(p, source, flux):
     """Diffuse injection, inward and outward mass rates at both boundaries."""
     mass = _solid(p, source).sum(0)
     faces = _solid(p, jnp.stack((-flux[0], flux[-1])))
-    inward = jnp.maximum(-faces, 0.).sum(0)
-    outward = jnp.maximum(faces, 0.).sum(0)
-    return _materials(p, jnp.stack((mass, inward, outward)))
+    inward = jnp.maximum(-faces, 0.)
+    outward = jnp.maximum(faces, 0.)
+    return _materials(p, jnp.vstack((mass, inward, outward)))
 
 
 def record(extra, *, phase=slice(None), **values):
@@ -56,8 +57,17 @@ def react(p, extra, before, after):
     return record(extra, accreted=gain(change), eroded=gain(-change))
 
 
+def transfers(budget):
+    """Include the totals and the contribution of each boundary."""
+    t = dict(zip(ENTRIES, budget))
+    if t:
+        for flow in ("inflow", "outflow"):
+            t[flow] = t["inner_"+flow]+t["outer_"+flow]
+    return t
+
+
 def residual(p, extra):
-    initial, injected, inflow, outflow, received, accreted, eroded = extra.dust_budget
-    gain = initial+injected+inflow+received+accreted
-    loss = outflow+received[::-1]+eroded
+    t = transfers(extra.dust_budget)
+    gain = t["initial"]+t["injected"]+t["inflow"]+t["received"]+t["accreted"]
+    loss = t["outflow"]+t["received"][::-1]+t["eroded"]
     return inventory(p, extra) + loss - gain

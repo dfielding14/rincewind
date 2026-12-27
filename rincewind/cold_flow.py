@@ -123,7 +123,8 @@ def _mean_area(grid, next_grid):
     return jnp.where((dx == 0.) | small, area, sweep/jnp.where(dx == 0., 1., dx))
 
 
-def transport_grid(C, grid, next_grid, dt, src, hc, sink=False, *, area=None, source_phi=None):
+def transport_grid(C, grid, next_grid, dt, src, hc, sink=False, *, area=None, source_phi=None,
+                   faces=False):
     """Transport class inventories on a cgs grid with a prescribed potential.
 
     C and src hold M, p, E, wind mass, count and optional passive inventories
@@ -131,6 +132,7 @@ def transport_grid(C, grid, next_grid, dt, src, hc, sink=False, *, area=None, so
     Pass the launch potential if it differs from the endpoint average.
     area is the mean area along each face displacement. A moving inner
     face requires an open sink and explicit area.
+    With faces=True, outward contains separate inner and outer transfers.
     """
     fixed = next_grid.edge[0] == grid.edge[0]
     valid = fixed | (sink & (area is not None))
@@ -139,7 +141,7 @@ def transport_grid(C, grid, next_grid, dt, src, hc, sink=False, *, area=None, so
     if source_phi is None:
         source_phi = .5*(grid.phi+next_grid.phi)
     result = _transport(jnp.asarray(C), _cells(grid), _cells(next_grid), dt,
-                        jnp.asarray(src), hc, sink, area, source_phi)
+                        jnp.asarray(src), hc, sink, area, source_phi, faces)
     return result._replace(ok=result.ok & valid & jnp.all(area >= 0.))
 
 
@@ -155,7 +157,7 @@ def transport_step(C, x, xn, dt, src, gravity, hc, sink, *, geometry=None):
     return _transport(C, cells(x), cells(xn), dt, src, hc, sink, area, potential(mid, *gravity))
 
 
-def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis):
+def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis, faces=False):
     """Advance M, Mv, M(v²/2 + hc + Phi), wind mass and cloud count.
 
     The source has the same energy closure at the midpoint mesh. Two gravity
@@ -169,7 +171,7 @@ def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis):
     """
     if C.ndim == 3:
         # Classes can pass through each other. Average streams only within each class.
-        r = jax.vmap(lambda c, s: _transport(c, grid, next_grid, dt, s, hc, sink, area, phis))(C, src)
+        r = jax.vmap(lambda c, s: _transport(c, grid, next_grid, dt, s, hc, sink, area, phis, faces))(C, src)
         return TransportResult(r.C, r.outward.sum(0), r.force.sum(), r.merged.sum(0),
                                r.gravity_error.sum(0), r.ok.all())
     phi, phin = grid.phi, next_grid.phi
@@ -216,11 +218,13 @@ def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis):
         binding = ((recv_lo[:, 0]-left[:, 0])*(face[:-1]-phin)
                    + (recv_hi[:, 0]-right[:, 0])*(face[1:]-phin))
         inner, outer = left[0]-wall, right[-1]
-        energy = (inner[0]*(.5*v[0]**2 + hc + face[0])
-                  + outer[0]*(.5*v[-1]**2 + hc + face[-1]))
+        e0 = inner[0]*(.5*v[0]**2 + hc + face[0])
+        e1 = outer[0]*(.5*v[-1]**2 + hc + face[-1])
+        outward = jnp.stack((inner, outer)) if faces else inner+outer
+        energy = jnp.stack((e0, e1)) if faces else e0+e1
         if thermal:
-            energy += inner[2] + outer[2]
-        outward = (inner+outer).at[2].set(energy)
+            energy += outward[..., 2]
+        outward = outward.at[..., 2].set(energy)
         return new, outward, -2*wall[1], loss, binding, ok
 
     start, impulse1, work1 = kick(C, grid)

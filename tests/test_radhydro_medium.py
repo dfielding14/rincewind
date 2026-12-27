@@ -39,7 +39,7 @@ class MediumTests(unittest.TestCase):
         budgets = wind.transfers(state)
         K = (budgets["stellar_K"]+budgets["eddy_work"]+budgets["wake"]-budgets["dropout"]
              -budgets["dissipated"]-budgets["eddy_export"]-budgets["eddy_limited"])
-        assert_allclose(K/scale[2], (state.medium.KL-start.medium.KL)[:, 0].sum()/scale[2],
+        assert_allclose(K/scale[2], (state.medium.KL-start.medium.KL)[:, ::2].sum()/scale[2],
                         atol=2.e-12)
 
     def test_omitting_extra_physics_recovers_single_phase(self):
@@ -54,6 +54,8 @@ class MediumTests(unittest.TestCase):
             x, y = np.asarray(getattr(a, name)), np.asarray(getattr(b, name))
             assert_allclose(x, y, rtol=3.e-9, atol=1.e-13*abs(x).max())
         self.check(wind, initial, b)
+        self.assertNotIn("dust_mass", wind.residuals(b))
+        self.assertNotIn("dust_injected", wind.transfers(b))
 
 
     def test_cloud_growth_and_internal_light_in_sphere(self):
@@ -95,9 +97,9 @@ class MediumTests(unittest.TestCase):
         k = np.full((1, 2, len(net.photon)), 5.e4)
         optics = dust.Optics(np.array([1.e-5]), k, k, .1*k)
         clouds = Clouds(1.e18, 2.e6, Sizes((1.e29, 2.e30), (.5, .5)), 7.e11)
-        model = Medium(clouds=clouds, layers=2, turbulence=Cascade(.1, R/10),
+        model = Medium(clouds=clouds, layers=2, turbulence=Cascade(.1, R/10, separate_wakes=True),
                        wake=Wake(), dust=dust.mixture(net, sizes=2, optics=optics, mixing=True),
-                       ambient_dust=.5)
+                       ambient_dust=.5, scattering=True, exchange_depth=.2)
         wind = Wind(edges, R, net, medium=model, mass=1.e19, power=1.e34,
                     photons=1.e42, geometry=Flared(R, 2*R, 1.), tube=4,
                     material_face=5, material_cells=1, potential=lambda r: -8.e12/(1.+r/R))
@@ -106,10 +108,16 @@ class MediumTests(unittest.TestCase):
         state = wind.advance(start, 2.e10)
         self.assertGreater(state.contact_radius, start.contact_radius)
         scale = state.photons.sum(axis=0)*net.photon/C
-        assert_allclose(wind.residuals(state)["light_momentum"]/scale, 0., atol=2.e-12)
+        err, t = wind.residuals(state), wind.transfers(state)
+        assert_allclose(err["light_momentum"]/scale, 0., atol=2.e-12)
+        assert_allclose(err["light_energy"]/(C*scale.sum()), 0., atol=2.e-12)
+        assert_allclose(err["dust_mass"]/t["dust_initial"], 0., atol=2.e-12)
         self.check(wind, start, state)
-        for name in ("wake", "shedding", "infrared", "dust_absorbed", "stellar_K"):
-            self.assertGreater(wind.transfers(state)[name], 0.)
+        for name in ("wake", "shedding", "infrared", "dust_absorbed", "stellar_K", "scattering_work"):
+            self.assertGreater(t[name], 0.)
+        self.assertTrue(np.all(t["dust_received"][0] > 0.))
+        self.assertTrue(np.all(state.medium.KL[:, ::2].sum(0) > 0.))
+        assert_allclose(wind.phases(state)["temperature"][:, 0], wind.profile(state)["temperature"])
         self.assertGreater(state.ions[:, 1].sum(), 0.)
         self.assertGreater(state.medium.peak_filling, 0.)
 

@@ -37,10 +37,12 @@ For a `Wind` with dust, `wind.transfers(state)` includes the following cumulativ
 | `dust_initial` | Grains present at initialization |
 | `dust_injected` | Grains seeded by diffuse and cloud sources |
 | `dust_inflow`, `dust_outflow` | Inward and outward solid mass crossing either grid boundary |
+| `dust_inner_inflow`, `dust_inner_outflow` | Contributions from the inner boundary |
+| `dust_outer_inflow`, `dust_outer_outflow` | Contributions from the outer boundary |
 | `dust_received` | Grains entering each phase from the other, including the return of dissolved clouds |
 | `dust_accreted`, `dust_eroded` | Gas deposited on grains and solids returned to gas |
 
-The two entries in each column of `dust_received` measure shedding into diffuse gas and capture by clouds. These are gross transfers using the donors at each exchange step, including the surface concentrations for layered exchange. A grain can cross repeatedly. Inflow and outflow use the numerical flux relative to each boundary. Growth and erosion sum over sizes within each material and local reaction, so redistribution among size bins does not count as a source. All entries persist across checkpoints.
+The two entries in each column of `dust_received` measure shedding into diffuse gas and capture by clouds. These are gross transfers using the donors at each exchange step, including the surface concentrations for layered exchange. A grain can cross repeatedly. Inflow and outflow use the numerical flux relative to each boundary. **Use `dust_outer_outflow` for export to larger radii** and `dust_inner_outflow` for loss into an open central sink. Growth and erosion sum over sizes within each material and local reaction, so redistribution among size bins does not count as a source. All entries persist across checkpoints.
 
 ```python
 t = wind.transfers(state)

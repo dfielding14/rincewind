@@ -29,10 +29,10 @@ class SolidBudget(unittest.TestCase):
         options = Medium(dust=model, clouds=clouds, layers=2, exchange_depth=.1,
                          ambient_dust=.5, wind_dust=.2, cloud_dust=.5)
         R = 1.e18
-        cls.wind = Wind([0., R, 2*R], R, net, medium=options, self_light=False,
+        cls.wind = Wind([.25*R, R, 2*R], R, net, medium=options, self_light=False,
                         mass=1.e18, power=1.e33, temperature_floor=100.)
         cls.start = cls.wind.initial(1., 2.e6, 1.e7, ions=(net.electrons == 0.),
-                                     clouds=CloudSeed(1.e-25, 1.e6, 100.))
+                                     clouds=CloudSeed(1.e-25, [-1.e6, 1.e6], 100.))
 
     def test_gross_exchange_at_equal_depletion(self):
         w, s = self.wind, self.start
@@ -48,8 +48,10 @@ class SolidBudget(unittest.TestCase):
         w = self.wind
         end = w.advance(self.start, 1.e9)
         t = w.transfers(end)
-        for name in ("dust_initial", "dust_injected", "dust_outflow", "dust_received"):
+        for name in ("dust_initial", "dust_injected", "dust_outer_outflow", "dust_received"):
             self.assertTrue(np.all(t[name] > 0.), name)
+        self.assertTrue(np.all(t["dust_inner_outflow"][1] > 0.))
+        assert_array_equal(t["dust_outflow"], t["dust_inner_outflow"]+t["dust_outer_outflow"])
         self.assertTrue(np.all(t["dust_accreted"][1] > 0.))
         self.assertTrue(np.all(t["dust_eroded"][0] > 0.))
         assert_allclose(w.residuals(end)["dust_mass"]/t["dust_initial"], 0., atol=2.e-12)
@@ -80,7 +82,7 @@ class SolidBudget(unittest.TestCase):
         source[0, i:i+4] = [2., 3., 4., 5.]
         flux[:, i:i+4] = [1., 1., 1., 1.]
         amounts = grain_budget.transport(w.inputs, source, flux)
-        assert_array_equal(amounts, [[5., 9.], [2., 2.], [2., 2.]])
+        assert_array_equal(amounts, [[5., 9.], [2., 2.], [0., 0.], [0., 0.], [2., 2.]])
         before = source[:, None, :]
         after = before.copy()
         after[0, 0, i:i+4] = [4., 1., 0., 9.]
