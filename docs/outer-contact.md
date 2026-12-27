@@ -8,6 +8,8 @@ A wind can have a cold shell surrounded by **hot shocked ambient gas**. Its oute
 
 An experimental mesh option reduces this effect by following the outer interface when the two sides are close to pressure and velocity balance. Keep the option off for the original mesh. Compare both runs and vary the cell count, shell target and timestep. The fit alone cannot establish that the shell mass or the turbulent heat has converged.
 
+The [fit to both shell faces](inner-contact.md) additionally checks the inner interface and updates fitted velocities at each hydro stage. This page describes `outer_contact=True` on its own.
+
 ## Enable the fit
 
 ```python

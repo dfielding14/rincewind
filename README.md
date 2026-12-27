@@ -16,6 +16,8 @@ For an observational project, [fit cloud winds to CLASSY spectra](study/classy/R
 
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
+For a starburst with a known spectrum, try [coupled radiation hydrodynamics](docs/radhydro.md). It evolves the wind, its ion populations and ionizing light on spherical shells. You can also follow a material surface as the bubble expands. The [hydrogen example](examples/ionizing_cluster.py) needs no external tables.
+
 ## How thin is the shell?
 
 ![Density and temperature at six times in uniform gas. The enlargement at the final time shows the mesh faces across the cold shell and the narrow cooling layer behind the shock.](docs/figures/shell.png)
