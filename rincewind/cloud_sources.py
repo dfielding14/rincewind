@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from . import cold_flow, kinetic
-from .clouds import Sizes, TEMPERATURE_RTOL, coupled_rates, local
+from .clouds import Sizes, TEMPERATURE_RTOL, _coupled, coupled_rates, local, sphere_measure
 from .physics import GAMMA
 from .riemann import primitive
 
@@ -33,6 +33,7 @@ class Ledger(NamedTuple):
     dropout: jax.Array
     wake_energy: jax.Array
     KL: jax.Array | None
+    surface: jax.Array | None
 
 
 def _sum_classes(y):
@@ -65,8 +66,8 @@ def change_number(C, dt, counts, model):
     add, remove = dt*counts.fragment, dt*counts.coagulate
     if hasattr(model.population, "limit_fragment"):
         # Mergers in the same update make room for breakup at the mass cutoff.
-        remaining = jnp.maximum(C[:, 4] - remove, 0.)
-        limited = model.population.limit_fragment(add, C[:, 0], remaining, model)
+        remaining = jnp.maximum(C[..., 4] - remove, 0.)
+        limited = model.population.limit_fragment(add, C[..., 0], remaining, model)
         add = jnp.where((0. <= limited) & (limited <= add), limited, jnp.nan)
     return C.at[..., 4].add(add-remove), add, remove
 
@@ -182,7 +183,7 @@ def _fields(fields, mass, KL, wake):
     length = KL[:, 1]/jnp.where(KL[:, 0] > 0., KL[:, 0], 1.)
 
     def supplied(s):
-        values = dict(sigma=jnp.sqrt(2.*k))
+        values = dict(sigma=jnp.sqrt(2.*k), driving_length=length)
         if fields is not None:
             values.update(fields(s))
         if wake is not None:
@@ -213,7 +214,18 @@ def _pressure(q, volume, KL, confinement):
     return None
 
 
-def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement):
+def _surface(model, excess, s, C, dt, G, L):
+    """Grow interface area, diluting it by growth and eroding it by stripping."""
+    if not model.stretching:
+        return None
+    drive = dt*model.law.stretch_rate(s, G, L)
+    damping = (G/3.+L)/jnp.where(s.M > 0., s.M, 1.)
+    # Integrate dx/dt = drive - damping*x at frozen stage coefficients.
+    mean = jnp.where(damping > 0., -jnp.expm1(-damping)/jnp.where(damping > 0., damping, 1.), 1.)
+    return sphere_measure(C)*(1.+excess*jnp.exp(-damping)+mean*drive)
+
+
+def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement, surface):
     """Midpoint gross exchange of momentum, enthalpy and passive inventories."""
     rho, vh, p, zh = q[:, :4].T
     Mh, Mc = U[:, 0], C[..., 0]
@@ -225,13 +237,14 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     hc = CP*T
     stream = replace(model, population="fixed") if model.sectional else model
 
-    def rates(q, C, t, M, eddies):
-        return coupled_rates(q, C, stream, cooling, time=t, **geom,
-                             confining=_pressure(q, geom["volume"], eddies, confinement),
-                             fields=_fields(fields, M, eddies, wake))
+    def rates(q, C, t, M, eddies, area):
+        s = local(q, C, stream, cooling, time=t, **geom, surface=area,
+                  confining=_pressure(q, geom["volume"], eddies, confinement),
+                  fields=_fields(fields, M, eddies, wake))
+        return s, *_coupled(s, stream, cooling)
 
     # Predict the pressure, velocities and masses used by the midpoint rates.
-    r, counts = rates(q, C, time, Mh, KL)
+    s, r, counts = rates(q, C, time, Mh, KL, surface)
     freq = frequency(q, Mh, C, r, hc, counts)
     g, l, d = (.5*dt*value for value in r[:3])
     predicted = g, l, d
@@ -239,7 +252,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     growth = callable(model.law) or (cooling is not None and model.f_cool > 0. and model.f_turb > 0.)
     equilibrate = (fields is not None or wake is not None or
                    growth and (variable or cooling is None or T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)))
-    used = jnp.ones_like(Mh)
+    used = f = jnp.ones_like(Mh)
     if equilibrate:
         # The hottest growing population reaches thermal equality first.
         Tc = T
@@ -268,7 +281,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         qm = jnp.column_stack((qm, h+(dh.sum(0) if C.ndim == 3 else dh)/Mh[:, None]))
         Cm = Cm.at[..., 5:].set(cm[..., None]*(c+(g/safe)[..., None]*(h-c)))
     Cm, _, _ = change_number(Cm, .5*dt, counts, stream)
-    r, counts = rates(qm, Cm, time+.5*dt, hm, km)
+    area = _surface(model, s.shape-1., s, Cm, .5*dt*f, g, l)
+    mid, r, counts = rates(qm, Cm, time+.5*dt, hm, km, area)
     peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, hc, counts))
     G, L, D = (dt*value for value in r[:3])
     hh = CP*qm[:, 2]/qm[:, 0]
@@ -308,32 +322,33 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     if C.ndim == 3:
         hot = hot.sum(0)
     zero = jnp.zeros_like(Mh)
+    surface = _surface(model, s.shape-1., mid, C-remnant, dt*used, G, L)
     ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
-                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL)
+                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface)
     return U+hot, C-remnant, ledger, jnp.max(peak), used
 
 
-def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement):
+def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement, surface):
     if geom["temperature"] is None or C.ndim < 3 or len(C) == 1:
         return _exchange_once(U, C, q, dt, phi, model, cooling, time, geom,
-                              fields, KL, wake, confinement)[:4]
+                              fields, KL, wake, confinement, surface)[:4]
 
     # Consume the remainder of the step after each temperature switch.
     # A trace warm population must never stop condensation onto colder bins.
     zero = jnp.zeros_like(U[:, 0])
     z = jnp.zeros_like(C[..., 0])
     empty = Ledger(jnp.zeros_like(U), z, z, z, z, z, zero, z, jnp.zeros_like(C),
-                   zero, zero, zero, zero, z, z, KL)
+                   zero, zero, zero, zero, z, z, KL, surface)
 
     def advance(state):
         i, elapsed, u, c, total, peak = state
         q = _gas(u, geom["volume"], phi, total.KL)
         u, c, b, change, used = _exchange_once(
             u, c, q, dt*(1.-elapsed), phi, model, cooling, time+dt*elapsed, geom,
-            fields, total.KL, wake, confinement)
+            fields, total.KL, wake, confinement, total.surface)
         span = (1.-elapsed)*used
         b = b._replace(radius=span*b.radius, hstar=span*b.hstar, cstar=span*b.cstar)
-        total = jax.tree.map(jnp.add, total, b)._replace(KL=b.KL)
+        total = jax.tree.map(jnp.add, total, b)._replace(KL=b.KL, surface=b.surface)
         return i+1, elapsed+span, u, c, total, jnp.maximum(peak, change)
 
     def unfinished(state):
@@ -345,18 +360,18 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, co
 
 
 def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, time=0.,
-                    temperature=None, fields=None, KL=None, wake=None, confinement=False):
+                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None):
     """Inverse timestep [s⁻¹]. Resolve gross transfer, slip damping and parent depletion."""
     q = _gas(U, volume, phi, KL)
     r, counts = coupled_rates(q, C, model, cooling, time=time, volume=volume, position=position,
                               confining=_pressure(q, volume, KL, confinement),
-                              temperature=temperature, fields=_fields(fields, U[:, 0], KL, wake))
+                              temperature=temperature, surface=surface, fields=_fields(fields, U[:, 0], KL, wake))
     T = model.temperature if temperature is None else jnp.where(C[..., 0] > 0., temperature, model.temperature)
     return frequency(q, U[:, 0], C, r, CP*T, counts)
 
 
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
-                   temperature=None, fields=None, KL=None, wake=None, confinement=False):
+                   temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -368,38 +383,50 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     temperature = cloud_temperature(C, phi, model) for variable enthalpy.
     fields(local) may override inverse cooling/mixing times and rms speed.
     confinement=True includes isotropic eddy pressure in cloud geometry.
+    With stretching, initialize surface with sphere_measure and evolve ledger.surface.
 
     Return gas, cold, Ledger and peak fractional change. Reject if peak
     exceeds model.step_fraction or the new states are unphysical.
     """
     if U.shape[-1] != C.shape[-1]-1:
         raise ValueError("Supply matching hot and cold passive columns")
+    if model.stretching != (surface is not None):
+        raise ValueError("Supply a surface inventory only for a model with evolving area")
     q = _gas(U, volume, phi, KL)
     geom = dict(volume=volume, position=position, temperature=temperature)
     if not model.sectional:
-        return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake, confinement)
+        return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields,
+                         KL, wake, confinement, surface)
 
-    def evolve(c, q, mass, eddies, start):
-        def states(c, elapsed):
-            T = None if temperature is None else cloud_temperature(c, phi, model)
-            return local(q, c, model, cooling, volume=volume, position=position,
-                         confining=_pressure(q, volume, eddies, confinement),
+    def evolve(c, q, mass, eddies, start, area, sort):
+        if model.stretching:
+            c = jnp.concatenate((c, area[..., None]), axis=-1)
+        loss = 0.
+        if sort:
+            c, loss = kinetic.rebin(c, model)
+
+        def states(row, elapsed):
+            cloud, surface = (row[..., :-1], row[..., -1]) if model.stretching else (row, None)
+            T = None if temperature is None else cloud_temperature(cloud, phi, model)
+            return local(q, cloud, model, cooling, volume=volume, position=position,
+                         confining=_pressure(q, volume, eddies, confinement), surface=surface,
                          time=start+elapsed, temperature=T, fields=_fields(fields, mass, eddies, wake))
-        return kinetic.advance(c, .5*dt, model, cooling, states)
 
-    offset = 0.
-    if model.mass.velocity_edges is not None:
-        C, offset = kinetic.rebin(C, model)
-    C, before, left = evolve(C, q, U[:, 0], KL, time)
+        c, events, spent = kinetic.advance(c, .5*dt, model, cooling, states)
+        if model.stretching:
+            c, area = c[..., :-1], jnp.maximum(sphere_measure(c), c[..., -1])
+        events = events._replace(projection_loss=events.projection_loss+loss)
+        return c, area, events, spent
+
+    C, surface, before, left = evolve(C, q, U[:, 0], KL, time, surface,
+                                      sort=model.mass.velocity_edges is not None)
     if temperature is not None:
         geom["temperature"] = cloud_temperature(C, phi, model)
     gas, C, ledger, peak = _exchange(U, C, q, dt, phi, model, cooling, time, geom,
-                                     fields, KL, wake, confinement)
-    C, loss = kinetic.rebin(C, model)
+                                     fields, KL, wake, confinement, surface)
     q = _gas(gas, volume, phi, ledger.KL)
-    C, after, right = evolve(C, q, gas[:, 0], ledger.KL, time+.5*dt)
+    C, surface, after, right = evolve(C, q, gas[:, 0], ledger.KL, time+.5*dt,
+                                      ledger.surface, sort=True)
     events = jax.tree.map(lambda a, b: a+b, before, after)
-    ledger = ledger._replace(fragment=events.fragment, coagulate=events.coagulate,
-                             collision_loss=events.collision_loss,
-                             projection_loss=events.projection_loss+loss+offset)
+    ledger = ledger._replace(surface=surface, **events._asdict())
     return gas, C, ledger, jnp.maximum(peak, 2.*jnp.maximum(left, right))

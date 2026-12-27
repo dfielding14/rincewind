@@ -7,11 +7,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rincewind.clouds import Clouds, Exchange, Sizes
+from rincewind.cloud_laws import MixingParcel
+from rincewind.clouds import Clouds, Exchange, Sizes, sphere_measure
 from rincewind.cold_flow import velocity
 from rincewind.multiphase import CP, cloud_temperature, exchange_cells, frequency_cells
 from rincewind.physics import GAMMA
-from rincewind.population import Sectional
+from rincewind.population import BreakupCoagulation, Sectional
 from rincewind.wind import simulate
 
 
@@ -80,6 +81,36 @@ class Pair(unittest.TestCase):
 
 
 class ExchangeCells(unittest.TestCase):
+    def test_cgs_user_fields_and_passive_inventories(self):
+        M, T = 1.e36, 1.e12
+        volume, phi = jnp.array([1.e61]), jnp.array([-4.e14])
+        U = M*jnp.array([[1., 5.e7, 8.e15, 1., 1., 0.]])
+        C = M*jnp.array([[1., -4.e6, -3.895e14, 0., 1.e-35, 0., 1.]])
+        model = Clouds(0., 0., 1.e35, T, law="mixing-parcel",
+                       population=BreakupCoagulation(.1))
+
+        def fields(s):
+            return dict(inv_cool=1.e-11*(s.passive_hot[:, 0]+2.*s.passive_cold[..., 0]))
+
+        @jax.jit
+        def step(c):
+            return exchange_cells(U, c, volume, phi, 1.e11, model, fields=fields,
+                                  temperature=T, KL=jnp.array([[1.e49, 1.e68]]), confinement=True)
+
+        gas, cold, b, peak = step(C)
+        g, c, _, _ = step(C[None, ...])
+        np.testing.assert_allclose(g, gas)
+        np.testing.assert_allclose(c[0], cold)
+        self.assertLess(peak, model.step_fraction)
+        for channel in (b.grow, b.loss, b.fragment, b.dropout, b.radiation-b.dropout):
+            self.assertTrue((channel > 0.).all())
+        for state in (gas, cold):
+            np.testing.assert_allclose(state[:, -2:].sum(1), state[:, 0])
+            np.testing.assert_allclose(state[:, -2], state[:, 3])
+        np.testing.assert_allclose(gas[:, -2:]+cold[:, -2:], U[:, -2:]+C[:, -2:])
+        np.testing.assert_allclose(gas[:, 2]+cold[:, 2]+b.radiation, U[:, 2]+C[:, 2])
+        np.testing.assert_allclose(b.KL[:, 0]+b.dropout, 1.e49)
+
     def test_two_thermal_switches_in_one_step(self):
         # Three shells with a substantial or negligible warm population.
         # In pure growth Th falls as Mh^(gamma-1). The warm bin stops first.
@@ -101,11 +132,13 @@ class ExchangeCells(unittest.TestCase):
 
     def test_wind_and_model_roundtrip(self):
         grid = Sizes([1.e-8, 2.e-8, 4.e-8], [0., 1., 0.])
-        model = Clouds(.002, .3, grid, .0025, law="mixing-parcel",
+        model = Clouds(.002, .3, grid, .0025, law=MixingParcel(stretch=1.),
+                       f_mix=1., f_cool=1.,
                        population=Sectional(.3, .4, turbulent_speed=.05))
         run = simulate(n=32, end=.006, frames=2, clouds=model)
         self.assertEqual(Clouds.from_run(run), model)
         self.assertTrue(np.all(run["cold_classes"][-1, ..., 0].sum(1) > 0.))
+        self.assertGreater(run["cloud_surface"][-1].sum(), sphere_measure(run["cold_classes"][-1]).sum())
         for key in ("cloud_fragmented", "cloud_coagulated", "cloud_collision_loss",
                     "cloud_projection_loss", "cloud_grown", "cloud_shed"):
             self.assertGreater(run[key][-1], 0.)
