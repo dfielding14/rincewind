@@ -40,7 +40,7 @@ def _cooling(p, T, pressure, reference, *, spectrum=False):
     loss = (pairs*charge.linear(net.power, at)).sum(1)
     loss += coupling.neutral_loss(net, at, number, ne)
     if p.curve is not None:
-        loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T.ravel()), *p.curve, left=0.)
+        loss = (rho*net.nuclei[0])**2*coupling.curve_loss(p.curve, T.ravel())
     if spectrum:
         rates = charge.spectrum(net, at, pairs)
         yield_ = rates/jnp.where(loss > 0., loss, 1.)[:, None]

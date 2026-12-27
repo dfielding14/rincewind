@@ -67,6 +67,13 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
                  force, budget, light.stored, shielded, light.boundary)
 
 
+def curve_loss(curve, T):
+    """Bolometric CIE loss per n_H squared, zero below the first temperature."""
+    logT = jnp.log10(T)
+    # Allow roundoff in log10(10**x) at the table boundary.
+    return jnp.where(logT >= curve[0][0]-1.e-12, jnp.interp(logT, *curve), 0.)
+
+
 def dark(grid, net, rho, pressure, x, curve, *, volume=None, depleted=False):
     """Collisional equilibrium with an optional cooling curve per n_H squared."""
     zero = jnp.zeros_like(x)
@@ -77,7 +84,7 @@ def dark(grid, net, rho, pressure, x, curve, *, volume=None, depleted=False):
         loss = ne*rho*jnp.sum(y*net.weight*charge.linear(net.power, at), axis=1)
         loss += neutral_loss(net, at, (y*net.weight)*rho[:, None], ne)
     else:
-        loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T), *curve, left=0.)
+        loss = (rho*net.nuclei[0])**2*curve_loss(curve, T)
     n, k = len(T), len(net.photon)
     volume = grid.volume if volume is None else volume
     field = Field(jnp.zeros((n, k)), volume*loss, jnp.zeros(n),

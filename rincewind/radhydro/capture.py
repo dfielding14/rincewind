@@ -75,6 +75,46 @@ def _elapsed(width, left, right):
     return jnp.where((width > 0.) & (lo <= 0.), jnp.inf, dt)
 
 
+def _survival(width, left, right, dt, prior, hazard, deterministic):
+    """Mean probability of remaining in the layer across one energy interval."""
+    start = hazard*jnp.where(jnp.isfinite(prior), prior, 0.)
+    if deterministic:
+        # Linear loss in E is exponential loss in t. Integrate the
+        # product of this exponential and the escape probability exactly.
+        length = jnp.where(width > 0., width, 1.)
+        time = jnp.where(jnp.isfinite(dt), dt, 0.)
+        den = right-left + hazard*width
+        delta = den*time/length
+        num = right-left - left*jnp.expm1(-hazard*time)
+        limit = right*time/length*(1.-delta/2.+delta**2/6.)
+        regular = num/jnp.where(den != 0., den, 1.)
+        near = jnp.isfinite(dt) & (abs(delta) < 1.e-4)
+        mean = jnp.exp(-start)*jnp.where(near, limit, regular)
+    else:
+        # Integrate 1/(1+nu*t) in log(1+B*f), where f is fractional
+        # energy released. This is exact at constant power even when
+        # the escape time is much shorter than this interval.
+        time = width/jnp.where(right > 0., right, 1.)
+        # A rapidly increasing power can make the starting time scale
+        # unrepresentative. Avoid undersampling the remainder of the path.
+        B = hazard*jnp.minimum(time, 2.*dt)/(1.+start)
+        stretch = jnp.log1p(B)
+        safe = jnp.where(B > 0., B, 1.)
+        norm = jnp.where(B > 0., stretch/safe, 1.)
+
+        def sample(y):
+            f = jnp.where(B > 0., jnp.expm1(y*stretch)/safe, y)
+            t = _elapsed(f*width, right, (1.-f)*right+f*left)
+            return norm*(1.+B*f)/(1.+start+hazard*jnp.where(jnp.isfinite(t), t, 0.))
+
+        offset = .5/np.sqrt(3.)
+        mean = .5*(sample(.5-offset)+sample(.5+offset))
+        finite = jnp.where(jnp.isfinite(dt), dt, 0.)
+        lower = jnp.where(jnp.isfinite(dt), 1./(1.+start+hazard*finite), 0.)
+        mean = jnp.clip(mean, lower, 1./(1.+start))
+    return jnp.where((right > 0.) & jnp.isfinite(prior), mean, 0.)
+
+
 def path(energy, rate, first, last, escape=None, deterministic=False):
     """Elapsed time and expected fraction of energy emitted before escape.
 
@@ -93,7 +133,9 @@ def path(energy, rate, first, last, escape=None, deterministic=False):
 
     left, right = sample(start), sample(stop)
     dt = _elapsed(width, left, right)
-    invalid = (jnp.any(b < a, -1) | (first > energy[..., -1]) |
+    # NEI donors can contain less total energy than the CIE endpoint.
+    # The table cannot describe a radiative descent to that endpoint.
+    invalid = ((first <= last) | jnp.any(b < a, -1) | (first > energy[..., -1]) |
                (last < energy[..., 0]) | (last > energy[..., -1]))
     elapsed = jnp.where(invalid, jnp.inf, dt.sum(-1))
     if escape is None:
@@ -102,19 +144,9 @@ def path(energy, rate, first, last, escape=None, deterministic=False):
     prior = jnp.cumsum(dt[..., :0:-1], axis=-1)[..., ::-1]
     prior = jnp.concatenate((prior, jnp.zeros_like(dt[..., :1])), axis=-1)
 
-    def surviving(f):
-        time = prior + _elapsed(f*width, right, (1.-f)*right+f*left)
-        stalled = jnp.isinf(time)
-        age = escape[..., None]*jnp.where(stalled, 0., time)
-        weight = jnp.exp(-age) if deterministic else 1./(1.+age)
-        return jnp.where(stalled, 0., weight)
-
-    # Two-point Gauss rule in released energy, including intervals
-    # that cool partway but never cross a zero of the loss.
-    offset = .5/np.sqrt(3.)
-    mean = .5*(surviving(.5-offset)+surviving(.5+offset))
+    mean = _survival(width, left, right, dt, prior, escape[..., None], deterministic)
     lost = (width*mean).sum(-1)
-    release = jnp.where(first > last, lost/jnp.maximum(first-last, 1.e-30), 1.)
+    release = lost/jnp.where(first > last, first-last, 1.)
     return elapsed, jnp.where(invalid, 0., jnp.clip(release, 0., 1.))
 
 
@@ -159,8 +191,20 @@ def fields(p, opt, s):
     escape = None
     if getattr(law, "partial_cooling", False):
         escape = law.escape_rate(s, clouds)/s.pressure
-    elapsed, release = path(energy, loss/theta, first, last, escape,
+    endpoint = last
+    if p.curve is not None:
+        # The cutoff is a knot. Its nonzero rate must not be interpolated
+        # backward into the interval where the supplied loss vanishes.
+        cutoff = p.curve[0][0]
+        knot = jnp.minimum(jnp.searchsorted(grid.logT, cutoff), len(grid.logT)-1)
+        endpoint = jnp.maximum(last, energy[..., knot])
+    elapsed, release = path(energy, loss/theta, first, endpoint, escape,
                             getattr(law, "deterministic", False))
+    if p.curve is not None:
+        elapsed = jnp.where(jnp.log10(T) < cutoff-1.e-12, jnp.inf, elapsed)
+        if release is not None:
+            available = jnp.maximum(first-endpoint, 0.)
+            release *= available/jnp.where(first > last, first-last, 1.)
     supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
     supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
     rates = dict(inv_capture=jnp.where(supported, s.pressure/jnp.maximum(elapsed, 1.e-30), 0.))

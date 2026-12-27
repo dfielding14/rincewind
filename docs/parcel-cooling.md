@@ -53,6 +53,10 @@ In `mode="nei"`, $b_i$ is the initial ionization energy and the table includes t
 
 The table uses low-density losses at constant diffuse thermal pressure. It excludes incident light, collisional de-excitation, direct grain cooling, and charge exchange along the unresolved path. A temperature outside the rate table or a zero rate along the path can prevent return. The spectrum of the resulting interface luminosity is estimated at a single mixed temperature. Check the assumed cooling history before inferring a cloud mass from the light.
 
+Cooling power is linear in specific energy inside each interval. Integrating its reciprocal gives elapsed time. For identical trajectories the survival integral is analytic in each interval. For a distribution of durations we use two quadrature points in a logarithmic coordinate that resolves rapid escape. The fraction $q-p$ multiplies the thermal enthalpy contrast. It does not radiate a second share of the ion binding or slip energy.
+
+If a supplied cooling curve stops above the target temperature, a parcel may radiate down to the cutoff but cannot reach the cloud. If the starting energy is at or below the equilibrium energy at the target, the table describes no radiative descent. The model then assigns no return and no prompt loss. Check these cases against an evolving parcel.
+
 ## Follow evolving charge states
 
 This standalone calculation uses SciPy's implicit BDF solver. It never changes the wind. Start with the pure-hydrogen teaching network.
