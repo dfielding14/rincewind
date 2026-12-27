@@ -96,8 +96,10 @@ The calculation assumes nonrelativistic Maxwellian particles, negligible
 drift, a geometric impact cross section and atomic hydrogen. It omits He
 and heavier projectiles. In cool gas, incomplete thermal accommodation,
 molecules and the grain potential can all change the exchange appreciably.
-The default assumes $T_{\rm dust}\ll T$. Supplying a common dust temperature
+The standalone collision rate assumes $T_{\rm dust}\ll T$. Supplying a common dust temperature
 gives a signed approximation that vanishes at equal temperatures.
+The coupled calculation [solves for this temperature](dust-infrared.md)
+and uses [area-weighted radii](dust-evolution.md#mixing-fresh-and-eroded-grains) for mixed size bins.
 
 [Tests](../tests/test_dust_thermal.py) independently integrate the electron
 stopping and emission laws and check the energy budget and size limits.

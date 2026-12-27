@@ -5,3 +5,4 @@ from .change import evolve, growth, sputtering
 from .coupling import exchange, react, seed, solid
 from .infrared import emission, emission_opacity, temperature
 from .optics import CrossSections, Optics, opacities
+from .sizes import surface

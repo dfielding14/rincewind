@@ -5,6 +5,7 @@ import jax.numpy as jnp
 
 from ..radiation.atoms import K_B
 from .model import GrainState, radius
+from .sizes import moments, translate
 
 
 # Choban et al. (2026), Table 3. Ascending powers of log10(T/K).
@@ -46,11 +47,10 @@ def growth(model, gas_nuclei, nH, T, cold=0.):
     return _growth(model, _flux(model, jnp.asarray(gas_nuclei), nH, T, cold))
 
 
-def _limit(b, gas, mass, h):
-    """Cap the fractional radius increment h using each element's gas budget."""
-    # Scaling h by s consumes a fraction A s + B s² + C s³ of each gas element.
-    mh = mass*h
-    A, B, C = (jnp.stack((3.*mh, 3.*mh*h, mh*h*h)) @ b) / jnp.where(gas > 0., gas, 1.)
+def _limit(b, gas, coefficients):
+    """Scale all radius increments to fit the available elemental budgets."""
+    # Scaling by s consumes a fraction A s + B s² + C s³ of each gas element.
+    A, B, C = (coefficients @ b) / jnp.where(gas > 0., gas, 1.)
     upper = 1. / jnp.maximum(A, jnp.maximum(jnp.sqrt(jnp.maximum(B, 1.)),
                                             jnp.cbrt(jnp.maximum(C, 1.))))
 
@@ -60,17 +60,22 @@ def _limit(b, gas, mass, h):
 
     # For an active constraint the starting bound is within twice the root.
     scale = lax.fori_loop(0, 6, refine, upper)
-    return h * jnp.min(jnp.where(b > 0., scale[..., None, :], 1.), axis=-1)
+    return jnp.min(jnp.where(b > 0., scale[..., None, :], 1.), axis=-1)
 
 
-def _accrete(model, gas, mass, step, nH, T, cold):
+def _accrete(model, gas, grains, dt, nH, T, cold):
+    a, square, _ = moments(model, grains)
+    unit = (4.*jnp.pi/3.)*model.density*grains.number
     flux = _flux(model, gas, nH, T, cold)
-    h = step * _growth(model, flux)
+    h = dt * _growth(model, flux)
     # A positive midpoint estimate of the remaining gas, using the initial area.
-    demand = (3.*mass*h) @ model.nuclei
+    demand = (3.*unit*square*h) @ model.nuclei
     mid = flux / (1. + .5*demand / jnp.where(gas > 0., gas, 1.))
-    h = _limit(model.nuclei, gas, mass, step * _growth(model, mid))
-    return mass*h*(3. + h*(3. + h))
+    h = dt * _growth(model, mid)
+    b = unit*h
+    costs = jnp.stack((3.*square*b, 3.*a*b*h, b*h*h))
+    h *= _limit(model.nuclei, gas, costs)
+    return h, unit*h*(3.*square + h*(3.*a + h))
 
 
 def evolve(model, grains, gas_nuclei, dt, nH, T, cold=0.):
@@ -81,16 +86,25 @@ def evolve(model, grains, gas_nuclei, dt, nH, T, cold=0.):
     Conditions are held fixed. Only seeded cohorts grow, at T <= 300 K.
     """
     gas = jnp.asarray(gas_nuclei)
-    dt = jnp.broadcast_arrays(dt, gas[..., 0], cold)[0]
+    dt = jnp.broadcast_arrays(dt, gas[..., 0], cold)[0][..., None]
+    erosion = dt*sputtering(model, nH, T)
+    increase, gain = 0., 0.
+    if not (isinstance(cold, (int, float)) and cold == 0.):
+        increase, gain = _accrete(model, gas, grains, dt, nH, T, cold)
+
+    if model.edges is not None:
+        state = translate(model, grains, increase-erosion)
+        delta = (grains.mass-state.mass) @ model.nuclei
+        # Redistribution alone can leave either sign at roundoff.
+        delta = jnp.where(jnp.asarray(T)[..., None] <= 300.,
+                          jnp.minimum(delta, 0.), jnp.maximum(delta, 0.))
+        return state, jnp.maximum(delta, -gas)
+
     a = radius(model, grains)
-    step = dt[..., None] / jnp.where(a > 0., a, 1.)
-    x = jnp.minimum(step*sputtering(model, nH, T), 1.)
+    x = jnp.minimum(erosion / jnp.where(a > 0., a, 1.), 1.)
     x = jnp.where(x >= 1. - 8.*jnp.finfo(a.dtype).eps, 1., x)
     loss = grains.mass*x*(3. - x*(3. - x))
     mass = jnp.where(x < .5, grains.mass - loss, grains.mass*(1. - x)**3)
     number = jnp.where(mass > 0., grains.number, 0.)
-    if isinstance(cold, (int, float)) and cold == 0.:
-        return GrainState(mass, number), loss @ model.nuclei
-    gain = _accrete(model, gas, grains.mass, step, nH, T, cold)
     delta = (loss - gain) @ model.nuclei
     return GrainState(mass + gain, number), jnp.maximum(delta, -gas)
