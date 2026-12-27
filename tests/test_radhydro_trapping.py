@@ -7,8 +7,10 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from rincewind import dust
-from rincewind.clouds import Clouds
-from rincewind.radhydro import CloudSeed, CloudTurbulence, Medium, Wind
+from rincewind.cascade import Cascade
+from rincewind.clouds import Clouds, Sizes
+from rincewind.geometry import Flared
+from rincewind.radhydro import CloudSeed, CloudTurbulence, Medium, StrippedGas, Wind
 from rincewind.radhydro import charge, cii, fine, plasma, trapping
 from rincewind.radiation.atoms import K_B, M_H
 from rincewind.radiation.clouds import sphere_weights
@@ -17,6 +19,32 @@ from test_radhydro_stiff import react
 
 
 class LineCooling(unittest.TestCase):
+    def test_detached_gas_radiates_in_an_expanding_lobe(self):
+        rates, powers, data = example()
+        rates["sigma"][0] = 1.e-18
+        net = plasma(rates, powers, fine_structure=data)
+        x = np.zeros(len(net.weight))
+        x[[0, 2, 6]] = 1.
+        R = 3.e19
+        clouds = Clouds(0., 0., Sizes([1.e34, 1.e32], [1., 0.]), 1.e10, f_cool=.2)
+        gas = Medium(clouds=clouds, internal=CloudTurbulence(1.e5), cloud_ions=tuple(x),
+                     dust=dust.mixture(net, sizes=1), implicit=True, line_width=1.e5,
+                     turbulence=Cascade(.1, R/4, separate_wakes=True, mixing=.2, flux_memory=True),
+                     stripped=StrippedGas(support=.2, stirring=.5))
+        w = Wind(np.linspace(0., 3*R, 7), R, net, medium=gas,
+                 geometry=Flared(R, 5*R, omega=np.pi), tube=4, photons=1.e44)
+        seed = CloudSeed([[1.e-25], [0.]], temperature=100.)
+        s = w.initial(10., 1.e4, velocity=1.e6, ions=x, clouds=seed)
+        end = w.advance(s, 1.e9)
+        phase = w.phases(end)
+        self.assertGreater(phase["line_escaped"][:, 2].sum(), 0.)
+        self.assertGreater(phase["line_destroyed"][:, 2].sum(), 0.)
+        self.assertGreater(w.transfers(end)["parcel_stirring"].sum(), 0.)
+        r = w.residuals(end)
+        assert_allclose(r["energy"]/s.initial[2], 0., atol=1.e-12)
+        assert_allclose(r["photons"]/end.photons.sum(), 0., atol=1.e-12)
+        assert_allclose(r["dust_mass"]/w.transfers(end)["dust_initial"].sum(), 0., atol=1.e-12)
+
     def test_uniform_sphere(self):
         rates, powers, data = example()
         net = plasma(rates, powers, fine_structure=data)
