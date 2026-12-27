@@ -1,0 +1,55 @@
+[Rincewind](../README.md) · [Source](../rincewind/dust) · [Tests](../tests/test_dust.py)
+
+# Dust in diffuse gas and clouds
+
+A grain's exposure to hot gas sets how much of its radius is lost. Small grains can disappear while most of the solid mass survives. The surviving grains have a different absorption spectrum, radiation force and cooling rate per gram. Rincewind follows these changes separately in each phase and returns sputtered atoms to its ion network.
+
+## Start with a metal budget
+
+Supply a [plasma network](radhydro.md) whose abundances include the material available to both gas and grains. The default mixture puts 30% of carbon in graphite and 90% of available MgFeSiO₄ formula units in silicate. The least abundant constituent relative to this formula limits the silicate mass. Hydrogen and helium stay in the gas. A material is absent if the network lacks any of its constituents. A pure hydrogen network cannot seed either material.
+
+These are illustrative depletions motivated by [local Galactic sight lines](https://arxiv.org/abs/0905.3173). The two materials cannot reproduce all the measured depletions. Neither their composition nor the initial dust abundance is measured for a particular M82 phase. Set `depletion=(carbon, silicate)` in `mixture` and scale both by `fraction` in `seed`. Adopt zero for dust-free ejecta. If abundances already refer to depleted gas, restore the total abundances before seeding.
+
+```python
+from rincewind import dust
+
+model = dust.mixture(net, sizes=8)
+# ions contains each charge fraction times the phase mass in g.
+gas, grains = dust.seed(model, net, ions)
+gas, grains, released = dust.react(model, net, gas, grains, dt, nH, T, cold=0.)
+total = gas @ net.members + dust.solid(model, net, grains)
+```
+
+Use seconds, H nuclei per cm³ and K. The last axis indexes ions, elements or grain cohorts. Other axes can represent shells and cloud populations. The initial radii sample an [MRN size law](https://articles.adsabs.harvard.edu/pdf/1977ApJ...217..425M) with $dn/da\propto a^{-3.5}$ from 5 to 250 nm. The default uses four quadrature nodes per material. Pass a vector of radii in cm for equal seed mass at specified sizes.
+
+Each cohort carries solid mass and grain count. Advect both with their phase and apply the **same donor fractions** to ions and grains whenever gas changes phase. The hydro mass includes solids. Each column of `total` counts nuclei in units of the network's nuclei per gram. For reference abundances each equals the phase mass. Derive the gas pressure, cooling, absorption and electron inventory from the **remaining gas**. Renormalizing the gas alone to the phase mass would create nuclei.
+
+Sputtering releases neutral atoms. Growth removes gas ions in proportion to their populations and requires $T\le300$ K, seeds and a nonzero shielded fraction `cold`. In a transient network, transfer the removed ionization energy `released` [erg] to the escaping IR ledger. The model neglects solid binding energies and the work of sputtering.
+
+## Light and heat
+
+`dust.opacities(model, grains)` returns absorption, scattering and transport scattering areas [cm²] per group. In a dilute phase, divide absorption by the shell volume to obtain the absorbing coefficient [cm⁻¹]. In unresolved clouds, compute shielding with the **combined** optical depth of gas and dust. Use the same internal radiation field for both.
+
+```python
+area = dust.opacities(model, grains)
+# flux and radial are local scalar and signed radial photon fluxes per group.
+absorbed = area.absorption * flux * net.photon
+force = (area.absorption * radial) @ (net.photon / 2.99792458e10)
+work = force * midpoint_velocity
+heat, ir = dust.exchange(model, grains, absorbed, flux, ne, nH, T, work)
+```
+
+The phase receives `force` [dyn] and total power `heat + work` [erg/s]. Infrared light carries away the rest. Use the velocity halfway through the **total** impulse on that phase. In the optically thin limit, adding `area.transport` to `area.absorption` in the force gives the additional pressure from scattering. Elastic scattering deposits no photoelectron heat. A calculation including scattering must account separately for scattered photons and their work.
+
+## Where comoving grains are plausible
+
+For linear drag by direct impacts on H and He with $n_{\rm He}/n_{\rm H}=0.1$, the stopping time of a sphere is approximately $\rho_s a/[1.2 n_{\rm H}m_{\rm H}(8 kT/\pi m_{\rm H})^{1/2}]$. A 0.1 μm silicate has a stopping time of 4 kyr in a bright $10^4$ K filament at $n_{\rm H}=100$ cm⁻³, comparable to densities [observed in M82](https://arxiv.org/abs/2310.00094). At $4.9\times10^6$ K and $n_{\rm H}=0.027$ cm⁻³, roughly the [soft X-ray component near 1 kpc](https://arxiv.org/abs/2006.08623) for unit filling factor, the stopping time is 0.7 Myr. A 1000 km/s flow crosses 1 kpc in 0.98 Myr.
+
+Large grains in rapidly accelerating hot gas can slip relative to the gas. The model omits [shock-driven erosion and drag](https://arxiv.org/abs/astro-ph/0605193), magnetic forces and separate grain velocities. [Cloud evolution](https://arxiv.org/abs/2403.03711) can change how long grains are exposed. Vary the injection site, phase and size resolution before inferring a surviving dust mass.
+
+## Rates, controls and checks
+
+- [Sputtering, accretion and conserved elemental budgets](dust-evolution.md)
+- [Default optical properties](dust-optics.md) and [published grain tables](dust-tables.md)
+- [Photoelectric heating and collisional cooling](dust-thermal.md)
+- [Infrared colors, energy balance and escape limits](dust-infrared.md)
