@@ -29,21 +29,28 @@ def hazards(s, model, cooling):
     reverse = kernel.swapaxes(0, 1)
     mean = .5*(kernel+reverse)
     kernel = jnp.where(abs(kernel-reverse) <= 1.e-12*mean, mean, jnp.nan)
-    return split, kernel*(s.N/s.volume)[None, :]
+    return split, (kernel/s.volume)*s.N[None, :]
 
 
-def _bin(mass, model):
-    """Use geometric bin boundaries and open-ended first and last bins."""
-    pivot = jnp.asarray(model.mass.masses)
-    return jnp.searchsorted(jnp.sqrt(pivot[:-1]*pivot[1:]), mass, side="right")
+def _bin(mass, v, model):
+    """Geometric mass boundaries and optional signed radial velocity edges."""
+    pivot = jnp.asarray(model.mass.pivots)
+    i = jnp.searchsorted(jnp.sqrt(pivot[:-1]*pivot[1:]), mass, side="right")
+    edges = model.mass.velocity_edges
+    if edges is None:
+        return i
+    return i*(len(edges)+1) + jnp.searchsorted(jnp.asarray(edges), v, side="right")
 
 
 def rebin(C, model):
-    """Move a stream across a mass boundary after condensation or stripping."""
+    """Place each stream by mean mass and velocity. Return its projection loss."""
     n = jnp.arange(C.shape[1])
-    dest = _bin(C[..., 0]/jnp.where(C[..., 4] > 0., C[..., 4], 1.), model)
+    v = velocity(C)
+    present = C[..., 4] > 0.
+    dest = _bin(C[..., 0]/jnp.where(present, C[..., 4], 1.), v, model)
+    dest = jnp.where(present, dest, jnp.arange(len(C))[:, None])
     result = jnp.zeros_like(C).at[dest, n].add(C)
-    dv = velocity(C)-velocity(result)[dest, n]
+    dv = v-velocity(result)[dest, n]
     loss = .5*C[..., 0]*dv**2
     return result.at[dest, n, 2].add(-loss), loss.sum(0)
 
@@ -51,10 +58,19 @@ def rebin(C, model):
 def _stage(C, s, dt, model, cooling):
     split, partner = hazards(s, model, cooling)
     split, partner = dt*split, dt*partner
+    # A cgs product may have finite mass even if its count underflows.
+    # Leave both parents intact and allow for the RK half-weights.
+    tiny = 8*jnp.finfo(C.dtype).tiny
+    split = jnp.where(split*s.N < tiny, 0., split)
+    small = .5*partner*s.N[:, None] < tiny
+    partner = jnp.where(small | small.swapaxes(0, 1), 0., partner)
     spent = split+partner.sum(1)
-    daughter = _bin(.5*s.mass, model)
+    # An unresolved transport tail may retain momentum after N underflows.
+    v = velocity(C)
+    daughter = _bin(.5*s.mass, v, model)
     pair_mass = s.mass[:, None]+s.mass[None, :]
-    product = _bin(pair_mass, model)
+    p = s.mass*v
+    product = _bin(pair_mass, (p[:, None]+p[None, :])/pair_mass, model)
     i, n = jnp.arange(len(C))[:, None], jnp.arange(C.shape[1])
 
     # Fraction of the mass of each donor going to each destination. An
@@ -70,10 +86,10 @@ def _stage(C, s, dt, model, cooling):
 
     # Total variance lost on projection includes the inelastic collision.
     # Measure that part separately using the reduced mass of each pair.
-    dv = s.vc[None, :]-velocity(after)[:, None]
+    dv = v[None, :]-velocity(after)[:, None]
     loss = .5*jnp.sum(weight*s.M[None, :]*dv**2, axis=1)
     reduced = (s.mass[:, None]/pair_mass)*s.mass[None, :]
-    collision = .5*jnp.sum(meetings*reduced*(s.vc[:, None]-s.vc[None, :])**2, axis=(0, 1))
+    collision = .5*jnp.sum(meetings*reduced*(v[:, None]-v[None, :])**2, axis=(0, 1))
     after = after.at[..., 4].set(number).at[..., 2].add(-loss)
     events = Events(pieces.sum(0), meetings.sum((0, 1)), collision,
                     jnp.maximum(0., loss.sum(0)-collision))
@@ -81,7 +97,7 @@ def _stage(C, s, dt, model, cooling):
 
 
 def advance(C, dt, model, cooling, states):
-    """Two-stage SSP Runge–Kutta for the moments in each mass bin."""
+    """Two-stage SSP Runge–Kutta for the moments in each occupied bin."""
     trial, a, left = _stage(C, states(C, 0.), dt, model, cooling)
     end, b, right = _stage(trial, states(trial, dt), dt, model, cooling)
     events = jax.tree.map(lambda x, y: .5*(x+y), a, b)

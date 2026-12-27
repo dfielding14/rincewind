@@ -83,7 +83,8 @@ def injection(model, grid, radius, *, geometry=None):
     annuli = getattr(model.mass, "annuli", None)
     fraction = (share(model.launch_inner, model.launch_outer) if annuli is None
                 else jax.vmap(share)(*jnp.asarray(annuli).T))
-    mass = jnp.asarray([c.mdot for c in classes])[:, None]*fraction
+    rate = jnp.asarray([c.mdot for c in classes])[:, None]
+    mass = jnp.where(rate > 0., rate*fraction, 0.)
     count = mass/jnp.asarray([c.mass for c in classes])[:, None]
     hc = GAMMA/(GAMMA-1)*model.temperature
     energy = mass*(.5*model.velocity**2 + hc + grid.phi)
