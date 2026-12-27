@@ -74,7 +74,7 @@ def _aperture(z, r, slope, first):
         shared = area[j, angle]
         # Subtract from the larger area first to retain narrow apertures.
         keep = jnp.minimum(shared, lens) - (jnp.pi*r[j]**2 - jnp.maximum(shared, lens))
-        keep = jnp.clip(keep, 0., area[prev, angle])
+        keep = jnp.clip(keep, 0., jnp.minimum(lens, area[prev, angle]))
         keep = jnp.where(i <= first, jnp.pi*r[i]**2, keep)
         stack = parent.at[i].set(j), right.at[i].set(t-d), area.at[i].set(keep)
         return stack, None
@@ -89,8 +89,11 @@ def _visible(z, r, mu, slope, cap, common, faces):
     seen = jax.vmap(_aperture, (None, None, None, 0), out_axes=2)(
         z[:, 0], r[:, 0], slope, k)
     seen = jnp.where(z[..., None] > faces, mu[:, None]*seen, cap[..., None])
-    cross = jnp.where(z[:-1, :, None] >= faces, seen[1:], common[..., None])
     # A ray seeing an earlier face sees every later face along that path.
+    # Enforce this nesting even at widely different floating-point scales.
+    seen = jnp.minimum(seen, cap[..., None])
+    seen = jax.lax.associative_scan(jnp.minimum, seen, axis=2, reverse=True)
+    cross = jnp.minimum(seen[1:], common[..., None])
     caps = jnp.maximum(0., jnp.diff(seen, axis=2, prepend=0., append=cap[..., None]))
     through = jnp.diff(cross, axis=2, prepend=0., append=common[..., None])
     return caps, jnp.clip(through, 0., jnp.minimum(caps[:-1], caps[1:]))
@@ -110,7 +113,13 @@ def _angles(n, z, r, radius, xp):
         angle = xp.arctan2(r[-1, 0]+r[i, 0], z[-1, 0]-radius)
         split = xp.sqrt(2.)*xp.sin(angle/2)
         count = max(3, n//3)
-        intervals = interval(count, 0., split), interval(n-count, split, 1.)
+        # Resolve the wider beams reaching intermediate heights too.
+        bands = min(4, (n-count)//3)
+        knots = split**np.linspace(1., 0., bands+1)
+        intervals = [interval(count, 0., split)]
+        for j in range(bands):
+            size = (n-count+j)//bands
+            intervals.append(interval(size, knots[j], knots[j+1]))
         near_x, near_w = (xp.concatenate(t) for t in zip(*intervals))
         x = xp.where(split < count/n, near_x, x)
         w = xp.where(split < count/n, near_w, w)
@@ -179,16 +188,20 @@ def transport(paths, opacity, emitted, background):
     mu, weight = paths.mu, paths.weight
     sky = 4*jnp.pi*weight[:, None]*background
     cap = paths.cap
-    layers = paths.through, paths.wall, paths.length, paths.volume, opacity, emitted
+    # Both sweeps use the same optical depths. Limit the cache to 96 MiB.
+    coeff = None
+    if paths.length.size*opacity.shape[1] <= 2**22:
+        coeff = rays.weights(paths.length[..., None]*opacity[:, None, None, :])
+    layers = paths.through, paths.wall, paths.length, paths.volume, opacity, emitted, coeff
 
     def cross(beam, layer):
-        start, end, through, wall, length, volume, k, photons = layer
+        start, end, through, wall, length, volume, k, photons, coeff = layer
         leave, enter = start-through, end-through
         a, b = leave.sum(-1), enter.sum(-1)
         # Angular photon rates per projected area, for through and side paths.
         ds = length[..., None]
         born = ds*(weight[:, None, None]*photons/jnp.where(volume > 0., volume, 1.))
-        p, e, local = rays.weights(ds*k)
+        p, e, local = rays.weights(ds*k) if coeff is None else coeff
         glow = e*born
         along = p[:, :1]*beam + glow[:, :1]
         oblique = p[:, 1]*sky + glow[:, 1]
