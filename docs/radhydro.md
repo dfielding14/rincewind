@@ -127,6 +127,8 @@ Start with the pressure at the wind boundary and integrate through the swept gas
 
 Start following the gas **before it cools**. A later change of mesh can recover the pressure while retaining earlier errors in cold mass. Also check the width of the ionized layer. Even winds with nearly the same shell radius and Hα luminosity can differ greatly in their high-velocity emission. [Compare Hα and silicon in J1416](https://github.com/dfielding14/rincewind/blob/study/classy/study/classy/SHELL.md).
 
+[Follow the same gas from its first shock](first-shock.md) to see how a shortage of cells at launch can produce a spurious pulse of fast Hα. The exercise also predicts when compression will make the time step very short.
+
 ## Atomic tables
 
 `plasma(rates, emission)` accepts NumPy arrays. Order complete sets of ions by element and charge, H I, H II, He I, He II, He III and so on through the bare nucleus of each element.
@@ -245,6 +247,22 @@ Use `wind.residuals(state)` to check mass, radial momentum, wind mass, energy an
 | `stored` | Photon counts on the inward and outward rays and in the cavity, or `None` |
 
 A closed energy budget checks consistent transfers. It cannot establish that a particular cooling, line emission or ionization model is accurate.
+
+### Check where the energy in a flash came from
+
+![Mechanical power compared with radiation, floor heating and changes in energy stored in a shell](figures/shell-flash.png)
+
+For two saved states in the same NEI wind, calculate the mean power radiated minus absorbed over the time interval. Count any heat from the floor separately.
+
+~~~python
+dt = end.time - start.time  # seconds
+emitted, absorbed = (end.energy - start.energy)[:2]
+floor = end.floor_heat - start.floor_heat
+print("Net radiative power [erg/s]", (emitted-absorbed)/dt)
+print("Heat to maintain the floor [erg/s]", floor/dt)
+~~~
+
+In another bubble the loss peaks at 48 times the mechanical power. As the gas compresses, its radial velocity dispersion drops and it releases stored kinetic energy. Later, keeping the gas above 1,000 K costs more power than the wind supplies. Over 1,000 years the net radiation is 12.0 times the mechanical energy added in that interval, including 4.15 supplied by the floor. When we extend the atom and ion tables down to 10 K, the gas loses 7.88 times the mechanical input, with zero floor heat. A small floor correction to the *lifetime* energy can hide a large artificial energy supply during an exposure.
 
 ## Scope
 
