@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from .. import dust
 from ..radiation.clouds import sphere_weights
-from . import charge, coupling, layers, matter, rays, scattered
+from . import charge, coupling, layers, matter, rays, scattered, trapping
 
 
 class Sources(NamedTuple):
@@ -22,6 +22,7 @@ class Sources(NamedTuple):
     own: jax.Array        # scalar photon flux born inside the same cloud
     opacity: jax.Array    # effective extinction per cm on the radial mesh
     wind: jax.Array       # photons/s entering the global field
+    line_dust: jax.Array | None = None
 
 
 def optics(p, model, a, extra):
@@ -68,7 +69,15 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     extinction = area if scatter is None else area+scatter
     lost = (pairs*charge.linear(net.power, at)).sum(axis=1)
     number *= a.density.ravel()[:, None]
-    lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number, ne)
+    line_dust = None
+    if opt.medium.line_width is None:
+        lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number, ne)
+    else:
+        # Keep the tabulated loss here. Apply the line replacement just once.
+        lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number)
+        s, count = trapping.clouds(p, opt.medium, a, extra, diameter, at, number, ne)
+        lost += jnp.sum(count*(s.escaped.sum(-1)-s.reference), axis=1)
+        line_dust = jnp.sum(count*s.destroyed.sum(-1), axis=1).reshape(a.mass.shape)
     emitted = jnp.zeros_like(grain)
     if opt.self_light:
         emitted = charge.spectrum(net, at, pairs).reshape(grain.shape)
@@ -81,7 +90,7 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     k = (eta*extinction).sum(1)/g.volume[:, None]
     opacity = k if p.screen is None else k+p.screen
     wind = (eta*emitted).sum(1) + (extra.interface if opt.self_light else 0.)
-    return Sources(lost, emitted, area, eta, own, opacity, wind)
+    return Sources(lost, emitted, area, eta, own, opacity, wind, line_dust)
 
 
 def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, incident=None):
@@ -116,7 +125,7 @@ def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, i
     return coupling.Field(field.reshape(-1, k), source.lost,
                           power.ravel(), force.ravel(), ledger, light.stored,
                           shielded, light.boundary, dust_power,
-                          (grains*impulse).sum(-1), budget)
+                          (grains*impulse).sum(-1), budget, source.line_dust)
 
 
 def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
