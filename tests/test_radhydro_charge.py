@@ -109,6 +109,19 @@ class Charges(unittest.TestCase):
         assert_allclose(T[peak], 232700.)
         assert_allclose(coefficient[peak], 5.4322e-22, rtol=1.e-5, atol=0.)
 
+    def test_matched_cloudy_losses(self):
+        temperature, coefficient = solar_cooling("cloudy")
+        gnat, _ = solar_cooling()
+        assert_allclose(temperature[:len(gnat)], gnat)
+        assert_allclose(temperature[-1], 1.e9)
+        self.assertTrue(np.all(np.diff(temperature) > 0.))
+        self.assertTrue(np.all(coefficient > 0.))
+        peak = coefficient.argmax()
+        assert_allclose(temperature[peak], 243700.)
+        assert_allclose(coefficient[peak], 5.262604e-22, rtol=1.e-6, atol=0.)
+        with self.assertRaises(ValueError):
+            solar_cooling("unknown")
+
     def test_impossible_tables(self):
         a = inputs()
         emission = np.zeros((2, 5, 2))

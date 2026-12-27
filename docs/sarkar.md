@@ -27,7 +27,7 @@ Inject stellar ejecta and heat uniformly inside 200 pc. Use a star formation rat
 
 The [public PLUTO distribution](https://gitlab.com/kartickchsarkar/pluto-neq-radiation) supplies stellar histories, background light and atomic rates. The spectral coefficients in this comparison use [Cloudy C17.03](https://data.nublado.org/cloudy_releases/c17/). There are ten elements from hydrogen to iron, with 112 charge states and 56 photon groups. Each radiative capture releases the stored ionization energy as well as the captured electron's kinetic energy. The solver needs both contributions in its [emission table](radhydro.md).
 
-Rincewind includes the solar cooling curve and a [hydrogen wind](../examples/ionizing_cluster.py) that runs without external inputs. For this ten-element experiment, the prepared spectra, rates and driver are in the separate `spherical-winds.tar.gz` study archive. In its `student` directory run `python experiment.py first NEI-SR --cells 24`. Check the profiles and conservation residuals before increasing the resolution. The archive's `START.md` lists the commands for all six winds.
+Rincewind includes the two solar cooling curves and a [hydrogen wind](../examples/ionizing_cluster.py) that runs without external inputs. For this ten-element experiment, the prepared spectra, rates and driver are in the separate `spherical-winds.tar.gz` study archive. In its `student` directory run `python experiment.py first NEI-SR --cells 24`. Check the profiles and conservation residuals before increasing the resolution. The archive's `START.md` lists the commands for all six winds.
 
 Two choices matter for this comparison.
 
@@ -72,10 +72,14 @@ Away from the starburst we also checked 14 radii between 0.25 and 7 kpc. For NEI
 
 The two collisional controls are much colder. The Gnat & Sternberg loss table gives **20,930 K** at 2 kpc. The independent Cloudy loss table with the same abundances gives **30,705 K**. With finite reaction times, highly charged oxygen survives far outside the core. The resulting charge distribution suppresses line cooling.
 
+Gas and ions evolve in time in NEI. For the comparison above, light adjusts immediately to changes in opacity and emission. In a separate 246-shell pair, [allowing time for photons to travel](radhydro.md) changes the O VIII column at 2 kpc by only 0.003%. A sudden change in source luminosity or an opaque shell can make the delay important.
+
 ### Two differences to investigate
 
 - Our PIE-SR O VIII column is 1.43 times the published value. At 491 shells, allowing two-electron ejection multiplies this column by 3.11 in PIE-SR and by 1.01 in NEI-SR. Compare identical atomic rates before interpreting the effects of reaction times.
 - The published NEI-SR radiation above 739 eV at 200 pc is about twice as intense as in our wind. The two intensities are similar at 10 kpc. The difference near the source persists when varying the angular and spectral resolution. The gas ratios alone cannot validate the source spectrum.
+
+We tested the first discrepancy by rerunning both irradiated winds with frequency-group averages of the cross sections from the authors' public code. We restricted each channel to transitions energetically possible at the group energy. At 491 shells the equilibrium O VIII column drops from $3.40\times10^{13}$ to $3.03\times10^{13}$ cm⁻², still 27% high. The NEI column changes by only +0.74%. Solving the oxygen balance on each set of profiles suggests that most of the remaining equilibrium difference arises from the spectrum. Its shape between the two radii shown in the paper has to be inferred.
 
 ## What to check when changing the source
 
@@ -94,6 +98,36 @@ if $\alpha$ and the electron fraction vary slowly. A value below unity means an 
 
 At $3\,M_\odot$ per year an O VIII ion at 2 kpc survives about twice as long as the local expansion time. Captures by O IX supply 96% of new O VIII there. At $30\,M_\odot$ per year it survives for only 3% of the expansion time, and O VII photoionization supplies 97% of new O VIII. Use **--sfr** and **--band** in the separate study archive to explore this change.
 
+Keep the bolometric losses the same and transport only wind photons above the O VII ionization threshold of 739 eV. At a star formation rate of 10 this recovers 95% of the O VIII **increase** due to wind light. At 30 it recovers only 4%. Softer photons keep the dense gas warmer and help make O VII. In this wind a large photoionization rate per O VII ion produces little O VIII if the O VII is scarce.
+
 For a nearly steady wind, integrate the nine oxygen fractions from the measured values at $3R_\star$ using $v\,dx/dr=A(r)x$. Here $A_{ij}$ is the transition rate from stage $j$ to $i$, and each column of $A$ sums to zero. With the final gas and radiation profiles, this recovers O VI and O VIII columns at 2 kpc to within 4.1% for three 491-shell winds forming 3, 10 and 30 solar masses of stars per year. Replacing only the temperature by an adiabatic $T\propto r^{-4/3}$ overestimates O VIII by a factor of 8.8 in the densest wind. In the most diffuse wind, imposing instantaneous balance at the measured temperature underestimates O VIII by a factor of 168.
 
 There is also a useful scaling test. Multiply all radii, times, mass and power injection rates and stellar photon rates by $a$. Divide the ambient density and background intensity by $a$, and use $\Phi_{\rm new}(ar)=\Phi_{\rm old}(r)$ for the new potential. Gas speed, temperature, optical depth, charge fractions and ionic columns at corresponding positions stay the same. This holds for two-body, low-density rates and a correspondingly stretched source history. A fixed galaxy potential or a fixed stellar evolution clock breaks the symmetry.
+
+## Predict the column for another starburst
+
+![A steady wind prediction and two new evolving winds with star formation rates of 23 and 36, alongside two measures of the role of light](figures/starburst-forecast.png)
+
+The solid blue curve uses the 28 Myr stars, a steady source and an expanding wind with finite reaction times. It predicts a minimum at about $23\,M_\odot$ per year and a subsequent rise. The two red points test predictions made before evolving those winds. The smallest starbursts have a substantial halo contribution which the steady wind omits.
+
+In the right panel the purple curve counts the ions on the sightline which last entered O VIII by photoionization, even far upstream. The orange curve asks a different question. Given the **measured** O VII, how much O VIII can we explain by local rate balance? Add the reaction equations for O VIII and O IX to cancel all transitions between those stages. Outside the source this gives
+
+$$
+x_8 = \frac{k_{78}x_7+k_{68}x_6+k_{79}x_7}{k_{87}}
+-\frac{1}{k_{87}}\frac{D(x_8+x_9)}{Dt}.
+$$
+
+Here $x_i$ is the oxygen fraction in stage $i$, $k_{ij}$ is the reaction rate from $i$ to $j$, and $D/Dt$ follows the gas. We allow one- and two-electron ionization and capture of one electron. In these winds $k_{68}=k_{79}=0$. Multiply the first term by the oxygen density and integrate over the chord to make the orange curve. At the reference rate this accounts for only 30% of the O VIII. **57%** of all O VIII was last made by light. In an expanding wind, an ion can outlive the conditions that made it.
+
+The steady calculation uses no measured profiles. Try these two commands in the student archive to compare a mean correction to the injected power with local cooling throughout the source.
+
+~~~sh
+python steady/forecast.py uniform 36 --annuli 36
+python steady/distributed.py local 36
+~~~
+
+At 36 the two estimates give $1.78\times10^{15}$ and $2.46\times10^{15}$ cm⁻². The evolving 655-shell wind gives **$2.32\times10^{15}$**. At 23 the simpler estimate happens to agree better, giving $8.30\times10^{14}$ versus **$8.16\times10^{14}$**. Refining from 491 to 655 shells changes neither measured column by as much as 0.5%. Both estimates assume the whole wind was launched under today's stellar conditions. When the source changes, the radiation reaches the outer wind much sooner than the gas does.
+
+![Evolution of the O VIII columns after fixing the stellar inputs, compared to the steady prediction](figures/starburst-history.png)
+
+To isolate source variability, we continued four 491-shell winds for another 24 Myr while holding the stellar rates at their 28 Myr values. The gas, ions and wind light kept evolving. At impact parameters of 2 and 5 kpc the largest errors of the local-cooling prediction across these winds fell from 16% and 48% to **4.1% and 5.7%**. The outer column took longer to settle. This is a useful control when deciding how long to run a wind with time-varying inputs.
