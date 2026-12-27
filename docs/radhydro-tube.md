@@ -74,6 +74,14 @@ The [radiation sweep](../rincewind/radhydro/tube.py) makes the following approxi
 
 This is a stationary approximation. `light_travel` and the spherical `annuli` option are unavailable. The radiation within a group has no transverse structure. Errors in chord length can be important when a cell or wall is optically thick. Stellar emission is uniform per volume inside $R$, with no imposed beam. As in the spherical solver, `self_light=False` lets the wind cool without its photons acting back on the flow.
 
+## Can pressure steer the flow?
+
+An X-ray contour can curve more sharply than the gas could turn. As a check, let the outer radius be $a(z)=\sqrt{A(z)/\pi}$ and suppose each gas element travels at fixed $s/a$, where $s$ is its distance from the axis. Outside the injection region, take the density $\rho$ and axial velocity $u$ to be uniform across each disk. The transverse acceleration is then $(s/a)(a' D_t u + a''u^2)$, where $D_t u = \partial_t u + u\,\partial_z u$. With no transverse body force, the pressure required across the disk varies quadratically in $s$. Its minimum is
+
+$$ P_{\min} = \overline P - \frac{\rho a}{4}\left|a' D_t u + a''u^2\right|. $$
+
+If this is negative, scalar pressure cannot steer the assumed streamlines at the modeled mean pressure $\overline P$. Even for positive pressure, the transverse motion adds a fraction $a'^2/2$ to the axial kinetic energy. The solver and its observer model omit this motion. These checks apply on smooth intervals in a single stream. Transverse gravity, magnetic stresses, shocks and different streamline patterns change the test.
+
 ## Check the budgets
 
 Rows 0 to 2 of `state.light_boundary` count photons escaping through the inner end, outer end and sides, respectively. Their sum is `state.photons[3]`. Each column is one energy group, summed over stars, wind and background. Row 3 counts escaped photons weighted by their signed axial direction cosine. Row 4 counts photons removed from the beams with the same weight, **including absorption by a passive screen**. Multiply either row by `wind.inputs.plasma.photon / 2.99792458e10` to obtain impulse in g cm/s. Only the share absorbed by the gas contributes to its radiative impulse.

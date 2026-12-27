@@ -129,6 +129,8 @@ for terms in cases:
 
 Here $A/z^2$ falls from $2\pi$ to $1.5\pi$ near 500 pc. The choice to put half the stellar and mechanical sources in this lobe is independent of its area. For $S=0.1$ and $10$, the positive supply rates are $0.00413$ and $0.233\ M_\odot$ per year. Recompute the flow if you change the losses, potential, sonic radius or area. See [ionizing light in a confined wind](radhydro-tube.md) for controls on the radiation and explicit three-dimensional sightlines.
 
+Treat this wide lobe as a prescribed axial channel. For $S=10$, forcing the inflow to bend with its sides would require a [transverse pressure difference](radhydro-tube.md#can-pressure-steer-the-flow) more than 800 times the mean thermal pressure near 460 pc. For a narrow example, multiply the area normalization, injection rates and stellar photon rate by $10^{-4}$. This leaves the local steady inflow unchanged and reduces the required pressure difference to less than 9% of the mean away from the join at $R$. The fraction of light reaching distant gas also changes.
+
 With $h=d\ln A/d\ln z$ and $a_s=c_s^2(R_s)/v_c^2$, [regularity](geometry-inflow.md#regular-sonic-conditions) gives
 
 $$
