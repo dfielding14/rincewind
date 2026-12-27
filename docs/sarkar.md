@@ -81,6 +81,16 @@ Gas and ions evolve in time in NEI. For the comparison above, light adjusts imme
 
 We tested the first discrepancy by rerunning both irradiated winds with frequency-group averages of the cross sections from the authors' public code. We restricted each channel to transitions energetically possible at the group energy. At 491 shells the equilibrium O VIII column drops from $3.40\times10^{13}$ to $3.03\times10^{13}$ cm⁻², still 27% high. The NEI column changes by only +0.74%. Solving the oxygen balance on each set of profiles suggests that most of the remaining equilibrium difference arises from the spectrum. Its shape between the two radii shown in the paper has to be inferred.
 
+### Put the same energy in at rest
+
+![Density in the source and comparison of speed, O VIII and hard photons with two stationary injection models and one comoving model](figures/starburst-injection.png)
+
+Could the additional kinetic energy explain the effect of comoving ejecta? We injected mass at rest with a thermal power multiplier of 1.08799. This matches the **integrated** thermal plus kinetic input of the comoving wind. The injected mass, light and chemistry are the same. The energy input at each age and place within the core can differ.
+
+At 28 Myr the speed at 2 kpc comes within 1.7% of the comoving value, but the emission measure over 20–200 pc $\int n_e n_{\rm H}\,dV$ is **1.99 times** as large and the O VIII column $N_8$ is **35% higher**. The mean photon intensity $J_{739}$ above 739 eV comes closer to the published value at 200 pc, but is **1.80 times** the published value at 10 kpc. No choice of injection here fits both those intensities and the gas density. We infer local-velocity injection from the density and velocity inside the core, where the two treatments differ most. The paper does not specify this momentum source.
+
+The right panel divides each quantity by the published value. All three simulations use 491 shells. In the student archive, the three input choices are the default, **--at-rest**, and **--at-rest --heat 1.08799**.
+
 ## What to check when changing the source
 
 ![Seven paired winds at different star formation rates and the same source radius](figures/starburst-rates.png)
@@ -131,3 +141,41 @@ At 36 the two estimates give $1.78\times10^{15}$ and $2.46\times10^{15}$ cm⁻²
 ![Evolution of the O VIII columns after fixing the stellar inputs, compared to the steady prediction](figures/starburst-history.png)
 
 To isolate source variability, we continued four 491-shell winds for another 24 Myr while holding the stellar rates at their 28 Myr values. The gas, ions and wind light kept evolving. At impact parameters of 2 and 5 kpc the largest errors of the local-cooling prediction across these winds fell from 16% and 48% to **4.1% and 5.7%**. The outer column took longer to settle. This is a useful control when deciding how long to run a wind with time-varying inputs.
+
+We checked two new predictions with local cooling. At star formation rates of 27 and 38 solar masses per year, we predicted columns of $1.07$ and $3.13\times10^{15}$ cm⁻² at 2 kpc. The evolving winds gave $0.966$ and $2.98\times10^{15}$ cm⁻². Both changed by less than 0.5% between 491 and 655 shells.
+
+## When did the gas leave the source?
+
+![Errors in predicting O VIII at 2 and 5 kpc with different models of the gas and stellar history](figures/starburst-parcels.png)
+
+Let a parcel leave the starburst at age $u$. Use the speed $v(r,u)$ of a steady wind with the stellar inputs at launch. It arrives at radius $r$ at time $t$. Conservation of mass gives
+
+$$
+t(r,u)=u+\int_{R_\star}^r \frac{dr'}{v(r',u)}, \qquad
+\rho(r,t)=\frac{\dot M(u)}{4\pi r^2v(r,u)}\left(\frac{\partial t}{\partial u}\right)^{-1}_r .
+$$
+
+The gas injected in time $du$ passes the observer in time $dt$. When later gas catches up, $dt/du$ falls below one. This increases the density and changes the cooling and recombination rates.
+
+Start with the stellar history, without using gas profiles from any simulation. At each radius select the launch age that gives $t=28$ Myr. The orange curve holds the light fixed at each parcel's launch age. Red updates the incident light along its flight. Purple also accounts for compression of the gas. We integrate the thermal and ionization equations along each flight before projecting the chord. Over seven winds the largest error in O VIII at 5 kpc falls from 51% to **3.4%**. The version with gas compression assumes freely expanding gas and prescribed speeds. It cannot account for collisions between shells or an extended halo.
+
+We then predicted a wind with a star formation rate of $14\,M_\odot$ per year, marked with filled symbols. At 5 kpc, today's stars alone give $8.13\times10^{13}$ cm⁻². Following the gas and light gives **$4.95\times10^{13}$ cm⁻²**. The 491- and 655-shell winds gave $5.18$ and $5.15\times10^{13}$ cm⁻². The history model is **3.8% low** at the finer resolution. Across the three chords at 1, 2 and 5 kpc the measured O VIII column changes by at most 0.9% under refinement.
+
+In the student archive, predict this wind with the commands below. Check $N(\mathrm{O\,VIII})$ in **steady/ages14_1.csv** against the spherical simulation. To make a different prediction, choose a rate with a hot transonic wind over the entire launch history.
+
+~~~sh
+python steady/sample_age.py 14
+python steady/parcels.py 14 1
+python experiment.py compare NEI-SR --cells 96 --sfr 14
+~~~
+
+The last command runs to 28 Myr. It prints columns at 2 kpc. For a 5 kpc chord, read its checkpoint.
+
+~~~python
+from experiment import build, KPC
+from rincewind import radhydro
+
+wind, _, first = build("NEI-SR", 96, sfr=14.)
+state = wind.resume("compare.state.npz")
+print(radhydro.columns(wind, state, [5*KPC])[0, first+7])
+~~~
