@@ -21,7 +21,7 @@ $$
 \boxed{\eta=f_0+1.629626\,C_D(R/L_0) f_0^{3/2}.}
 $$
 
-Even if all the input is available for stirring, $f_0=1/2$ needs $L_0\geq0.576R$ when $C_D=0.5$. Here $L_0$ is the **evolved** central length. For positive $\eta$ and $C_D$ the second equation gives $L_d/L_0=1-f_0/(5\eta)-(C_L/2C_D)(1-f_0/\eta)$. This bound applies to a local pressure fraction. It cannot be inferred from an unresolved line width alone.
+Even if all the input is available for stirring, $f_0=1/2$ needs $L_0\geq0.576R$ when $C_D=0.5$. Here $L_0$ is the **evolved** central length. For positive $\eta$ and $C_D$ the second equation gives $L_d/L_0=1-f_0/(5\eta)-(C_L/2C_D)(1-f_0/\eta)$. For local dispersion $\sigma$ and temperature $T$ in kelvins, $f=\sigma^2/[\sigma^2+k_{\rm B}T/(\mu m_p)]$ with mean particle mass $\mu m_p$. The central bound applies to this local pressure fraction. It cannot be inferred from an unresolved line width alone.
 
 Outside the source the elapsed time for decay in an expanding parcel becomes
 
@@ -112,3 +112,13 @@ Compare winds with and without clouds at the same stellar stirring, radial diffu
 ![Changes in pressure and dispersion ahead of the cloud injection boundary, with radial transport enabled and disabled](figures/cascade-upstream.png)
 
 With $C_{\rm mix}=0.33$, the nominal $D/v$ at $2R$ is $0.126R$. At $r<1.75R$ the largest thermal pressure change caused by adding clouds is 0.072%, 0.085%, 0.095% and 0.102% at 256, 512, 1,024 and 2,048 cells. Nearly halving the Courant number gives 0.096% at 1,024 cells. Without radial transport the corresponding change falls from 0.053% at 256 cells to 0.003% at 1,024 cells. Both diffusive energy fluxes at the cloud launch edge still point outward. Adding clouds **reduces** these outward fluxes. The changes are 0.04% and 0.10% of the stellar power for heat and turbulent energy, respectively. The length approaches the local radius in this test, straining the assumption of isotropic local mixing. Keep radial mixing off when strict upstream isolation matters.
+
+## What happens at a shock?
+
+A cooling inflow with an expanding wind tests the shock guard separately from the quiet-gas restriction. Use `bubble(10., 30., 8., n=512, end=2., frames=10, turbulence=Cascade(fraction=.1, length=.1, decay=.5, mixing=.1))` with the [default cooling curve and halo](physics.md). A reverse shock propagates through gas stirred by the stars. Both sides of this shock have turbulent energy.
+
+![Signed heat and turbulent energy powers at the reverse shock, with the local guard enabled and disabled for one trial step](figures/cascade-shock.png)
+
+For each saved state, take a trial mixing step lasting 0.175 times the shortest sound plus advection crossing time. Change only the local shock veto. At $t=1.2$ the flux bound alone allows inward heat power of 1.14% of the stellar power at the reverse shock. Turbulent energy also flows inward. With the veto both powers vanish there. The trial steps use identical starting states. A wind evolved without the guard could have different profiles.
+
+In the guarded runs, integrate the **absolute** transfers across independently detected jumps after each accepted half-step. Both energy channels are exactly zero at the forward and reverse shocks for 128, 256 and 512 cells. At 512 cells the forward jump could be identified for 1.93 out of two time units and the reverse jump for 1.35. Undetected intervals are excluded. This test does not guarantee that the veto detects every shock.
