@@ -31,6 +31,8 @@ for time in (0., 1.):
 
 `axial_fraction` is the share of **new** wake power assigned to the wind direction. `return_time` is the number of local wake turnover times for an e-fold decrease of $f-1/3$ without strain or sources. Omitting `stress` or setting the time to zero selects the original isotropic solver. Use `np.inf` to suppress return. Setting the injection fraction to $1/3$ alone still allows strain to create anisotropy. No additional power is available to this model.
 
+The model assumes dilute clouds. You can enable a finite cloud pressure response with `response=1/3`. [Volume displacement](displacement.md) requires isotropic stress. Omit `stress` when using displacement.
+
 The profile retains `pressure` for thermal pressure, `total_pressure` for the mean of the three total normal stresses, and `sigma` for the orientation-averaged dispersion. With directional stresses it also gives `wake_axial_fraction`, `pressure_axial`, `pressure_transverse`, `sigma_axial` and `sigma_transverse`. Each transverse value refers to **one** of two equal directions. At sightline cosine $\mu$ to the local flow, the turbulent variance is $\mu^2\sigma_x^2+(1-\mu^2)\sigma_t^2$. Project locally before weighting by line emissivity. A resolved velocity gradient contributes separately.
 
 ## Forces and energy
@@ -146,4 +148,4 @@ The last column divides the largest acoustic amplitude after one or more steps b
 
 In an additional 36 tests, a moving contact separates gas with different densities and axial pressure shares. The largest fractional pressure variation near the contact is $1.5\times10^{-8}$ at 128 cells and $2\times10^{-15}$ at 256 and 512 cells. Neither these controls nor the smooth wave-speed bound guarantee pressure balance or temperature accuracy in an arbitrary unresolved interface.
 
-In a steady supersonic wind expanding through a tapered tube under gravity, the mean relative error in axial specific energy falls from 1.64% at 64 cells to 0.029% at 512 cells. The corresponding transverse errors fall from 0.14% to 0.0023%.
+In a steady supersonic wind crossing repeated expansions and contractions under gravity, the relative $L_1$ error in axial specific energy falls from 1.64% at 64 cells to 0.029% at 512 cells. The corresponding transverse errors fall from 0.14% to 0.0023%.

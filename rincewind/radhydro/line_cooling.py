@@ -1,0 +1,108 @@
+"""Optically thin ground-term cooling on an isobaric CIE trajectory.
+
+At each temperature, collisional rates are linear in hydrogen and electron
+density. The unnormalized two- or three-level populations are quadratic.
+Tabulating their coefficients retains the pressure and metal depletion of
+each parcel without adding a pressure axis. H and He stay in the gas.
+"""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from . import charge, fine
+
+
+class Lines(NamedTuple):
+    hydrogen: float                # H nuclei per gram
+    element: np.ndarray            # element of each target ion
+    coefficients: np.ndarray       # [10, ion, temperature]
+
+
+@jax.jit
+def _rates(net, knots):
+    """Rates for unit H nucleus density and unit electron density separately."""
+    at = charge.interval(net.logT, 10.**knots)
+    zero = jnp.zeros((len(knots), len(net.weight)))
+    x = charge.advance(net, zero+(net.electrons == 0.), jnp.ones_like(knots),
+                       at, (zero, zero), charge.STEADY)
+    n = x*net.weight
+    T, at, atoms, taper = fine.conditions(net, at, n/net.nuclei[0], jnp.zeros_like(knots))
+    electrons = jnp.zeros_like(atoms).at[:, 0].set(1.)
+    lines = net.fine_structure
+    return (taper[:, None]*n[:, lines.index], fine.collisions(lines, T, at, atoms),
+            fine.collisions(lines, T, at, electrons))
+
+
+def _product(a, b):
+    """Multiply linear rates in the basis 1, h, e, h², h e, e²."""
+    x, y, z = a
+    u, v, w = b
+    return np.stack((x*u, x*v+y*u, x*w+z*u, y*v, y*w+z*v, z*w))
+
+
+def _coefficients(lines, atoms, electrons, weight):
+    """Expand the same stationary level balance as fine.populations."""
+    A = np.broadcast_to(lines.A, atoms[0].shape)
+    u10, u20, u21 = np.moveaxis(np.stack((np.zeros_like(A), atoms[0], electrons[0])), -1, 0)
+    d10, d20, d21 = np.moveaxis(np.stack((A, atoms[1], electrons[1])), -1, 0)
+    p0 = _product(d10, d20+d21) + _product(u21, d20)
+    p1 = _product(u10, d20+d21) + _product(u20, d21)
+    p2 = _product(u20, d10+u21) + _product(u10, u21)
+    L10, L20, L21 = (lines.A*lines.energy).T
+    denominator = p0+p1+p2
+    power = (p1*L10+p2*(L20+L21))*weight
+    # The power has no constant term. Scale the denominator to start at one.
+    coeff = np.concatenate((power[1:], denominator[1:]))/denominator[0]
+    return coeff.transpose(0, 2, 1)
+
+
+def prepare(net, grid):
+    """Remove the reference line losses and tabulate their positive replacement."""
+    lines = net.fine_structure
+    if lines is None:
+        raise ValueError("Capture lines require fine_structure data")
+    if getattr(grid, "lines", None) is not None:
+        raise ValueError("Capture line cooling is already included")
+    count = np.searchsorted(grid.logT, net.logT[len(lines.rates)-1], side="right")
+    weight, atoms, electrons = jax.device_get(_rates(net, grid.logT[:count]))
+    H = net.nuclei[0]
+
+    def remove(values, reference):
+        out = np.array(values)
+        part = (weight*reference) @ net.members[lines.index]
+        if np.any(part > (1.+1.e-12)*out[:count]):
+            raise ValueError("Line reference exceeds the equilibrium loss")
+        out[:count] = np.maximum(out[:count]-part, 0.)
+        return out
+
+    grid = grid._replace(power=remove(grid.power, electrons[2]),
+                         neutral=remove(grid.neutral, atoms[2]*H))
+    coeff = _coefficients(lines, atoms, electrons, weight*H)
+    return grid, Lines(H, net.element[lines.index], coeff)
+
+
+def emission(lines, pressure, theta, electrons, abundance=None):
+    """Replacement power per ρ² [erg cm³/g²/s] along each parcel's path.
+
+    Supply thermal pressure [erg/cm³], P/ρ and electrons per gram at each
+    temperature. Abundances are gas fractions relative to the input mixture.
+    """
+    k = lines.coefficients.shape[-1]
+    n = lines.hydrogen*jnp.asarray(pressure)[..., None, None]/theta[..., None, :k]
+    x = electrons[..., None, :k]/lines.hydrogen
+
+    def polynomial(c):
+        # Divide each nonconstant quadratic by n, using x = n_e / n_H.
+        h, e, hh, he, ee = c
+        return h+x*e + n*(hh+x*(he+x*ee))
+
+    c = lines.coefficients
+    power = polynomial(c[:5])/(1.+n*polynomial(c[5:]))
+    if abundance is not None:
+        power *= abundance[..., lines.element, None]
+    total = power.sum(-2)
+    hot = jnp.zeros((*total.shape[:-1], theta.shape[-1]-k))
+    return jnp.concatenate((total, hot), -1)

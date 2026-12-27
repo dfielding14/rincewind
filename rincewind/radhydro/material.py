@@ -9,7 +9,7 @@ import numpy as np
 
 from .. import radial
 from ..physics import GAMMA
-from . import gas, riemann
+from . import gas, occupied, riemann
 
 
 class Mesh(NamedTuple):
@@ -122,8 +122,8 @@ def fitted(mesh, lo, hi):
     return slice(k, end), p, v
 
 
-def speeds(mesh, g, U, tensor=None):
-    lo, hi, *_ = gas.reconstruct(g, U, tensor=tensor)
+def speeds(mesh, g, U, H=None, tensor=None):
+    lo, hi, *_ = gas.reconstruct(g, U, H=H, tensor=tensor)
     marked, _, v = fitted(mesh, lo, hi)
     def positions(r):
         return edges(mesh, r) if mesh.layer is None else edges(mesh, r[0], r[1:])
@@ -157,8 +157,8 @@ def _tube_radius(geometry, bounds, r, delta):
 
 
 def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
-          reservoir=None, geometry=None, tensor=None):
-    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir, tensor)
+          reservoir=None, geometry=None, H=None, tensor=None):
+    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir, H, tensor)
     marked, p, v = fitted(mesh, lo, hi)
     r = g.edge[marked]
     # Advance enclosed volume in both Runge–Kutta stages. In a sphere
@@ -207,4 +207,4 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
     travel = dt*(rel+jnp.sqrt(index*pressure/rho))
     good = solved & jnp.all(p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
     good &= jnp.all(travel <= .8*jnp.diff(g.edge))
-    return h, flux, force, good
+    return h, occupied.flux(g, H, lo, hi, flux), force, good

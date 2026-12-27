@@ -29,6 +29,22 @@ Hold the illumination, donor state, hot supply fraction $f$ and stirring speed f
 
 When only a fraction $s$ of incoming material is protected, use $p=s\,p_{\rm shade}+(1-s)p_{\rm lit}$. Even with perfect return in the shade and zero return in the light, growth requires $s>1-f$. This is a bound on the **mass flux entering mixing layers**. A single opaque core cannot be assumed to shield all its exposed surfaces.
 
+## When can compression prevent growth?
+
+For fixed donors, stirring speed and ratio of confining to thermal pressure,
+
+$$
+\frac{N_{\rm grow}}{N_{\rm BE}}\ \propto\ P^{1/2}t_*(P).
+$$
+
+Compression helps if the travel time falls faster than $P^{-1/2}$. In the [single-line example](parcel-cooling.md#a-lower-limit-on-the-cooling-time), write $t_*=t_0(1+P_d/P)$, where $t_0$ is the delay from collisional de-excitation and $P_d$ is the pressure at which it equals the dilute cooling time. The column ratio has its minimum at $P_d$. Calling the minimum $b$ and setting $x=P/P_d$, the interval of allowed cloud masses exists only if
+
+$$
+\frac b2\left(\sqrt{x}+\frac{1}{\sqrt{x}}\right)<1.
+$$
+
+If $b\ge1$, no pressure allows growth with thermal support. If $b<1$, pressure can be **too low or too high**. For a cloud of specified mass, $a\propto P^{-1/3}$, so $t_*/\tau\propto P^{1/3}t_*$. Its return probability peaks at $2P_d$. These pressure scales assume a single optically thin coolant, constant composition and a growth condition local in time. With many lines, evaluate $t_*(P)$ first.
+
 ## Try the hydrogen example
 
 Start with the neutral and ionized donors in [the parcel example](parcel-cooling.md#follow-evolving-charge-states). Give the cloud a stirring speed of 100 km/s and set `residence=5`. Supply no external radiation or shear heating. The reacting mixture and the equilibrium path require different columns.

@@ -8,9 +8,10 @@ import jax
 import jax.numpy as jnp
 
 from .. import cascade, cold_flow
-from ..clouds import Exchange, Sizes
+from ..clouds import Exchange, Sizes, TEMPERATURE_RTOL
 from ..physics import GAMMA
-from . import matter
+from . import buoyancy, matter, occupied
+from .ratios import MixingRatios
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,8 @@ class StrippedGas:
     partition slip energy at birth between internal random motions of
     the stripped gas and diffuse turbulence. capture allocates a share
     of ram drag to condensation. breakup counts additional parents per
-    launch mass stripped.
+    launch mass stripped. ratios apportions newly mixed gas among
+    streams that can cool and accelerate independently.
     """
 
     dispersal: float = .3
@@ -32,8 +34,11 @@ class StrippedGas:
     stirring: float = 0.
     capture: float = 0.
     breakup: float = 0.
+    ratios: MixingRatios = MixingRatios()
 
     def __post_init__(self):
+        if not isinstance(self.ratios, MixingRatios):
+            raise ValueError("Supply ratios as a MixingRatios instance")
         if not all(isfinite(v) and v >= 0. for v in (self.dispersal, self.recovery)):
             raise ValueError("Dispersal and recovery rates must be finite and nonnegative")
         if not (isfinite(self.contrast) and self.contrast > 1.):
@@ -46,10 +51,10 @@ class StrippedGas:
     def check(self, model):
         clouds = model.clouds
         if clouds is None or not isinstance(clouds.mass, Sizes):
-            raise ValueError("Use Sizes with a second, unforced stream for each parent")
+            raise ValueError("Use Sizes with unforced streams for each parent")
         w = clouds.mass.weights
-        if len(w) % 2 or any(w[len(w)//2:]):
-            raise ValueError("The second half of the streams must have zero launch weights")
+        if any(w[self.ratios.parents(len(w)):]):
+            raise ValueError("Detached streams must have zero launch weights")
         if clouds.population != "fixed" or clouds.law != "fb22":
             raise ValueError("StrippedGas replaces the default mass exchange law on fixed classes")
         if model.exchange_depth != 1. or model.slip_heat:
@@ -72,10 +77,11 @@ class State(NamedTuple):
     cold: jax.Array
     KL: jax.Array
     cloud_K: jax.Array | None
+    cloud_V: jax.Array | None = None
 
 
 class Budget(NamedTuple):
-    """Gross transfers by pair and shell before summing over the domain."""
+    """Gross transfers by detached stream and shell."""
 
     stripped: jax.Array
     returned: jax.Array
@@ -98,18 +104,38 @@ def _safe(x):
     return jnp.where(x > 0., x, 1.)
 
 
+def _portion(mass, total, inventory):
+    """Keep a representable transfer even if mass/total underflows."""
+    fraction = mass/total
+    tiny = (mass > 0.) & (fraction < jnp.finfo(fraction.dtype).tiny)
+    return jnp.where(tiny, mass, fraction)*jnp.where(tiny, inventory/total, inventory)
+
+
 def _rates(g, model, state, hh):
     """Parent and hot feed, return to parent and escape into diffuse gas."""
     law, clouds = model.stripped, model.clouds
     U, C, KL = state.hot, state.cold, state.KL
-    n = len(C)//2
-    m, count = C[..., 0], C[..., 4]
+    groups = law.ratios
+    n = groups.parents(len(C))
+    # In a dilute transport tail the count can underflow before the mass.
+    # Leave its inventories for cloud_sources to return to the diffuse gas.
+    count = C[..., 4]
+    m = jnp.where(count > 0., C[..., 0], 0.)
     v = cold_flow.velocity(C)
-    hc = matter.enthalpy(g, C)/_safe(m)
-    # Specific enthalpies include turbulent pressure. At common
-    # pressure the density contrast is the inverse enthalpy ratio.
-    chi = hh/_safe(hc)
-    rho = chi*(U[:, 0]/g.volume)
+    hc = jnp.where(m > 0., matter.enthalpy(g, C)/_safe(m), 0.)
+    if state.cloud_V is None:
+        # At common pressure the density contrast is the inverse
+        # enthalpy ratio, including the pressure of random motions.
+        chi = hh/_safe(hc)
+        rho = chi*(U[:, 0]/g.volume)
+        internal = hc
+    else:
+        rho = m/_safe(state.cloud_V.sum(-1))
+        chi = jnp.where(m > 0., rho*g.volume/U[:, 0], 1.)
+        # Return compares the energies after equilibration at fixed P.
+        # The current layer energies set the internal sound speed.
+        layer = matter.layers(C[..., 5:], model.layers)[..., -1]
+        internal = jnp.where(m > 0., layer.sum(-1)/_safe(m), 0.)
     radius = jnp.cbrt((3./(4.*jnp.pi))*(m/_safe(count))/_safe(rho))
     shear = abs(v-U[:, 1]/U[:, 0])/_safe(radius)
     mix = clouds.f_turb*shear
@@ -117,60 +143,99 @@ def _rates(g, model, state, hh):
         k = cascade.energy(KL)/U[:, 0]
         length = cascade.cloud_length(KL, _safe(radius))
         mix = model.wake.mixing(_safe(radius), mix, k, length)
-    supply = jnp.where(chi[:n] > 1., 3.*m[:n]*mix[:n]/chi[:n], 0.)
-    strip = clouds.f_mix*supply*jnp.sqrt(chi[:n])
-    hot = clouds.f_cool*supply
+    tolerance = TEMPERATURE_RTOL if model.displacement else 0.
+    supply = jnp.where(chi[:n] > 1.+tolerance, 3.*m[:n]*mix[:n]/chi[:n], 0.)
+    strip = groups.share(clouds.f_mix*supply*jnp.sqrt(chi[:n]))
+    hot = groups.share(clouds.f_cool*supply, hot=True)
 
     # A cooled stream can still be too fast to rejoin its parent gently.
-    excess = hc[n:] + .5*(v[n:]-v[:n])**2
-    ratio = excess/_safe(hc[:n])
+    excess = hc[n:] + .5*(v[n:]-groups.repeat(v[:n]))**2
+    ratio = excess/groups.repeat(_safe(hc[:n]))
     close = jnp.clip((law.contrast-ratio)/(law.contrast-1.), 0., 1.)
-    close = jnp.where(m[:n] > 0., close, 0.)
-    acoustic = jnp.sqrt((GAMMA-1.)*hc[:n])/_safe(radius[:n])
-    recover = law.recovery*close*acoustic*jnp.minimum(m[:n], m[n:])
+    close = jnp.where(groups.repeat(m[:n]) > 0., close, 0.)
+    acoustic = jnp.sqrt((GAMMA-1.)*internal[:n])/_safe(radius[:n])
+    # Bound the total return per crossing even if many mixtures cool.
+    available = jnp.minimum(m[:n], groups.collect(m[n:]))
+    if len(groups.cold) > 1:
+        available = _portion(m[n:], groups.repeat(_safe(groups.collect(m[n:]))),
+                             groups.repeat(available))
+    recover = law.recovery*close*groups.repeat(acoustic)*available
     escape = law.dispersal*(1.-close)*m[n:]*shear[n:]/jnp.sqrt(chi[n:])
-    return strip, hot, recover, escape, radius[:n]
+    return strip, hot, recover, escape, groups.repeat(radius[:n])
 
 
-def _stage(g, model, state, dt, track):
+def _joined(a, b):
+    """Bulk kinetic energy lost on joining two streams [erg]."""
+    m, n = a[..., 0], b[..., 0]
+    return .5*_portion(m, _safe(m+n), n)*(cold_flow.velocity(a)-cold_flow.velocity(b))**2
+
+
+def _recovered(groups, left, returned):
+    """Heat from joining all returning streams at their common new speed."""
+    if len(groups.cold) == 1:
+        return _joined(left, returned)
+    mean = cold_flow.velocity(left + groups.collect(returned))
+    dv = cold_flow.velocity(returned) - groups.repeat(mean)
+    return .5*(left[..., 0]*(cold_flow.velocity(left)-mean)**2
+               + groups.collect(returned[..., 0]*dv**2))
+
+
+def _stage(g, model, state, dt, track, pressure=None):
     """One conservative forward Euler stage. All donor fluxes are extensive."""
-    U, material, C, KL, K = state
+    U, material, C, KL, K, V = state
     weights, law = model.layers, model.stripped
-    core, tail = jnp.split(C, 2)
+    groups = law.ratios
+    n = groups.parents(len(C))
+    core, tail = C[:n], C[n:]
     M = U[:, 0]
     v = U[:, 1]/M
     mechanical = g.phi + .5*v*v
-    hh = GAMMA*(U[:, 2]/M - mechanical)
-    strip, hot, back, escape, radius = _rates(g, model, state, hh)
+    diffuse, donor = occupied.intrinsic(g, U, C, model.displacement)
+    hh = GAMMA*(donor[:, 2]/M - mechanical)
+    strip, hot, back, escape, radius = _rates(diffuse, model, state, hh)
     # The solver retries when peak exceeds step_fraction. Keep the trial
     # states positive so even a rejected step can pass through chemistry.
-    parents, parcels = jnp.split(jnp.asarray(model.clouds.mass.masses)[:, None], 2)
-    splits = law.breakup*strip/parents
-    rate = jnp.maximum(strip/_safe(core[..., 0]), (back+escape)/_safe(tail[..., 0]))
-    rate = jnp.maximum(rate, splits/_safe(core[..., 4]))
+    size = jnp.asarray(model.clouds.mass.masses)[:, None]
+    initial = groups.repeat(size[:n])
+    splits = law.breakup*strip/initial
+    peeling = groups.collect(strip)/_safe(core[..., 0])
+    breakup = groups.collect(splits)/_safe(core[..., 4])
+    if law.breakup:
+        # Count per second can underflow even if count per step is resolved.
+        tiny = groups.collect((strip > 0.) & (splits < jnp.finfo(splits.dtype).tiny)) > 0
+        per_object = groups.collect(strip)/_safe(core[..., 4])
+        breakup = jnp.where(tiny, law.breakup*per_object/size[:n], breakup)
+    rate = jnp.maximum(groups.repeat(jnp.maximum(peeling, breakup)),
+                       (back+escape)/_safe(tail[..., 0]))
     # Even a small escaping fraction can heat a low-mass diffuse phase.
-    energy = .5*(strip/_safe(strip+hot))*hot*(v-cold_flow.velocity(core))**2
+    slip = v-groups.repeat(cold_flow.velocity(core))
+    energy = .5*(strip/_safe(strip+hot))*hot*slip**2
     shed = matter.enthalpy(g, tail)/_safe(tail[..., 0])
     heat = escape*(shed+.5*(v-cold_flow.velocity(tail))**2)
     thermal = M*hh/GAMMA-cascade.energy(KL)
     rates = (hot+escape).sum(0)/M
     rates = jnp.maximum(rates, GAMMA*hot.sum(0)/M+heat.sum(0)/thermal)
     rates = jnp.maximum(rates, law.stirring*energy.sum(0)/(M*hh/GAMMA))
+    if model.displacement:
+        # Residual slip heats the new stream and raises the common pressure.
+        w = cold_flow.velocity(tail)
+        parent = groups.repeat(cold_flow.velocity(core))
+        mixed = .5*((strip+back)*(parent-w)**2 + hot*(v-w)**2)
+        source = jnp.where(tail[..., 0] > 0., mixed, energy)
+        rates = jnp.maximum(rates, source.sum(0)/thermal)
     peak = dt*jnp.maximum(rate.max(), rates.max())
     limit = dt/jnp.maximum(2.*peak, 1.)
     strip, hot, back, escape = (limit*x for x in (strip, hot, back, escape))
-    take = strip/_safe(core[..., 0])
+    take = strip/groups.repeat(_safe(core[..., 0]))
     home = back/_safe(tail[..., 0])
     lost = escape/_safe(tail[..., 0])
-    thermal = GAMMA*hot/M
-    fraction = hot/M
 
     # Withdrawing diffuse enthalpy includes the work done by its pressure.
     # Grains and ionic gram equivalents are carried in proportion to mass.
     donor = U.at[:, 2].set(M*(hh+mechanical))
     layers = matter.distribute(material, M*hh, weights)
     donor = jnp.column_stack((donor, jnp.zeros_like(M), layers))
-    incoming = fraction[..., None]*donor
+    incoming = _portion(hot[..., None], M[:, None], donor)
     outgoing = lost[..., None]*tail
     U = U + (outgoing[..., :4]-incoming[..., :4]).sum(0)
     passive = (outgoing[..., 5:]-incoming[..., 5:]).sum(0)
@@ -182,9 +247,15 @@ def _stage(g, model, state, dt, track):
 
     # Stripping shrinks the parents. Each new detached parcel has the
     # specified birth mass. Departures remove whole parcels.
-    carry = take[..., None]*core - home[..., None]*tail
-    parent = (core-carry).at[..., 4].set(core[..., 4]+limit*splits)
-    born = (strip+hot)/parcels
+    peeled, returned = take[..., None]*groups.repeat(core), home[..., None]*tail
+    carry = peeled-returned
+    count = core[..., 4]+limit*groups.collect(splits)
+    splits = limit*splits
+    if law.breakup:
+        splits = jnp.where(groups.repeat(tiny), law.breakup*strip/initial, splits)
+        count = jnp.where(tiny, core[..., 4]+groups.collect(splits), count)
+    parent = (core-groups.collect(carry)).at[..., 4].set(count)
+    born = (strip+hot)/size[n:]
     removed = (home+lost)*tail[..., 4]
     mixed = (tail+carry+incoming-outgoing).at[..., 4].set(tail[..., 4]+born-removed)
 
@@ -194,62 +265,103 @@ def _stage(g, model, state, dt, track):
     stir = law.stirring*energy
     mixed = mixed.at[..., 2].add(-stir)
     U = U.at[:, 2].add(stir.sum(0))
-    dropout = thermal*cascade.energy(KL)
-    KL = KL*(1.-thermal.sum(0)[:, None])
+    # Displacement accounts for pressure work in the shrinking donor volume.
+    withdrawal = hot if model.displacement else GAMMA*hot
+    dropout = _portion(withdrawal, M, cascade.energy(KL))
+    KL = KL*(1.-(withdrawal/M).sum(0)[:, None])
     if law.stirring:
         source = jnp.stack((stir, stir*radius), axis=-1).sum(0)
         KL = KL.at[:, -2:].add(source)
 
+    def carry_layers(x, gain):
+        a, b = x[:n], x[n:]
+        moved = take[..., None]*groups.repeat(a) - home[..., None]*b
+        added = gain[..., None]*jnp.asarray(weights)
+        return jnp.concatenate((a-groups.collect(moved), b*(1.-lost[..., None])+moved+added))
+
+    kinetic = None
+    if V is not None:
+        if pressure is None:
+            pressure = buoyancy.pressure(g, state.hot)
+        # Diffuse material enters at pressure balance. All subsequent
+        # mixing heats the gas at the sum of the donor volumes.
+        V = carry_layers(V, buoyancy.BETA*hot*hh/pressure)
+        remnant = tail-returned-outgoing
+        returned_heat = _recovered(groups, core-groups.collect(peeled), returned)
+        mixed_heat = _joined(remnant, peeled+incoming) + (energy-stir)
+        kinetic = jnp.concatenate((returned_heat, mixed_heat))
+
     drive = shed = jnp.zeros_like(strip)
     if K is not None:
-        drive = (law.support*energy + dropout)/GAMMA
-        parent_K, mixed_K = jnp.split(K, 2)
-        moved = take[..., None]*parent_K - home[..., None]*mixed_K
-        shed = lost*mixed_K.sum(-1)
-        added = drive[..., None]*jnp.asarray(weights)
-        K = jnp.concatenate((parent_K-moved, mixed_K*(1.-lost[..., None])+moved+added))
+        # A volume-filling donor carries its actual K into the new stream.
+        # In the dilute closure the dropout already includes pressure work.
+        drive = ((law.support*energy + dropout)/GAMMA if V is None
+                 else law.support*energy + dropout/GAMMA)
+        if model.displacement:
+            drive = law.support*energy/GAMMA+dropout
+        shed = lost*K[n:].sum(-1)
+        K = carry_layers(K, drive)
 
-    C = _heat(g, jnp.concatenate((parent, mixed)), weights)
+    C = _heat(g, jnp.concatenate((parent, mixed)), weights, kinetic)
     zero = jnp.zeros_like(strip)
-    tally = Budget(strip, back, hot, escape, born, removed, limit*splits,
+    tally = Budget(strip, back, hot, escape, born, removed, splits,
                    energy, stir, dropout, drive, shed, zero, zero)
-    return State(U, material, C, KL, K), (tally, received), peak
+    return State(U, material, C, KL, K, V), (tally, received), peak
 
 
 def _finish(g, model, state, book):
-    """Peel the last piece into its own stream when a parent disappears."""
-    core, tail = jnp.split(state.cold, 2)
-    parents, parcels = jnp.split(jnp.asarray(model.clouds.mass.masses)[:, None], 2)
-    threshold = model.clouds.destroy_fraction*parents*core[..., 4]
+    """Distribute the last piece by stripped mass when a parent disappears."""
+    groups = model.stripped.ratios
+    n = groups.parents(len(state.cold))
+    core, tail = state.cold[:n], state.cold[n:]
+    size = jnp.asarray(model.clouds.mass.masses)[:, None]
+    threshold = model.clouds.destroy_fraction*size[:n]*core[..., 4]
     small = (core[..., 4] > 0.) & (core[..., 0] <= threshold)
-    piece = jnp.where(small[..., None], core, 0.)
-    born = piece[..., 0]/parcels
+    residual = jnp.where(small[..., None], core, 0.)
+    piece = groups.share(residual)
+    born = piece[..., 0]/size[n:]
+    kinetic = None
+    if state.cloud_V is not None:
+        kinetic = jnp.concatenate((jnp.zeros_like(threshold), _joined(tail, piece)))
+    elif model.displacement:
+        work = occupied.merge_work(g, state.hot, state.cold, _joined(piece, tail))
+        state = state._replace(hot=state.hot.at[:, 2].add(work.sum(0)))
+        tail = tail.at[..., 2].add(-work)
     tail = tail + piece.at[..., 4].set(born)
-    C = _heat(g, jnp.concatenate((core-piece, tail)), model.layers)
-    K = state.cloud_K
-    if K is not None:
-        a, b = jnp.split(K, 2)
-        carried = jnp.where(small[..., None], a, 0.)
-        K = jnp.concatenate((a-carried, b+carried))
+    C = _heat(g, jnp.concatenate((core-residual, tail)), model.layers, kinetic)
+
+    def peel(x):
+        if x is None:
+            return None
+        carried = jnp.where(small[..., None], x[:n], 0.)
+        return jnp.concatenate((x[:n]-carried, x[n:]+groups.share(carried)))
+
     book = book._replace(stripped=book.stripped+piece[..., 0], born=book.born+born,
                          terminal=piece[..., 0], extinct=piece[..., 4])
-    return state._replace(cold=C, cloud_K=K), book
+    return state._replace(cold=C, cloud_K=peel(state.cloud_K), cloud_V=peel(state.cloud_V)), book
 
 
-def _heat(g, C, weights):
+def _heat(g, C, weights, kinetic=None):
     """Share kinetic energy lost on joining a moving stream by layer mass."""
     row = matter.layers(C[..., 5:], weights)
-    excess = matter.enthalpy(g, C)-row[..., -1].sum(-1)
+    # At fixed volume the layer record is gamma times physical internal
+    # energy. Use relative velocities to avoid subtracting bulk energy.
+    excess = matter.enthalpy(g, C)-row[..., -1].sum(-1) if kinetic is None else GAMMA*kinetic
     row = row.at[..., -1].add(excess[..., None]*jnp.asarray(weights))
     return C.at[..., 5:].set(row.reshape(C[..., 5:].shape))
 
 
 def transfer(g, model, state, dt, track=None, *, wake_source=False):
     """Two positive stages with a common clock and a conservative average."""
-    first, a, peak = _stage(g, model, state, dt, track)
-    last, b, change = _stage(g, model, first, dt, track)
+    pressure = None if state.cloud_V is None else buoyancy.pressure(g, state.hot)
+    first, a, peak = _stage(g, model, state, dt, track, pressure)
+    last, b, change = _stage(g, model, first, dt, track, pressure)
     average = lambda x, y: .5*(x+y)
     new = jax.tree_util.tree_map(average, state, last)
+    if new.cloud_V is not None:
+        # Averaging momenta also mixes velocities at fixed total volume.
+        kinetic = .5*_joined(state.cold, last.cold)
+        new = new._replace(cold=_heat(g, new.cold, model.layers, kinetic))
     book, received = jax.tree_util.tree_map(average, a, b)
     new, book = _finish(g, model, new, book)
     result = new, book, received, jnp.maximum(peak, change)

@@ -9,7 +9,7 @@ from .. import radial
 from ..geometry import Flared, Fluted, Tabulated
 from ..physics import GAMMA
 from ..riemann import primitive
-from . import stress
+from . import occupied, stress
 
 
 class Grid(NamedTuple):
@@ -95,7 +95,7 @@ def sink_state(g, q, face):
     return jnp.where(fast, sink, face)
 
 
-def reconstruct(g, U, reservoir=None, tensor=None):
+def reconstruct(g, U, reservoir=None, H=None, tensor=None):
     """Face states and integrated pressure force in a cell."""
     q = primitive_gas(g, U)
     if tensor is not None:
@@ -105,7 +105,17 @@ def reconstruct(g, U, reservoir=None, tensor=None):
     if tensor is not None:
         q = jnp.column_stack((q, ratio, index))
         offset = jnp.pad(offset, ((0, 0), (0, 0), (0, 2)))
-    left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
+    if H is None:
+        left, right, dp = radial.reconstruct(q, g.edge, g.center, offset)
+    else:
+        # Resolve smooth intrinsic density and advect occupied volumes
+        # with the same piecewise-constant reconstruction as the streams.
+        hot = 1.-occupied.BETA*H/(g.volume*q[:, 2])
+        intrinsic = q.at[:, 0].divide(hot)
+        background = offset.at[..., 0].divide(hot)
+        left, right, dp = radial.reconstruct(intrinsic, g.edge, g.center, background)
+        left = left.at[:, 0].multiply(hot)
+        right = right.at[:, 0].multiply(hot)
     if reservoir is not None and len(q) >= 3:
         left = left.at[0, :3].set(sink_state(g, q, left[0, :3]))
     # The integrated pressure force includes the first moment of the slope.
@@ -122,8 +132,8 @@ def reconstruct(g, U, reservoir=None, tensor=None):
     return left, right, force, q[:, :4], dphi, balanced
 
 
-def fluxes(g, U, reservoir=None, tensor=None):
-    left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir, tensor)
+def fluxes(g, U, reservoir=None, H=None, tensor=None):
+    left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir, H, tensor)
     F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
                            g.face_phi, reservoir)
     gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)
@@ -137,7 +147,7 @@ def fluxes(g, U, reservoir=None, tensor=None):
     work = F[:-1, 0]*dphi[0] - F[1:, 0]*dphi[1]
     gravity = jnp.where(fast, work/jnp.where(fast, v, 1.), gravity)
     force += jnp.where(balanced, 0., gravity)
-    return F, force
+    return occupied.flux(g, H, left, right, F), force
 
 
 def advect(g, net, ions, mass, flow, dt, reservoir=None, *, normalize=None):
@@ -167,7 +177,7 @@ def advect(g, net, ions, mass, flow, dt, reservoir=None, *, normalize=None):
 
 
 def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None,
-         reservoir=None, *, carriers=None, stages=False, tally=None, wake=None):
+         reservoir=None, *, carriers=None, stages=False, tally=None, streams=None, wake=None):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
     Ions hold shell mass times fraction within each element. The fifth
@@ -188,11 +198,16 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
         if wake is not None:
             kl, axial = wake if original is None else previous[:2]
             kw["tensor"] = initial if original is None else stress.tensor(g, u, kl, axial)
+        proxy = u
+        if streams is not None:
+            H = streams[0] if original is None else streams[1](g)
+            proxy = u.at[:, 2].add(H)
+            kw["H"] = H
         if move is None:
             h, valid = g, True
-            F, force = fluxes(g, u, reservoir, **kw)
+            F, force = fluxes(g, proxy, reservoir, **kw)
         else:
-            h, F, force, valid = move(g, u, dt, original, **kw)
+            h, F, force, valid = move(g, proxy, dt, original, **kw)
         eddies = None
         if wake is not None:
             ref, start = initial[0], None

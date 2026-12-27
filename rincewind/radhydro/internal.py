@@ -12,6 +12,12 @@ def phase(K):
     return jnp.column_stack((jnp.zeros(K.shape[1]), matter.flatten(K)))
 
 
+def support(extra, mass):
+    """Extensive energy in isotropic motions of the wind and each layer."""
+    K = jnp.zeros_like(mass) if extra.cloud_K is None else phase(extra.cloud_K)
+    return K.at[:, 0].set(cascade.energy(extra.KL))
+
+
 def shift(C, dH, weights):
     """Change layer and total energy once by the same amount."""
     C = C.at[..., 2].add(dH.sum(-1))
@@ -56,7 +62,16 @@ def exchange(g, model, extra, U, C, book, skin, radius, chi, dt):
     drive *= jnp.clip(bound/jnp.where(amount>0., amount, 1.), 0., 1.)
     gain = drive[..., None]*jnp.asarray(weights)
     mass = C[..., 0, None]*jnp.asarray(weights)
-    after, work, heat = cloud_internal.advance(law, K, H, gain, mass, radius[..., None], dt)
+    if extra.cloud_V is None:
+        after, work, heat = cloud_internal.advance(law, K, H, gain, mass, radius[..., None], dt)
+    else:
+        # Stir at fixed volume. The radiation step adjusts each volume
+        # and charges its reversible work on the internal motions.
+        heat = law.heat(K, mass, radius[..., None], .5*dt)
+        heat += law.heat(K+gain-heat, mass, radius[..., None], .5*dt)
+        after, work = K+gain-heat, jnp.zeros_like(K)
+        layer = matter.layers(C[..., 5:], weights).at[..., -1].add((GAMMA-1.)*gain)
+        C = C.at[..., 5:].set(layer.reshape(C[..., 5:].shape))
     change = jnp.maximum(gain/jnp.where(H>0., H, 1.), heat/jnp.where(K+gain>0., K+gain, 1.))
     if model.cloud_trace:
         ratio = C[..., 0]/(model.cloud_trace*U[:, 0])

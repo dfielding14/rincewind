@@ -30,8 +30,10 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Can a bright mixing layer be destroying its cloud? | [Follow a reacting parcel](parcel-cooling.md) and [test how much cool material returns](partial-cooling.md) |
 | Can a growing cloud support itself? | [Cooling, pressure and gravity](cloud-survival.md) |
 | Can drag or inherited motions support a cloud? | [Internal cloud turbulence](cloud-internal.md) |
+| Can a cloud adjust to the wind pressure before it cools? | [Finite cloud pressure response](cloud-response.md) |
 | Where does gas stripped from a cloud go? | [Follow the detached gas](stripped-gas.md) |
 | When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
+| What if clouds occupy a substantial part of the wind? | [Cloud volume and pressure](displacement.md) |
 | Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
 | Can I trust a bright Hα pulse from a thin shell? | [Heating and cooling of the same swept gas](first-shock.md) |
 | How closely do we recover the self-ionizing winds of Sarkar et al.? | [Wind temperatures and oxygen columns](sarkar.md) |

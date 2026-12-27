@@ -14,6 +14,8 @@ eddies = Cascade(fraction=.3, length=.1, mixing=.33, flux_memory=True)
 
 Pass `turbulence=eddies` to `simulate` or `bubble`. In a radiating wind, give the driving length in cm and use `Medium(turbulence=eddies)`. Either solver can also use `separate_wakes=True`. The option requires positive `mixing`. The compression veto and the requirement that both sides of a face contain eddies remain in effect.
 
+[Cloud volume displacement](displacement.md#why-exclude-flux-memory) excludes flux memory. A heat wave traveling with a cloud stream can amplify short waves arbitrarily fast in that model.
+
 ## What can travel upstream?
 
 For specific energy $y$, write $j=\langle u'_r y'\rangle$ for the signed turbulent flux per density. A weak scalar disturbance at fixed uniform density and velocity obeys

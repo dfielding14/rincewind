@@ -39,6 +39,7 @@ class Ledger(NamedTuple):
     received: jax.Array | None = None
     work: jax.Array | None = None  # signed drag work and prompt slip heating
     cloud_K: jax.Array | None = None
+    volume_credit: jax.Array | None = None  # (P_external-P_cloud) V per layer
 
 
 def _sum_classes(y):
@@ -275,9 +276,16 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
             return cloud_skin.thermal(skin, C, g, l)
 
     geom = dict(geom)
+    cell = geom.pop("cell_volume", None)
     K = geom.get("cloud_K")
+    volume_credit = geom.pop("volume_credit", None)
     credit = None
-    if K is not None:
+    if volume_credit is not None:
+        carried = volume_credit if K is None else volume_credit+GAMMA*K
+
+        def credit(g, l):
+            return cloud_internal.shed(carried, Mc, g, l, skin)
+    elif K is not None:
         def credit(g, l):
             return GAMMA*cloud_internal.shed(K, Mc, g, l, skin)
 
@@ -303,7 +311,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
                   and (model.law == "fb22" or type(model.law) in
                        (Dutta25, FB22Net, MixingParcel, TurbulentInterface)))
     growth = callable(model.law) or (cooling is not None and model.f_cool > 0. and model.f_turb > 0.)
-    equilibrate = (pure_table or isinstance(r, RadiatingRates)
+    equilibrate = cell is None and (pure_table or isinstance(r, RadiatingRates)
                    or fields is not None or wake is not None or
                    growth and (variable or cooling is None or T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)))
     used = f = jnp.ones_like(Mh)
@@ -322,7 +330,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         excess = Mh*(p/rho-Tc)/(GAMMA-1)
         available = jnp.maximum(excess-4*TEMPERATURE_RTOL*Mh*Tc/(GAMMA-1), 0.)
         full = 2*_thermal_cost(Tc, CP*p/rho, slip, g, l, d, incoming, wake, partial0)
-        if K is not None:
+        if credit is not None:
             full -= _sum_classes(credit(2*g, 2*l))
         f = jnp.where(full > available, available/jnp.where(full > 0., full, 1.), 1.)
         if skin is not None:
@@ -332,7 +340,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         g, l, d = f*g, f*l, f*d
     hm, cm = Mh+_sum_classes(l)-_sum_classes(g), Mc+g-l
     vm = vc+(g*slip+d)/safe
-    km, _, stored = _eddies(KL, wake, Mh, g, l, d, slip, r.radius)
+    km, withdrawn, stored = _eddies(KL, wake, Mh, g, l, d, slip, r.radius)
     shed = hc
     if skin is not None:
         dh, cmatter, shed = cloud_skin.exchange(skin, U, C, g, l)
@@ -341,8 +349,33 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         remaining = cloud_internal.retained(K, Mc, g, l, skin)
         heat += GAMMA*(K-remaining).sum(-1)
         geom["cloud_K"] = remaining
+    if volume_credit is not None:
+        heat += cloud_internal.shed(volume_credit, Mc, g, l, skin)
     qm = jnp.column_stack((rho*(hm/Mh), vh-_sum_classes(l*slip+d)/Mh,
                            p+(GAMMA-1)*_sum_classes(heat)/geom["volume"], zh-_sum_classes(l*(zh-zc))/Mh))
+    if cell is not None:
+        # Evaluate the same midpoint law at the changed common pressure
+        # and diffuse volume. A comoving withdrawal at matched enthalpy
+        # leaves the thermodynamic states unchanged.
+        change = hc*(g-l)
+        if K is not None:
+            change += GAMMA*(remaining-K).sum(-1)
+        volume, initial = geom["volume"], p
+        if KL is not None:
+            initial += (GAMMA-1.)*cascade.energy(KL)/volume
+            heat += stored-GAMMA*withdrawn
+        pressure = initial+(GAMMA-1.)*_sum_classes(heat+change)/cell
+        z = (pressure/initial)**(1./CP)
+        H = z*(CP*initial*(cell-volume)+_sum_classes(change))
+        geom["volume"] = cell-H/(CP*pressure)
+        if KL is not None:
+            keep = 1.-_sum_classes(g)/(Mh+.5*_sum_classes(l))
+            km = cascade.adiabatic(km, volume*keep/geom["volume"])
+            pressure -= (GAMMA-1.)*cascade.energy(km)/geom["volume"]
+        geom["temperature"] = T*z
+        if K is not None:
+            geom["cloud_K"] = remaining*z[:, None]
+        qm = qm.at[:, 0].set(hm/geom["volume"]).at[:, 2].set(pressure)
     Cm = C.at[..., 0].set(cm).at[..., 1].set(cm*vm)
     Cm = Cm.at[..., 3].set(cm*(zc+g*(zh-zc)/safe))
     if skin is not None:
@@ -356,7 +389,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     Cm, _, _ = change_number(Cm, .5*dt, counts, stream)
     area = _surface(model, s.shape-1., s, Cm, .5*dt*f, g, l)
     mid, r, counts = rates(qm, Cm, time+.5*dt, hm, km, area)
-    midheat = hc if skin is None else CP*mid.temperature
+    midheat = hc if skin is None and cell is None else CP*mid.temperature
     peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, midheat, counts, skin))
     G, L, D = (dt*value for value in r[:3])
     partial = dt*r.partial
@@ -380,7 +413,9 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         C = C.at[..., 5:].set(cmatter)
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
-    radiation = G*(hh - hc + .5*(hstar-cstar)**2)+dropout+partial
+    target = hc if cell is None else midheat
+    loss = dropout if cell is None or km is None else GAMMA*G*cascade.energy(km)/hm
+    radiation = G*(hh - target + .5*(hstar-cstar)**2)+loss+partial
     delta = jnp.stack((dm, dp, de, dw), axis=-1)
     C = C.at[..., :4].add(delta)
     C, added, removed = change_number(C, dt, counts, stream)
@@ -417,9 +452,14 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         hot = hot.at[:, 2].add(GAMMA*(K-retained).sum((0, 2)))
         slip = hstar-cstar
         work = jnp.stack((D*slip, D*slip+.5*L*slip**2-stored), -1)
+    if volume_credit is not None:
+        kept = cloud_internal.retained(volume_credit, Mc, G, L, skin)
+        kept = jnp.where(destroyed[..., None], 0., kept)
+        hot = hot.at[:, 2].add((volume_credit-kept).sum((0, 2)))
+        volume_credit = kept
     ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
                     _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial,
-                    work=work, cloud_K=retained)
+                    work=work, cloud_K=retained, volume_credit=volume_credit)
     if track is not None:
         shed = L[..., None]*track(cold_donor) + track(returned)
         captured = G[..., None]*track(hot_donor)
@@ -430,7 +470,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
 
 def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
               confinement, surface, track=None):
-    if geom["temperature"] is None or C.ndim < 3 or len(C) == 1:
+    if geom["temperature"] is None or C.ndim < 3 or len(C) == 1 or "cell_volume" in geom:
         return _exchange_once(U, C, q, dt, phi, model, cooling, time, geom,
                               fields, KL, wake, confinement, surface, track)[:4]
 
@@ -442,6 +482,7 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
                    zero, zero, zero, zero, z, z, KL, surface, z)
     if geom.get("cloud_K") is not None:
         empty = empty._replace(work=jnp.stack((z, z), -1), cloud_K=geom["cloud_K"])
+    empty = empty._replace(volume_credit=geom.get("volume_credit"))
     if track is not None:
         empty = empty._replace(received=jnp.zeros((2, track(U[0, 4:]).size)))
 
@@ -450,11 +491,12 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
         q = _gas(u, geom["volume"], phi, total.KL)
         u, c, b, change, used = _exchange_once(
             u, c, q, dt*(1.-elapsed), phi, model, cooling, time+dt*elapsed,
-            dict(geom, cloud_K=total.cloud_K), fields, total.KL, wake, confinement, total.surface, track)
+            dict(geom, cloud_K=total.cloud_K, volume_credit=total.volume_credit),
+            fields, total.KL, wake, confinement, total.surface, track)
         span = (1.-elapsed)*used
         b = b._replace(radius=span*b.radius, hstar=span*b.hstar, cstar=span*b.cstar)
         total = jax.tree.map(jnp.add, total, b)._replace(KL=b.KL, surface=b.surface,
-                                                        cloud_K=b.cloud_K)
+                                                        cloud_K=b.cloud_K, volume_credit=b.volume_credit)
         return i+1, elapsed+span, u, c, total, jnp.maximum(peak, change)
 
     def unfinished(state):
@@ -482,7 +524,8 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
-                   skin=None, track=None, cloud_K=None):
+                   skin=None, track=None, cloud_K=None, cloud_density=None, volume_credit=None,
+                   cell_volume=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -499,8 +542,15 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     Supply cloud_K[stream, shell, layer] separately from the thermal cloud
     state to include its pressure and return stripped enthalpy to the gas.
     Total energy additionally includes GAMMA*ledger.cloud_K.sum().
+    With independent layer volumes supply cloud_density=(bulk, face)
+    and the signed layer energy volume_credit=(P_external-P_cloud)*V.
+    Density is frozen through this exchange step. Condensation enters in
+    balance, and the ledger retains the credit of surviving material.
     Optional skin gives a fixed tuple of layer mass fractions. Each
     cloud record ends in thermal enthalpy. See docs/cloud-skin.md.
+    When cell_volume is supplied, volume gives the diffuse volume.
+    The gas energy increment applies to E_hot − P V_cloud. The caller
+    must apply the reversible pressure work. See docs/displacement.md.
     An optional linear track(record) selects passive quantities for
     ledger.received[hot or cold, quantity]. It must accept flat records
     from one or all layers. Remnants count as transfer into hot gas.
@@ -524,6 +574,14 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("Supply interface cooling fields for surface exchange")
     q = _gas(U, volume, phi, KL)
     geom = dict(volume=volume, position=position, temperature=temperature, skin=skin)
+    if cell_volume is not None:
+        if cloud_density is not None or volume_credit is not None:
+            raise ValueError("Volume displacement requires instantaneous pressure balance")
+        if model.sectional or skin is not None or temperature is None:
+            raise ValueError("Volume displacement requires whole thermal streams")
+        if KL is not None and not confinement:
+            raise ValueError("Volume displacement requires total pressure confinement")
+        geom["cell_volume"] = cell_volume
     if cloud_K is not None:
         if model.sectional or C.ndim != 3 or temperature is None:
             raise ValueError("Cloud motions need independent streams and thermal enthalpies")
@@ -532,6 +590,16 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
                 cloud_K.shape[-1] < 1 or (skin is not None and cloud_K.shape[-1] != len(skin))):
             raise ValueError("cloud_K needs one energy per stream, shell and layer")
         geom["cloud_K"] = cloud_K
+    if cloud_density is not None or volume_credit is not None:
+        if (model.sectional or temperature is None or C.ndim != 3 or cloud_density is None
+                or len(cloud_density) != 2 or volume_credit is None):
+            raise ValueError("Independent stream volumes need densities and layer pressure credits")
+        volume_credit = jnp.asarray(volume_credit)
+        if (volume_credit.ndim != 3 or volume_credit.shape[:2] != C.shape[:2]
+                or not volume_credit.shape[-1] or (skin is not None and len(skin) != volume_credit.shape[-1])
+                or (cloud_K is not None and cloud_K.shape != volume_credit.shape)):
+            raise ValueError("Supply one signed pressure credit per stream, shell and layer")
+        geom.update(cloud_density=cloud_density, volume_credit=volume_credit)
     if not model.sectional:
         return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields,
                          KL, wake, confinement, surface, track)

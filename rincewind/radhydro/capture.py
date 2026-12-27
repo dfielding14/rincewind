@@ -3,6 +3,7 @@
 At fixed abundances and in the low-density limit, the elapsed time is
 inversely proportional to pressure. Tabulate the thermodynamics in
 collisional equilibrium, keeping elemental abundances as linear factors.
+Optional fine-structure lines use the local density along the path.
 """
 
 from typing import NamedTuple
@@ -13,7 +14,7 @@ import numpy as np
 
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, matter
+from . import charge, line_cooling, matter
 
 CP = GAMMA/(GAMMA-1.)
 
@@ -30,6 +31,7 @@ class Curve(NamedTuple):
     electrons: jax.Array  # free electrons per gram
     power: jax.Array      # radiated erg cm³/g/s per electron
     neutral: jax.Array    # neutral excitation power divided by rho²
+    lines: line_cooling.Lines | None = None
 
 
 @jax.jit
@@ -52,8 +54,10 @@ def _curve(net, knots):
     return Curve(knots, theta, binding, electrons, power, neutral)
 
 
-def table(net, curve=None):
+def table(net, curve=None, *, lines=False):
     """Resolve recombination transitions between the supplied rate knots."""
+    if lines and (net.fine_structure is None or curve is not None):
+        raise ValueError("capture_lines requires a fine_structure table and per-ion cooling")
     knots = np.asarray(net.logT)
     if curve is not None:
         extra = np.asarray(curve[0])
@@ -61,7 +65,11 @@ def table(net, curve=None):
     count = np.maximum(1, np.ceil(100*np.diff(knots)).astype(int))
     index = np.r_[0, np.cumsum(count)]
     grid = np.interp(np.arange(index[-1]+1), index, knots)
-    return _curve(net, grid)
+    rates = _curve(net, grid)
+    if lines:
+        rates, replacement = line_cooling.prepare(net, rates)
+        rates = rates._replace(lines=replacement)
+    return rates
 
 
 def _elapsed(width, left, right):
@@ -168,16 +176,21 @@ def fields(p, opt, s):
     if opt.mode == "nei":
         first += mixed @ net.binding
 
+    abundance = None if p.medium.grains is None else mixed @ net.members
+
     def sum_elements(values):
-        if p.medium.grains is None:
+        if abundance is None:
             return jnp.sum(values, -1)
-        return (mixed @ net.members) @ values.T
+        return abundance @ values.T
 
     theta = sum_elements(grid.theta)
     energy = CP*theta
     if opt.mode == "nei":
         energy += sum_elements(grid.binding)
-    loss = sum_elements(grid.power)*sum_elements(grid.electrons) + sum_elements(grid.neutral)
+    electrons = sum_elements(grid.electrons)
+    loss = sum_elements(grid.power)*electrons + sum_elements(grid.neutral)
+    if grid.lines is not None:
+        loss += line_cooling.emission(grid.lines, s.pressure, theta, electrons, abundance)
     if p.curve is not None:
         loss = net.nuclei[0]**2*jnp.interp(grid.logT, *p.curve, left=0.)
     # Specific radiated power is rho * loss = P * loss / theta.

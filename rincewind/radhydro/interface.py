@@ -8,7 +8,8 @@ import jax.numpy as jnp
 from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, gas, grain_budget, internal, matter, medium, stress, stripped
+from . import (buoyancy, capture, charge, coupling, gas, grain_budget, internal,
+               matter, medium, occupied, response, stress, stripped)
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -65,7 +66,7 @@ def cooling_times(p, opt, s):
 def _stream(p, model, g, U, ions, extra, dt, track):
     """Account for detached gas before applying drag and remnant loss."""
     material = jnp.concatenate((ions, extra.grains), axis=-1)
-    state = stripped.State(U, material, extra.cold, extra.KL, extra.cloud_K)
+    state = stripped.State(U, material, extra.cold, extra.KL, extra.cloud_K, extra.cloud_V)
     new, b, received, peak, *source = stripped.transfer(
         g, model, state, dt, track, wake_source=extra.axial is not None)
     if extra.axial is not None:
@@ -76,7 +77,7 @@ def _stream(p, model, g, U, ions, extra, dt, track):
                                  b.entrained.sum(0), b.dispersed.sum(0))
         extra = extra._replace(J=J)
     ni = len(p.plasma.weight)
-    extra = extra._replace(cold=new.cold, KL=new.KL, cloud_K=new.cloud_K,
+    extra = extra._replace(cold=new.cold, KL=new.KL, cloud_K=new.cloud_K, cloud_V=new.cloud_V,
                            grains=new.material[:, ni:],
                            stripped=extra.stripped+jnp.stack(b).sum(-1))
     if received is not None:
@@ -84,11 +85,42 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     extra = medium.record(extra, growth=b.entrained, shedding=b.dispersed, splits=b.splits,
                           wake=b.stirring, dropout=b.dropout,
                           internal_drive=b.internal_drive, internal_shed=b.internal_shed)
-    return new.hot, new.material[:, :ni], extra, peak
+    hot = new.hot
+    if extra.cloud_V is not None:
+        from .multifluid import compress
+        hot, extra = compress(g, hot, extra, buoyancy.pressure(g, U), model)
+    elif model.displacement and model.turbulence is not None:
+        from .multifluid import exchange_work
+        initial = occupied.intrinsic(g, U, state.cold, True)
+        hot, extra = exchange_work(g, initial, hot, extra, model, b.entrained, b.dispersed)
+    return hot, new.material[:, :ni], extra, peak
+
+
+def _volumes(model, ambient, original, gap, V, C, cold, book):
+    """Recover layer volumes from the signed work credit after mass exchange."""
+    weights = model.layers
+    layers = matter.layers(cold[..., 5:], weights)
+    if model.exchange_depth == 1.:
+        # Bulk transfer preserves each receiving layer's specific heat.
+        # Other streams can have different temperature profiles.
+        ratio = cold[..., 0]/jnp.where(C[..., 0]>0., C[..., 0], 1.)
+        heat = matter.layers(C[..., 5:], weights)[..., -1]*ratio[..., None]
+        layers = layers.at[..., -1].set(heat)
+        cold = cold.at[..., 5:].set(layers.reshape(cold[..., 5:].shape))
+    layer = layers[..., -1]
+    if model.internal is not None:
+        layer += GAMMA*book.cloud_K
+    # Growth enters in pressure balance. Stripping and interior
+    # boundaries carry the donor's actual specific volume.
+    dV = (response.BETA*(layer-original)+(book.volume_credit-gap))/ambient
+    alive = cold[..., 0, None] > 0.
+    change = jnp.where(alive, abs(dV)/jnp.where(V>0., V, 1.), 0.)
+    cold = cold.at[..., 2].add(book.volume_credit.sum(-1))
+    return cold, jnp.where(alive, V+dV, 0.), change
 
 
 def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
-    """Exchange at common pressure. Return any deferred heat [erg] by phase."""
+    """Exchange at the cloud surface. Return deferred heat [erg] by phase."""
     net, model = p.plasma, opt.medium
     weights = model.layers
     skin = weights if model.exchange_depth < 1. else None
@@ -103,6 +135,20 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
             clouds = replace(clouds, f_mix=0., f_cool=0.)
             fields = None
     C = extra.cold
+    H = matter.enthalpy(g, C).sum(0) if model.displacement else None
+    grid = g
+    cell = g.volume if model.displacement else None
+    g, U = occupied.intrinsic(g, U, C, model.displacement)
+    gap, density = None, None
+    if extra.cloud_V is not None:
+        ambient = buoyancy.pressure(g, U)[:, None]
+        original = matter.layers(C[..., 5:], weights)[..., -1]
+        gap = ambient*extra.cloud_V-response.BETA*original
+        C = C.at[..., 2].add(-gap.sum(-1))
+        v = extra.cloud_V.sum(-1)
+        bulk = C[..., 0]/jnp.where(v>0., v, 1.)
+        face = bulk if skin is None else C[..., 0]*skin[-1]/jnp.where(v>0., extra.cloud_V[..., -1], 1.)
+        density = bulk, face
     if model.internal is not None:
         a = matter.phases(g, U, ions, extra, weights)
         volumes, radius = matter.cloud_volumes(a, extra, weights)
@@ -119,6 +165,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         hot, C, g.volume, g.phi, dt, clouds, cooling=p.medium.collisions,
         position=g.center, time=time,
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
+        cloud_density=density, volume_credit=gap, cell_volume=cell,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
@@ -163,8 +210,14 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                           projection_loss=book.projection_loss, wake=book.wake_energy,
                           dropout=book.dropout, skin_heat=retained)
     ni = len(net.weight)
-    if skin is None:
+    if skin is None and gap is None:
         cold = matter.partition(g, cold, weights)
+    if gap is not None:
+        cold, V, change = _volumes(model, ambient, original, gap, extra.cloud_V, C, cold, book)
+        if model.cloud_trace:
+            change *= jnp.minimum(1., C[..., 0]/(model.cloud_trace*U[:, 0]))[..., None]
+        peak = jnp.maximum(peak, change.max())
+        extra = extra._replace(cloud_V=V)
     if model.internal is not None:
         after, cold, extra, change = internal.exchange(g, model, extra, after, cold, book, skin, radius, chi, dt)
         peak = jnp.maximum(peak, change)
@@ -174,4 +227,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
     change = jnp.maximum(peak, transfer)/model.clouds.step_fraction
+    if H is not None:
+        after = after.at[:, 2].add(-occupied.BETA*H)
+        if KL is not None:
+            from .multifluid import exchange_work
+            after, extra = exchange_work(grid, (g, U), after[:, :4], extra, model,
+                                         book.grow, book.loss)
     return after[:, :4], material[:, :ni], extra, lost, change, heating

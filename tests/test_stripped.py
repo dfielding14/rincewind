@@ -54,6 +54,30 @@ class StrippedWindTests(unittest.TestCase):
 
 
 class ParcelTests(unittest.TestCase):
+    def test_zero_count_tail_returns_its_tracer_without_limiting_the_step(self):
+        clouds = Clouds(0., 0., Sizes([1.e38, 1.e37], [1., 0.]), 8.e11)
+        model = rh.Medium(clouds=clouds, stripped=rh.StrippedGas(capture=.8, breakup=2.))
+        wind = rh.Wind([0., 1.e18, 3.e18], 1.e18, rh.hydrogen(), medium=model)
+        seed = rh.CloudSeed(1.e-26, 1.e6, temperature=[[1.e3], [1.e5]])
+        state = wind.initial(.1, 1.e6, 1.e7, clouds=seed)
+        # A long upwind tail still carries mass after its cloud count underflows.
+        C = state.medium.cold
+        trace = C.at[:, 0].multiply(1.e-304).at[:, 0, 4].set(0.)
+        trace = trace.at[:, 0, 3].set(trace[:, 0, 0])
+
+        @jax.jit
+        def exchange(cold):
+            return interface.exchange(wind.inputs, wind.options, wind.grid(state), state.U,
+                                      state.ions, state.medium._replace(cold=cold), 0., 1.e7)
+
+        control = exchange(C.at[:, 0].set(0.))
+        U, _, extra, _, peak, _ = exchange(trace)
+        self.assertLess(peak, 1.)
+        assert_array_equal(peak, control[4])
+        assert_array_equal(extra.cold[:, 1], control[2].cold[:, 1])
+        assert_array_equal(extra.cold[:, 0], 0.)
+        assert_allclose(U[0, 3]/trace[:, 0, 0].sum(), 1., rtol=1.e-14)
+
     def test_reject_ambiguous_streams_and_energy_sources(self):
         gas = Clouds(0., 0., Sizes([100., 10.], [.5, .5]), 1.)
         with self.assertRaisesRegex(ValueError, "zero launch weights"):

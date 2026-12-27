@@ -99,6 +99,12 @@ class WakeStressTests(unittest.TestCase):
         w = rh.Wind(np.linspace(0., 2.e18, 6), 1.e18, rh.hydrogen(), mode="cie", medium=model)
         self.assertIsNone(w.initial(1., 1.e5).medium.axial)
 
+    def test_displacement_requires_isotropic_support(self):
+        clouds = Clouds(0., 2.e6, 1.e29, 7.e11)
+        with self.assertRaisesRegex(ValueError, "isotropic"):
+            rh.Medium(clouds=clouds, displacement=rh.Displacement(1.e25),
+                      stress=rh.WakeStress(.8, 1.), turbulence=Cascade(separate_wakes=True))
+
     def test_moving_tube_with_gravity_ions_grains_and_flux_memory(self):
         R = 3.e18  # cm
         net = plasma()
@@ -110,7 +116,7 @@ class WakeStressTests(unittest.TestCase):
         eddies = Cascade(.1, R/10, mixing=.3, separate_wakes=True, flux_memory=True)
         model = rh.Medium(clouds=Clouds(1.e18, 2.e6, 1.e29, 7.e11),
                           turbulence=eddies, wake=Wake(), stress=rh.WakeStress(.8, 1.),
-                          dust=grains, ambient_dust=.5)
+                          dust=grains, ambient_dust=.5, response=1./3.)
         wind = rh.Wind(np.linspace(0., 2*R, 11), R, net, medium=model, mode="nei",
                        mass=1.e19, power=1.e34, photons=1.e42, tube=4, geometry=Flared(R, R, 1.),
                        material_face=5, material_cells=1, potential=lambda r: -8.e12/(1.+r/R))

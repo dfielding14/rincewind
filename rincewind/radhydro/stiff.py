@@ -1,4 +1,4 @@
-"""First-order implicit NEI at fixed diffuse volume and fixed cloud pressure."""
+"""First-order implicit NEI with pressure balance or a finite cloud response."""
 
 import jax
 import jax.numpy as jnp
@@ -7,7 +7,7 @@ from .. import cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, exchange, internal, irradiance, matter, reactions
+from . import charge, exchange, internal, irradiance, matter, occupied, reactions, response
 
 
 def weights(mass, model):
@@ -54,7 +54,7 @@ def _slope(net, i, ne, y):
     return jnp.maximum(0., slope)
 
 
-def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
+def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None):
     """Close the charge, thermal energy and photon equations at the end of dt.
 
     Each sweep uses the trial populations, electron density, T and cloud radii.
@@ -77,21 +77,42 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     weight = weights(a.mass, model).ravel()
     incident = jnp.concatenate((flux[:, None], extra.flux), 1).reshape(len(m), -1)
 
-    if model.internal is not None:
+    if rate is not None:
+        cv = K_B/(GAMMA-1.)*(1.+(GAMMA-1.)*rate.fraction)
+    elif model.internal is not None:
         k = internal.phase(extra.cloud_K).ravel()/safe
         cp = GAMMA/(GAMMA-1.)
         confining = a.pressure.ravel() + a.density.ravel()*(GAMMA-1.)*k
         bound = cloud_internal.lower(k, cp*confining/a.density.ravel())
 
+    if model.displacement:
+        # a.heat can include deferred launch or interface energy.
+        # Recover the original heat and enthalpy from the initial pressures.
+        base = (cv/K_B)*a.pressure.ravel()/a.density.ravel()
+        h0 = (a.pressure[:, :1]/(occupied.BETA*a.density)).ravel()
+        lower_h = None if model.internal is None else bound
+        if model.turbulence is not None:
+            motions = internal.support(extra, a.mass).ravel()/safe
+            h0 = (a.pressure/(occupied.BETA*a.density)).ravel()+GAMMA*motions
+            lower_h = cloud_internal.lower(motions, h0)
+
     def trial(x, light):
         y = x[:, :-1]/scale
         T = T0*jnp.exp(x[:, -1])
         theta = K_B*T*(y @ particles)
-        if model.internal is None:
-            local = a.pressure.ravel()/theta
+        if model.displacement:
+            ratio, h = occupied.trial(a.mass, h0, theta/occupied.BETA, lower_h)
+            expansion, mean = occupied.factors(ratio)
+            rho = a.density.ravel()*ratio*h0/h
         else:
-            local = cp*confining/cloud_internal.equilibrium(cp*theta, bound)
-        rho = jnp.where(cold, local, a.density.ravel())
+            if rate is not None:
+                ratio = response.trial(rate, a, theta/(GAMMA-1.))[2]
+                local = a.density.ravel()/ratio
+            elif model.internal is None:
+                local = a.pressure.ravel()/theta
+            else:
+                local = cp*confining/cloud_internal.equilibrium(cp*theta, bound)
+            rho = jnp.where(cold, local, a.density.ravel())
         ne = rho*(y @ net.electrons)
         b = a._replace(density=rho.reshape(a.mass.shape),
                        pressure=(rho*theta).reshape(a.mass.shape))
@@ -127,7 +148,17 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
         heat = (a.heat.ravel()+radiant)/safe - (z-x0) @ net.binding
         target = cv*T*(z @ particles)
         capacity = target
-        if model.internal is not None:
+        if model.displacement:
+            thermal = (K_B/occupied.BETA)*T*(z @ particles)
+            h = thermal if lower_h is None else cloud_internal.equilibrium(thermal, expansion*lower_h)
+            target = base+(h-expansion*h0)/mean
+            capacity = thermal/(mean*(GAMMA-(GAMMA-1.)*thermal/h))
+            balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
+        elif rate is not None:
+            thermal = K_B/(GAMMA-1.)*T*(z @ particles)
+            target, capacity, _ = response.trial(rate, a, thermal)
+            balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
+        elif model.internal is not None:
             thermal = target
             heat += GAMMA*k
             target = cloud_internal.equilibrium(thermal, bound)
