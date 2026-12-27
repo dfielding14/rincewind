@@ -65,8 +65,9 @@ class Sizes:
     def __post_init__(self):
         for name in ("masses", "weights"):
             values = np.asarray(getattr(self, name), float)
-            if values.ndim != 1 or not values.size or not np.all((values > 0) & np.isfinite(values)):
-                raise ValueError(f"Cloud {name} must be a vector of finite positive numbers")
+            valid = values > 0 if name == "masses" else values >= 0
+            if values.ndim != 1 or not values.size or not np.all(valid & np.isfinite(values)):
+                raise ValueError("Require finite positive cloud masses and nonnegative weights")
             object.__setattr__(self, name, tuple(values.tolist()))
         if len(self.masses) != len(self.weights) or abs(sum(self.weights)-1.) > 1.e-12:
             raise ValueError("Supply one mass fraction per class, summing to one")
@@ -158,18 +159,26 @@ class Clouds:
                 raise ValueError(f"Cloud {kind} must be a built-in name or a callable")
         if self.law is fb22:
             object.__setattr__(self, "law", "fb22")
-        if isinstance(self.mass, Sizes) and self.population != "fixed":
-            raise ValueError("Launch size classes require population='fixed'")
+        if self.sectional:
+            if not isinstance(self.mass, Sizes) or np.any(np.diff(self.mass.masses) <= 0.):
+                raise ValueError("A sectional population needs strictly increasing Sizes.masses")
+        elif isinstance(self.mass, Sizes) and self.population != "fixed":
+            raise ValueError("Launch size classes require 'fixed' or a sectional population")
         if isinstance(self.mass, Sizes) and self.mass.annuli is not None:
             if any(a < self.launch_inner or b > self.launch_outer for a, b in self.mass.annuli):
                 raise ValueError("Class annuli must lie within launch_inner and launch_outer")
+
+    @property
+    def sectional(self):
+        return getattr(self.population, "sectional", False)
 
     def classes(self):
         """Scalar-mass models for individual launch classes, in output order."""
         if not isinstance(self.mass, Sizes):
             return (self,)
         annuli = self.mass.annuli or ((self.launch_inner, self.launch_outer),)*len(self.mass.masses)
-        return tuple(replace(self, mass=m, mdot=self.mdot*w, launch_inner=a, launch_outer=b)
+        return tuple(replace(self, mass=m, mdot=self.mdot*w, launch_inner=a, launch_outer=b,
+                             population="fixed")
                      for m, w, (a, b) in zip(self.mass.masses, self.mass.weights, annuli))
 
     def metadata(self, *, checkpoint=False):
@@ -282,21 +291,29 @@ class Local(NamedTuple):
     volume: jax.Array | None
     position: jax.Array | None
     time: jax.Array | None
+    temperature: jax.Array
+    sigma: jax.Array
+    inv_cold: jax.Array | None
+    passive_hot: jax.Array | None
+    passive_cold: jax.Array | None
 
 
-def local(q, C, model, cooling, *, volume=None, position=None, time=None):
-    """Pressure-equilibrium geometry. Empty shells have finite placeholder radii."""
+def local(q, C, model, cooling, *, volume=None, position=None, time=None,
+          temperature=None, fields=None):
+    """Pressure-confined spheres. Optional fields(s) supplies inverse times or rms speed."""
     if isinstance(model.mass, Sizes):
-        raise ValueError("Use model.classes() and the corresponding cold_classes entry for local geometry")
-    if C.shape != (len(q), 5):
+        if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
+            raise ValueError("Supply cold_classes with shape (class, shell, 5) for a size spectrum")
+    elif C.shape[:-1] != (len(q),) or C.shape[-1] < 5:
         raise ValueError("Supply one (shell, 5) state per scalar cloud mass")
     rho, v, pressure = q[:, :3].T
-    M, momentum, _, wind, N = C.T
+    M, momentum, _, wind, N = jnp.moveaxis(C[..., :5], -1, 0)
     present = (M > 0) & (N > 0) & (pressure > 0) & (rho > 0)
+    T = model.temperature if temperature is None else jnp.where(present, temperature, model.temperature)
     # Use finite placeholder geometry for empty shells.
     safe = jnp.where(present, M, 1.)
     mass = safe / jnp.where(present, N, 1.)
-    rho_cl = jnp.where(present, pressure/model.temperature, 1.)
+    rho_cl = jnp.where(present, pressure/T, 1.)
     chi = rho_cl / jnp.where(present, rho, 1.)
     root_chi = jnp.sqrt(chi)
     radius = jnp.cbrt((3/(4*jnp.pi))*mass/rho_cl)
@@ -311,16 +328,28 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None):
     # The internal-energy cooling time (Eq. 16) has rho_mix/Tmix = rho/T_cl.
     inv_cool = jnp.zeros_like(speed)
     if cooling is not None:
-        Tmix = model.temperature*root_chi
+        Tmix = T*root_chi
         inv_cool = jnp.where(active & (Tmix > cooling.cutoff*(1.+TEMPERATURE_RTOL)),
-                             (GAMMA-1)*rho*cooling.rate_at(Tmix)/model.temperature, 0.)
+                             (GAMMA-1)*rho*cooling.rate_at(Tmix)/T, 0.)
     tcool = jnp.where(inv_cool > 0., 1./jnp.where(inv_cool > 0., inv_cool, 1.), jnp.inf)
     inv_mix = model.f_turb*crossing
     xi = jnp.where(inv_mix > 0., inv_cool/jnp.where(inv_mix > 0., inv_mix, 1.), 0.)
     zh = q[:, 3] if q.shape[1] > 3 else jnp.zeros_like(v)
-    return Local(M, N, mass, rho, pressure, v, momentum/safe, zh, wind/safe,
-                 radius, chi, slip, tcc, tcool, xi, inv_cool, inv_mix, drag,
-                 present, active, volume, position, time)
+    s = Local(M, N, mass, rho, pressure, v, momentum/safe, zh, wind/safe,
+              radius, chi, slip, tcc, tcool, xi, inv_cool, inv_mix, drag,
+              present, active, volume, position, time, jnp.broadcast_to(T, M.shape),
+              jnp.zeros_like(M), None, q[:, 4:] if q.shape[1] > 4 else None,
+              C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None)
+    if fields is None:
+        return s
+    supplied = fields(s)
+    if set(supplied) - {"sigma", "inv_cool", "inv_mix", "inv_cold"}:
+        raise ValueError("Cloud fields must supply sigma, inv_cool, inv_mix or inv_cold")
+    s = s._replace(**{key: _checked(jnp.broadcast_to(value, M.shape), active)
+                      for key, value in supplied.items()})
+    tcool = jnp.where(s.inv_cool > 0., 1./jnp.where(s.inv_cool > 0., s.inv_cool, 1.), jnp.inf)
+    xi = jnp.where(s.inv_mix > 0., s.inv_cool/jnp.where(s.inv_mix > 0., s.inv_mix, 1.), 0.)
+    return s._replace(tcool=tcool, xi=xi)
 
 
 def fb22(s, model, cooling):
@@ -346,6 +375,16 @@ def _checked(value, mask, slip=None):
 
 
 def _rates(s, model, cooling):
+    if (isinstance(model.mass, Sizes) and callable(model.law)
+            and type(model.law) not in _registry("law").values()):
+        # User laws may depend on the injected mass and rate of each bin.
+        def evaluate(i, m):
+            row = s._replace(passive_hot=None)
+            row = jax.tree.map(lambda a: a[i] if jnp.ndim(a) >= 2 else a, row)
+            row = row._replace(passive_hot=s.passive_hot)
+            return _rates(row, m, cooling)
+        rows = [evaluate(i, m) for i, m in enumerate(model.classes())]
+        return jax.tree.map(lambda *x: jnp.stack(x), *rows)
     if isinstance(model.law, str):
         g, l, d = fb22(s, model, cooling)
     else:
@@ -366,25 +405,18 @@ def rates(q, C, model, cooling, **geometry):
     outputs have a leading class axis. Optional volume, position and time
     supply the mesh and clock to a custom law.
     """
-    if isinstance(model.mass, Sizes):
-        classes = model.classes()
-        if C.shape != (len(classes), len(q), 5):
-            raise ValueError("Supply cold_classes with shape (class, shell, 5) for a size spectrum")
-        # FB22 depends on current M/N. User laws may also read the launch mass or rate.
-        if model.law == "fb22":
-            return jax.vmap(lambda c: rates(q, c, classes[0], cooling, **geometry))(C)
-        rows = [rates(q, c, m, cooling, **geometry) for c, m in zip(C, classes)]
-        return jax.tree.map(lambda *x: jnp.stack(x), *rows)
     return _rates(local(q, C, model, cooling, **geometry), model, cooling)
 
 
 def coupled_rates(q, C, model, cooling, **geometry):
     """Evaluate both mass exchange and count changes with the same geometry."""
-    if isinstance(model.mass, Sizes):
-        zero = jnp.zeros_like(C[..., 0])
-        return rates(q, C, model, cooling, **geometry), Counts(zero, zero, zero)
     s = local(q, C, model, cooling, **geometry)
-    if isinstance(model.population, str):
+    if model.sectional:
+        from .kinetic import hazards
+        split, partner = hazards(s, model, cooling)
+        merge = partner.sum(1)
+        counts = Counts(split*s.N, .5*merge*s.N, split+merge)
+    elif isinstance(model.population, str):
         zero = jnp.zeros_like(s.M)
         counts = Counts(zero, zero, zero)
     else:

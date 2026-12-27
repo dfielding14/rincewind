@@ -1,0 +1,353 @@
+"""Local, geometry-independent hot–cold transfers in any consistent units."""
+
+from dataclasses import replace
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from . import cold_flow, kinetic
+from .clouds import Sizes, TEMPERATURE_RTOL, coupled_rates, local
+from .physics import GAMMA
+from .riemann import primitive
+
+CP = GAMMA/(GAMMA-1)
+
+
+class Ledger(NamedTuple):
+    """Integrated gross transfers. Losses are positive, impulses signed."""
+
+    hot: jax.Array
+    grow: jax.Array
+    loss: jax.Array
+    drag: jax.Array
+    radiation: jax.Array
+    radius: jax.Array
+    hstar: jax.Array
+    cstar: jax.Array
+    remnant: jax.Array
+    fragment: jax.Array
+    coagulate: jax.Array
+    collision_loss: jax.Array
+    projection_loss: jax.Array
+    dropout: jax.Array
+    wake_energy: jax.Array
+    KL: jax.Array | None
+
+
+def _sum_classes(y):
+    """Sum a scalar shell field over its optional leading class axis."""
+    return y.sum(0) if y.ndim == 2 else y
+
+
+def _launch_mass(model):
+    if isinstance(model.mass, Sizes):
+        return jnp.asarray(model.mass.masses)[:, None]
+    return model.mass
+
+
+def frequency(q, Mh, C, r, hc, counts=None):
+    """Bound gross changes in mass and number, slip damping and hot heating."""
+    slip = q[:, 1] - cold_flow.velocity(C)
+    Mc = jnp.where(C[..., 0] > 0., C[..., 0], 1.)
+    inertia = r.grow+r.loss + abs(r.drag)/jnp.where(slip != 0., abs(slip), 1.)
+    e = q[:, 2]/((GAMMA-1)*q[:, 0])
+    heat = r.loss*(hc + .5*slip**2) + r.drag*slip
+    freq = jnp.maximum(_sum_classes(inertia)/Mh + inertia/Mc, _sum_classes(GAMMA*r.grow+heat/e)/Mh)
+    if counts is not None:
+        number = (counts.fragment+counts.coagulate)/jnp.where(C[..., 4] > 0., C[..., 4], 1.)
+        freq = jnp.maximum(freq, jnp.maximum(number, counts.frequency))
+    return freq.max()
+
+
+def change_number(C, dt, counts, model):
+    """Apply the gross changes to N with the already updated cold mass."""
+    add, remove = dt*counts.fragment, dt*counts.coagulate
+    if hasattr(model.population, "limit_fragment"):
+        # Mergers in the same update make room for breakup at the mass cutoff.
+        remaining = jnp.maximum(C[:, 4] - remove, 0.)
+        limited = model.population.limit_fragment(add, C[:, 0], remaining, model)
+        add = jnp.where((0. <= limited) & (limited <= add), limited, jnp.nan)
+    return C.at[..., 4].add(add-remove), add, remove
+
+
+def _condensation(Mh, Th, Tc, hh, slip, predicted, transfer):
+    """Limit pure growth and integrate hot donor enthalpy (docs/cloud-events.md)."""
+    g, l, d = predicted  # Initial rates times dt/2
+    G, L, D = transfer   # Midpoint rates times dt
+    # Recovering comoving velocities can introduce roundoff in stripping and
+    # drag. Require negligible heating at both stages and keep all fluxes.
+    heat = (2*l+L)*(Tc + slip**2) + (2*abs(d)+abs(D))*abs(slip)
+    pure = _sum_classes(heat) <= TEMPERATURE_RTOL * _sum_classes(2*g+G)*Tc
+    # Crossing the switch in the predictor would erase the entire transfer.
+    # Include the equality tolerance on Tc and the mixed cooling threshold.
+    stopped = (_sum_classes(G) == 0.) & (hh <= CP*Tc*(1.+4*TEMPERATURE_RTOL))
+    trial = jnp.where(stopped, 2*g, G)
+    # Th scales as Mh^(gamma-1). For gamma=5/3 factor 1-(Tc/Th)^(3/2)
+    # to keep small temperature differences accurate.
+    t = jnp.maximum(Th, Tc)
+    r = jnp.sqrt(Tc/t)
+    limit = Mh*((t-Tc)/t)*(1.+r+r*r)/(1.+r)
+    if G.ndim == 2:
+        # Share the available donor mass in proportion to the requested growth.
+        total = _sum_classes(trial)
+        limit = trial*(jnp.minimum(total, limit)/jnp.where(total > 0., total, 1.))
+    G = jnp.where(pure, jnp.minimum(trial, limit), G)
+    # Mean donor enthalpy = Th/(gamma-1) * (1-s^5)/(1-s^3).
+    # Cancel 1-s analytically so zero (or tiny) G needs no special case.
+    remain = 1.-_sum_classes(G)/Mh
+    s = jnp.cbrt(remain)
+    mean = Th/(GAMMA-1) * (1. + remain*(1.+s)/(1.+s+s*s))
+    return G, jnp.where(pure, jnp.maximum(mean, CP*Tc), hh)
+
+
+def _thermal_cost(Tc, hh, slip, G, L, D, hc, wake):
+    """Decrease in hot thermal energy above the cloud temperature."""
+    incoming = Tc if hc is None else hc-Tc/(GAMMA-1)
+    cost = G*(hh-Tc/(GAMMA-1)) - L*(incoming+.5*slip**2) - D*slip
+    if wake is not None:
+        cost += wake.fraction*jnp.maximum((D+.5*L*slip)*slip, 0.)
+    return _sum_classes(cost)
+
+
+def _mixed_stop(excess, Tc, hh, Mh, Mc, vh, vc, G, L, D, hc, wake):
+    """Find the fraction of mixed exchange that leaves the gas at Tc."""
+    def cost(f):
+        _, _, hot, cold = _donors(Mh, Mc, f*G, f*L, f*D, vh, vc, 0., 0.)
+        return f*_thermal_cost(Tc, hh, hot-cold, G, L, D, hc, wake)
+
+    stop = (excess > 0.) & (cost(1.) > excess+64*jnp.finfo(Mh.dtype).eps*Mh*Tc)
+
+    def limit():
+        # A fraction 2^-36 of a substep is below the temperature tolerance.
+        def bisect(i, f):
+            trial = f + 2.**(-1-i)
+            return jnp.where(cost(trial) > excess, f, trial)
+
+        f = jax.lax.fori_loop(0, 36, bisect, jnp.zeros_like(Mh))
+        f = jnp.where(stop, f, 1.)
+        return f*G, f*L, f*D
+
+    return jax.lax.cond(stop.any(), limit, lambda: (G, L, D))
+
+
+def _donors(Mh, Mc, G, L, D, vh, vc, zh, zc):
+    """Solve the momentum and tracer exchange for one shared hot donor per shell.
+
+    For either phase v* = v + (delta P - v delta M)/a, with
+    a = M' + sqrt(M M'). This yields delta K = v* delta P - v*² delta M/2.
+    Eliminate the cold v* from delta P_i = G_i vh* - L_i vc_i* + D_i.
+    """
+    dm = G-L
+    hot = Mh-_sum_classes(dm)
+    ah = hot + jnp.sqrt(Mh)*jnp.sqrt(hot)
+    ac = (Mc+dm) + jnp.sqrt(Mc)*jnp.sqrt(Mc+dm)
+    factor = 1./(1.+L/ac)
+    denominator = ah + _sum_classes(factor*G)
+
+    def transfer(h, c, impulse):
+        recoil = factor*(L*(1.-dm/ac)*(h-c) + impulse)
+        hstar = h - _sum_classes(recoil)/denominator
+        cstar = c + (G*(hstar-c) + impulse)/(ac+L)
+        return G*hstar - L*cstar + impulse, hstar, cstar
+
+    dp, hstar, cstar = transfer(vh, vc, D)
+    dw, _, _ = transfer(zh, zc, 0.)
+    return dp, dw, hstar, cstar
+
+
+def _gas(U, volume, phi, KL):
+    if KL is not None:
+        U = U.at[:, 2].add(-KL[:, 0])
+    u = U/volume[:, None]
+    gas = u[:, :3].at[:, 2].add(-u[:, 0]*phi)
+    return jnp.column_stack((primitive(gas, GAMMA), u[:, 3:]/u[:, :1]))
+
+
+def cloud_temperature(C, phi, model):
+    """Cloud P/rho [erg/g] from enthalpy, with a placeholder for empty bins."""
+    M = C[..., 0]
+    h = C[..., 2]/jnp.where(M > 0., M, 1.) - phi - .5*cold_flow.velocity(C)**2
+    return jnp.where(M > 0., h/CP, model.temperature)
+
+
+def _fields(fields, mass, KL, wake):
+    if KL is None:
+        if wake is not None:
+            raise ValueError("A wake requires hot eddy energy and its length moment")
+        return fields
+    k = KL[:, 0]/mass
+    length = KL[:, 1]/jnp.where(KL[:, 0] > 0., KL[:, 0], 1.)
+
+    def supplied(s):
+        values = dict(sigma=jnp.sqrt(2.*k))
+        if fields is not None:
+            values.update(fields(s))
+        if wake is not None:
+            values["inv_mix"] = wake.mixing(s.radius, values.get("inv_mix", s.inv_mix), k, length)
+        return values
+    return supplied
+
+
+def _eddies(KL, wake, M, G, L, D, slip, radius):
+    """Deposit wake power, returning the unresolved energy lost to condensation."""
+    zero = jnp.zeros_like(G)
+    if KL is None:
+        return None, zero, zero
+    if wake is None:
+        source, stored = jnp.zeros_like(KL), zero
+    else:
+        deposit = wake.source(radius, slip, L, D)
+        source = deposit.sum(0) if G.ndim == 2 else deposit
+        stored = deposit[..., 0]
+    # Shed and deposit half, condense at that concentration, then add the rest.
+    donor = (KL+.5*source)/(M+.5*_sum_classes(L))[:, None]
+    return KL+source-_sum_classes(G)[:, None]*donor, G*donor[:, 0], stored
+
+
+def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake):
+    """Midpoint gross exchange of momentum, enthalpy and passive inventories."""
+    rho, vh, p, zh = q[:, :4].T
+    Mh, Mc = U[:, 0], C[..., 0]
+    safe = jnp.where(Mc > 0., Mc, 1.)
+    vc, zc = C[..., 1]/safe, C[..., 3]/safe
+    slip = vh-vc
+    variable = geom["temperature"] is not None
+    T = jnp.where(Mc > 0., geom["temperature"], model.temperature) if variable else model.temperature
+    hc = CP*T
+    stream = replace(model, population="fixed") if model.sectional else model
+
+    def rates(q, C, t, M, eddies):
+        return coupled_rates(q, C, stream, cooling, time=t, **geom,
+                             fields=_fields(fields, M, eddies, wake))
+
+    # Predict the pressure, velocities and masses used by the midpoint rates.
+    r, counts = rates(q, C, time, Mh, KL)
+    freq = frequency(q, Mh, C, r, hc, counts)
+    g, l, d = (.5*dt*value for value in r[:3])
+    predicted = g, l, d
+    # A higher cooling cutoff can switch off growth before reaching Tc.
+    growth = callable(model.law) or (cooling is not None and model.f_cool > 0. and model.f_turb > 0.)
+    equilibrate = (fields is not None or wake is not None or
+                   growth and (variable or cooling is None or T >= cooling.cutoff*(1.-TEMPERATURE_RTOL)))
+    if equilibrate:
+        # The hottest growing population reaches thermal equality first.
+        Tc = T
+        if variable and C.ndim == 3:
+            Tc = jnp.max(jnp.where(g > 0., T, 0.), axis=0)
+            Tc = jnp.where(Tc > 0., Tc, jnp.min(T, axis=0))
+        incoming = hc if variable else None
+        # Predict halfway to the estimated time of reaching Tc, so the
+        # temperature switch cannot erase both transfers at the midpoint.
+        excess = Mh*(p/rho-Tc)/(GAMMA-1)
+        available = jnp.maximum(excess-4*TEMPERATURE_RTOL*Mh*Tc/(GAMMA-1), 0.)
+        full = 2*_thermal_cost(Tc, CP*p/rho, slip, g, l, d, incoming, wake)
+        f = jnp.where(full > available, available/jnp.where(full > 0., full, 1.), 1.)
+        g, l, d = f*g, f*l, f*d
+    hm, cm = Mh+_sum_classes(l)-_sum_classes(g), Mc+g-l
+    vm = vc+(g*slip+d)/safe
+    km, _, stored = _eddies(KL, wake, Mh, g, l, d, slip, r.radius)
+    heat = l*(hc+.5*slip**2) - g*CP*p/rho + d*slip - stored
+    qm = jnp.column_stack((rho*(hm/Mh), vh-_sum_classes(l*slip+d)/Mh,
+                           p+(GAMMA-1)*_sum_classes(heat)/geom["volume"], zh-_sum_classes(l*(zh-zc))/Mh))
+    Cm = C.at[..., 0].set(cm).at[..., 1].set(cm*vm)
+    Cm = Cm.at[..., 3].set(cm*(zc+g*(zh-zc)/safe))
+    if U.shape[-1] > 4:
+        h, c = q[:, 4:], C[..., 5:]/safe[..., None]
+        dh = l[..., None]*(c-h)
+        qm = jnp.column_stack((qm, h+(dh.sum(0) if C.ndim == 3 else dh)/Mh[:, None]))
+        Cm = Cm.at[..., 5:].set(cm[..., None]*(c+(g/safe)[..., None]*(h-c)))
+    Cm, _, _ = change_number(Cm, .5*dt, counts, stream)
+    r, counts = rates(qm, Cm, time+.5*dt, hm, km)
+    peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, hc, counts))
+    G, L, D = (dt*value for value in r[:3])
+    hh = CP*qm[:, 2]/qm[:, 0]
+    if equilibrate:
+        # FB22 with stripping or drag cannot have pure growth.
+        if callable(model.law) or fields is not None or wake is not None or not (model.f_mix or model.c_drag):
+            G, hh = _condensation(Mh, p/rho, Tc, hh, slip, predicted, (G, L, D))
+        G, L, D = _mixed_stop(excess, Tc, hh, Mh, safe, vh, vc, G, L, D, incoming, wake)
+    dm = G-L
+
+    dp, dw, hstar, cstar = _donors(Mh, safe, G, L, D, vh, vc, zh, zc)
+    de = cstar*dp + (hc+phi-.5*cstar**2)*dm
+    KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
+    radiation = G*(hh - hc + .5*(hstar-cstar)**2)+dropout
+    delta = jnp.stack((dm, dp, de, dw), axis=-1)
+    C = C.at[..., :4].add(delta)
+    C, added, removed = change_number(C, dt, counts, stream)
+    hot = (-delta).at[..., 2].add(-radiation)
+    if U.shape[-1] > 4:
+        change = jax.vmap(lambda h, c: _donors(Mh, safe, G, L, D, vh, vc, h, c)[1],
+                          in_axes=-1, out_axes=-1)(h, c)
+        C = C.at[..., 5:].add(change)
+        hot = jnp.concatenate((hot, -change), axis=-1)
+
+    # Return the remnant and its tracer, momentum and energy before removing N.
+    mass = model.mass.masses[0] if model.sectional else _launch_mass(model)
+    destroyed = (C[..., 4] > 0.) & (C[..., 0] <= model.destroy_fraction*mass*C[..., 4])
+    # Far down an upwind tail, floating-point underflow can erase the count
+    # first. Return any residual cloud mass too small to change the gas mass.
+    tiny = .25*jnp.finfo(Mh.dtype).eps*Mh
+    destroyed |= (C[..., 4] == 0.) & (C[..., 0] >= 0.) & (C[..., 0] < tiny)
+    remnant = jnp.where(destroyed[..., None], C, 0.)
+    hot += jnp.concatenate((remnant[..., :4], remnant[..., 5:]), axis=-1)
+    if C.ndim == 3:
+        hot = hot.sum(0)
+    zero = jnp.zeros_like(Mh)
+    ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
+                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL)
+    return U+hot, C-remnant, ledger, peak
+
+
+def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, time=0.,
+                    temperature=None, fields=None, KL=None, wake=None):
+    """Inverse timestep [s⁻¹]. Resolve gross transfer, slip damping and parent depletion."""
+    q = _gas(U, volume, phi, KL)
+    r, counts = coupled_rates(q, C, model, cooling, time=time, volume=volume, position=position,
+                              temperature=temperature, fields=_fields(fields, U[:, 0], KL, wake))
+    T = model.temperature if temperature is None else temperature
+    return frequency(q, U[:, 0], C, r, CP*T, counts)
+
+
+def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
+                   temperature=None, fields=None, KL=None, wake=None):
+    """Advance local hot–cold transfer and optional binary splits and mergers.
+
+    U[:, :4] holds gas mass, momentum, total energy including potential, and
+    wind mass. C[..., :5] holds the cloud counterparts incl. enthalpy, then
+    number. Append matching extensive passive inventories to both arrays.
+    KL stores turbulent energy (included in U) and its length moment.
+
+    The default cold enthalpy per mass is CP*model.temperature. Supply
+    temperature = cloud_temperature(C, phi, model) for variable enthalpy.
+    fields(local) may override inverse cooling/mixing times and rms speed.
+
+    Return gas, cold, Ledger and peak fractional change. Reject if peak
+    exceeds model.step_fraction or the new states are unphysical.
+    """
+    if U.shape[-1] != C.shape[-1]-1:
+        raise ValueError("Supply matching hot and cold passive columns")
+    q = _gas(U, volume, phi, KL)
+    geom = dict(volume=volume, position=position, temperature=temperature)
+    if not model.sectional:
+        return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake)
+
+    def evolve(c, q, mass, eddies, start):
+        def states(c, elapsed):
+            T = None if temperature is None else cloud_temperature(c, phi, model)
+            return local(q, c, model, cooling, volume=volume, position=position,
+                         time=start+elapsed, temperature=T, fields=_fields(fields, mass, eddies, wake))
+        return kinetic.advance(c, .5*dt, model, cooling, states)
+
+    C, before, left = evolve(C, q, U[:, 0], KL, time)
+    if temperature is not None:
+        geom["temperature"] = cloud_temperature(C, phi, model)
+    gas, C, ledger, peak = _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake)
+    C, loss = kinetic.rebin(C, model)
+    q = _gas(gas, volume, phi, ledger.KL)
+    C, after, right = evolve(C, q, gas[:, 0], ledger.KL, time+.5*dt)
+    events = jax.tree.map(lambda a, b: a+b, before, after)
+    ledger = ledger._replace(fragment=events.fragment, coagulate=events.coagulate,
+                             collision_loss=events.collision_loss, projection_loss=events.projection_loss+loss)
+    return gas, C, ledger, jnp.maximum(peak, 2.*jnp.maximum(left, right))
