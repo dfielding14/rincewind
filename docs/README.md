@@ -23,6 +23,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
 | How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
+| How closely do we recover the self-ionizing winds of Sarkar et al.? | [Wind temperatures and oxygen columns](sarkar.md) |
 | Which ions form in an existing simulation? | [Radiation and ionization in saved winds](radiation.md) |
 | How much absorbed light returns to the aperture? | [Resonant scattering and fluorescence](radiation-lines.md) |
 | What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |

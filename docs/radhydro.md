@@ -8,6 +8,8 @@ This solver uses **cgs units** and fixed shells by default. The [dimensionless b
 
 ## Start with hydrogen
 
+For a new checkout with the spherical solver use `git clone --branch physics/radiation https://github.com/dfielding14/rincewind.git`. If you already have the solver, keep your current checkout. Follow the [installation instructions](../README.md) in that directory.
+
 Run `python examples/ionizing_cluster.py` from the repository root. A 50 pc star cluster injects mass, thermal energy and photons into gas initially at 8,000 K. At 0.5 Myr the peak speed is about 195 km/s and the peak temperature is $1.1\times10^6$ K. Try doubling the number of shells before interpreting the thin swept-up layer.
 
 ```python
@@ -43,6 +45,8 @@ Each call to `save` atomically replaces the named file. Use a separate path per 
 Set `self_light=False` in NEI or PIE to let wind photons escape without acting back on the flow. The emitting gas still loses their energy. When comparing the reaction times, hold the radiation sources, emission model and composition fixed between NEI and PIE. Check the change in stored ionization energy as well. NEI pays for this change from the gas energy. PIE records it separately. CIE also removes photoionization.
 
 [The wind experiment of Sarkar, Sternberg & Gnat (2022)](https://doi.org/10.3847/1538-4357/ac9835) uses a 200 pc star-forming region, ten elements and evolving stellar inputs. Compare NEI, PIE and both with wind light. Their [public code and tables](https://gitlab.com/kartickchsarkar/pluto-neq-radiation) have ionization and recombination rates and stellar histories. The photoionized equilibrium routine in the [2021 release](https://gitlab.com/kartickchsarkar/pluto-neq-radiation/-/blob/d91d76b4a11453e2d781ff25670aef29c702631c/MINEq/comp_equil.c) treats an Auger absorption as a single ionization. To reproduce that choice, add `sigma2` to `sigma` before omitting `sigma2` in the PIE comparison. By default Rincewind uses the same branching in PIE and NEI.
+
+See the [six winds and their oxygen columns](sarkar.md) for the numerical comparison and the two equilibrium cooling controls.
 
 ## Density, gravity and the source
 
@@ -135,6 +139,8 @@ Neutral gas absorbs light that would otherwise ionize it. The resulting feedback
 **A converged radiation field can still give the wrong spectrum.** Check the optical depth of each cell where the lines form. With the input objects and state from a run, the following gives the radial optical depth of the gas in every group.
 
 ```python
+import numpy as np
+
 net = wind.inputs.plasma
 grid = wind.grid(gas)
 number = gas.ions * net.weight / grid.volume[:, None]
@@ -142,6 +148,21 @@ tau = (number @ net.sigma) * np.diff(grid.edge)[:, None]
 ```
 
 In a cold shell, compare the thickness of the emitting ionized layer with the cell width. If most recombinations occur in one cell, refine the gas across that layer and check the line luminosities, even if the shock radius and the absorbed photon count are stable.
+
+For a quick check, count the cells contributing to hydrogen recombinations on the cool side of the material surface in the cluster example. The effective count is one when a single cell supplies all the light. It is $N$ when $N$ cells contribute equally. Choose a separate region and weights for each observable.
+
+```python
+q = wind.profile(gas)
+T = np.asarray(q["temperature"])
+alpha = np.interp(np.log10(T), net.logT, net.alpha[:, 1])  # H II captures per electron
+rate = np.asarray(grid.volume * q["ne"] * number[:, 1] * alpha)
+shell = (q["radius"] > gas.contact_radius) & (T < 3e4) & (q["velocity"] > 0.)
+w = rate[np.asarray(shell)]
+if w.sum() > 0.:
+    print("Effective cells", w.sum()**2 / (w @ w))
+```
+
+This weights all hydrogen recombinations. To check a line, include its emission coefficient and the fraction that reaches the observed aperture and velocity bin. Repeat the launch on a finer grid to check the history of the gas before the layer formed.
 
 ### Light travel time
 
@@ -154,6 +175,12 @@ When a gas face moves, the solver first redistributes the stored photons over th
 A single count cannot resolve a short pulse within a long chord. Some light can arrive early and some late. In coarse cells a bright ionization front can even run ahead of the causal limit. Shorter steps alone do not fix this. For sharp events reduce shell width and set `max_step` [s] near a cell light-crossing time. If an opaque layer moves, uniform redistribution can also leak light into its shadow. Resolve the absorption length and compare arrival times and transmission across grids.
 
 This option delays photons **within the gas**. When comparing rapidly variable emission with one exposure, separately account for the travel time **from each emitting parcel to the observer**. With $z$ increasing toward us, gas at depth $z$ appears at age $t_{\rm center}+z/c$ when the center appears at age $t_{\rm center}$. A snapshot intensity uses the same age everywhere.
+
+### Can the chemistry keep up?
+
+In NEI the reaction step holds the post-hydro temperature and electron density fixed while it updates charges and iterates light. This is first order in time. `change` limits two quantities in the reaction step. One is the fractional change in thermal energy. The other is the absolute change in free electrons per nucleus. The latter can be small even as a rare metal ion changes rapidly. Halve `change` and `cfl` independently when testing a spectrum.
+
+For a numerical check, we let optically thin solar gas cool from five million to ten thousand kelvin at fixed density, with no light or gas motion. Interpret the time integral of each ion's density as its column per unit flow speed. With the [wind atomic rates](sarkar.md) and `change=0.002`, the columns of all oxygen stages were within 0.7% of an independent stiff integration. Reaching 1% on O VI and O VII **below 30,000 K alone** took `change=0.0005`. These values describe this test. An illuminated shock, an abrupt burst of light or a different rate table needs its own check.
 
 ## Read the results
 
