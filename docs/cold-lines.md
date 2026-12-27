@@ -114,6 +114,9 @@ hotter, the correction fades to zero over the last line interval.
 A separate CIE cooling curve bypasses the per-ion loss.
 Tables per mass density squared for cloud collisions and cooling-flow
 initial conditions retain the dilute approximation.
+Use [`Medium(capture_lines=True)`](parcel-cooling.md#when-do-collisions-limit-cooling)
+to include density-dependent line power in the time it takes mixed gas
+to cool back to the cloud temperature.
 
 The supplied references must describe **only these lines**, all below the
 first transported band edge. The code checks that enough power remains

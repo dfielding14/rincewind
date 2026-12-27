@@ -56,11 +56,42 @@ $$
 
 In `mode="nei"`, $b_i$ is the initial ionization energy and the table includes the change in binding along the equilibrium curve. Equilibrium modes omit this storage. `Medium(slip_heat=0.)` sets $\epsilon=0$. Try 1 to thermalize all the relative kinetic energy when estimating the return time. This changes the probabilities. The dynamical budget still pays for relative motion and binding energy only once.
 
-The table uses low-density losses at constant diffuse thermal pressure. It excludes incident light, collisional de-excitation, direct grain cooling, and charge exchange along the unresolved path. A temperature outside the rate table or a zero rate along the path can prevent return. The spectrum of the resulting interface luminosity is estimated at a single mixed temperature. Check the assumed cooling history before inferring a cloud mass from the light.
+By default the table uses low-density losses at constant diffuse thermal pressure. It excludes incident light, direct grain cooling, and charge exchange along the unresolved path. A temperature outside the rate table or a zero rate along the path can prevent return. The spectrum of the resulting interface luminosity is estimated at a single mixed temperature. Check the assumed cooling history before inferring a cloud mass from the light.
 
 Cooling power is linear in specific energy inside each interval. Integrating its reciprocal gives elapsed time. For identical trajectories the survival integral is analytic in each interval. For a distribution of durations we use two quadrature points in a logarithmic coordinate that resolves rapid escape. The fraction $q-p$ multiplies the thermal enthalpy contrast. It does not radiate a second share of the ion binding or slip energy.
 
 If a supplied cooling curve stops above the target temperature, a parcel may radiate down to the cutoff but cannot reach the cloud. If the starting energy is at or below the equilibrium energy at the target, the table describes no radiative descent. The model then assigns no return and no prompt loss. Check these cases against an evolving parcel.
+
+## When do collisions limit cooling?
+
+In a dense layer, a collision can remove an excitation before the ion emits a photon. To account for this in the return time and the fraction of heat radiated, supply [two- or three-level atoms](cold-lines.md#include-density-effects-during-evolution) and enable `capture_lines`. For an existing `Clouds` source with a `MixingParcel` law, use
+
+~~~python
+from rincewind import radhydro as rh
+
+net = rh.plasma(rates, emission, fine_structure=data)
+medium = rh.Medium(clouds=source, capture_lines=True)
+~~~
+
+Enable `cooling_path` or `partial_cooling` on the law. Supply per-ion cooling and keep H and He in the gas. The plasma's line table already changes the cooling of the resolved phases and the loss at the mixed temperature. The extra switch applies the same line balance along the entire unresolved cooling path. The model assumes line photons escape freely from this layer, even when [cloud interiors trap line radiation](line-trapping.md).
+
+At each temperature the [solver](../rincewind/radhydro/line_cooling.py) removes the reference line powers and tabulates coefficients of the steady level populations. Each population is a ratio of polynomials of degree at most two in $n_{\rm H}$ and $n_e$. The local pressure and gas abundances set these densities along each parcel's path. This retains metal depletion without adding a grid in pressure. Changes in atomic data or interpolation can shift the powers even in the dilute limit. The **ions** still follow collisional equilibrium. Test that assumption with the evolving parcel below.
+
+### A lower limit on the cooling time
+
+Try `python examples/line_cooling.py`. In this [example](../examples/line_cooling.py), only optically thin [C II] radiates. Hold H and He neutral and carbon singly ionized. For upward and downward collision rates $U,D$, spontaneous rate $A$ and line energy $E$, the radiated power per C⁺ is $EAU/(A+D+U)$. Its reciprocal separates exactly into
+
+$$
+\frac{1}{EU}+\frac{1+D/U}{EA}.
+$$
+
+The first term scales as $1/P$. The second depends only on temperature because $D/U=\tfrac12 \exp[E/(k_B T)]$. Multiply by the heat capacity per C⁺ and integrate over temperature. With one C⁺ and 500 He atoms per 5,000 H atoms, cooling from 240 to 80 K takes
+
+$$
+t_* \simeq 1417\,{\rm yr}\ \frac{10^5\,{\rm K\,cm^{-3}}}{P/k_B} + 653\,{\rm yr}.
+$$
+
+The **pressure-independent delay** equals the dilute time at $P/k_B=2.17\times10^5$ K cm⁻³. Increasing the pressure raises the [minimum column for growth](cloud-survival.md#when-can-compression-prevent-growth). Other coolants and changing charge states can remove this lower limit on time.
 
 ## Follow evolving charge states
 
