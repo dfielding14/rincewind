@@ -4,12 +4,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..physics import GAMMA
 
-def project_halo(halo, geometry, *, samples=32):
+
+def project_halo(halo, geometry, *, samples=32, thermalize=False):
     """Map spherical (rho, v_r, P) to initial gas in one circular lobe.
 
     The returned profile(z) averages density, axial momentum and thermal
-    pressure across the disk A(z). It drops unresolved kinetic energy.
+    pressure across the disk A(z). Unresolved kinetic energy is dropped
+    by default. Set thermalize=True to add it to the internal energy.
     The halo must cover the whole disk, including its rim. Once the side
     wall is closed to gas, this initial condition need not be steady.
     """
@@ -29,7 +32,11 @@ def project_halo(halo, geometry, *, samples=32):
         area = w*(edge/mu)**2/((1+edge)*mu)
         density = np.sum(area*rho, axis=-1)
         speed = np.sum(area*rho*v*mu, axis=-1)/density
-        return np.stack((density, speed, np.sum(area*p, axis=-1)), axis=-1)
+        pressure = np.sum(area*p, axis=-1)
+        if thermalize:
+            variance = (v*mu-speed[..., None])**2 + v*v*(1-mu)*(1+mu)
+            pressure += .5*(GAMMA-1)*np.sum(area*rho*variance, axis=-1)
+        return np.stack((density, speed, pressure), axis=-1)
 
     return profile
 

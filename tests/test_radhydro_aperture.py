@@ -7,6 +7,7 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from rincewind.geometry import Fluted
+from rincewind.physics import GAMMA
 from rincewind.radhydro import Wind, columns, hydrogen, intensity, project_halo
 from rincewind.radhydro.observing import CircularLobe, lengths
 
@@ -35,8 +36,28 @@ class Apertures(unittest.TestCase):
         assert_allclose(rho, np.log1p(b)/(b*z*z), rtol=1.e-14)
         assert_allclose(p, 4*fraction/(b*z**3), rtol=1.e-14)
         assert_allclose(disk(z[0]), [rho[0], v[0], p[0]])
+        hot = project_halo(sphere, shape, thermalize=True)(z)
+        assert_allclose(hot[:, 2]-p, .5*(GAMMA-1)*rho*(1.-v*v), rtol=1.e-14)
         with self.assertRaisesRegex(ValueError, "outside"):
             disk(29.)
+
+    def test_disk_reservoir_with_light(self):
+        R = 1.e19
+        def sphere(r):
+            d = 1.e-24*(R/r)**2
+            return np.stack((d, np.full_like(d, -1.e6), 6.e13*d), axis=-1)
+        shape = Fluted(R, .6, 2*R, .25*R)
+        disk = project_halo(sphere, shape)
+        z = R*np.linspace(.5, 4., 8)
+        wind = Wind(z, R, hydrogen([14., 22.]), reservoir=disk, geometry=shape,
+                    tube=4, photons=1.e49, material_face=3)
+        end = wind.advance(wind.initial_flow(disk), 1.e9)
+        rho, v, _ = disk(z[-1])
+        assert_allclose(end.boundary[1, 0], end.time*rho*v*shape.area(z[-1]), rtol=1.e-13)
+        assert_allclose(end.boundary.sum(axis=0), end.out, rtol=1.e-13)
+        assert_allclose(end.light_boundary[:3].sum(axis=0), end.photons[3], rtol=1.e-13)
+        res = wind.residuals(end)
+        assert_allclose(res["energy"]/end.initial[2], 0., atol=1.e-12)
 
     def test_oblique_cone(self):
         # Solve the wall equation x² + (y - z sin i)²/cos² i = k²z².
