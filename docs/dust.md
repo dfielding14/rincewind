@@ -47,7 +47,27 @@ The phase receives `force` [dyn] and total power `heat + work` [erg/s]. Infrared
 
 For linear drag by direct impacts on H and He with $n_{\rm He}/n_{\rm H}=0.1$, the stopping time of a sphere is approximately $\rho_s a/[1.2 n_{\rm H}m_{\rm H}(8 kT/\pi m_{\rm H})^{1/2}]$. A 0.1 μm silicate has a stopping time of 4 kyr in a bright $10^4$ K filament at $n_{\rm H}=100$ cm⁻³, comparable to densities [observed in M82](https://arxiv.org/abs/2310.00094). At $4.9\times10^6$ K and $n_{\rm H}=0.027$ cm⁻³, roughly the [soft X-ray component near 1 kpc](https://arxiv.org/abs/2006.08623) for unit filling factor, the stopping time is 0.7 Myr. A 1000 km/s flow crosses 1 kpc in 0.98 Myr.
 
-Large grains in rapidly accelerating hot gas can slip relative to the gas. The model omits [shock-driven erosion and drag](https://arxiv.org/abs/astro-ph/0605193), magnetic forces and separate grain velocities. [Cloud evolution](https://arxiv.org/abs/2403.03711) can change how long grains are exposed. Vary the injection site, phase and size resolution before inferring a surviving dust mass.
+Large grains in rapidly accelerating hot gas can slip relative to the gas. The wind solver omits magnetic forces and separate grain velocities. [Mixing around clouds](https://arxiv.org/pdf/2403.03711#page=22) can accelerate material gradually. The relative velocity of a cloud and the diffuse wind can greatly exceed the local grain–gas slip.
+
+### Test a prescribed slip
+
+The [drift diagnostics](../rincewind/dust/drift.py) let you estimate stopping and erosion times without changing the wind. For example, consider a 100 nm test grain of each material newly exposed to conditions typical of the hot gas in one southern M82 model at 1 kpc.
+
+~~~python
+from rincewind.dust import drift
+
+n, T, w = .0639, 4.66e6, 897.e5  # cm^-3, K, cm/s
+a = 1.e-5                         # cm
+ts = drift.stopping_time(a, model.density, n, T, w, nHe=n/12., ne=7*n/6.)
+rate = drift.sputtering(model, n, T, w, nHe=n/12.)
+lifetime_at_fixed_speed = a/rate
+~~~
+
+The initial stopping times are 67 and 115 kyr for graphite and silicate. Following the change of both speed and radius until the slip falls to one tenth gives 280 and 362 kyr. The integrated slip distances are 87 and 123 pc. The grains lose 32% and 87% of their mass, including thermal erosion. For the same elapsed times, thermal erosion alone accounts for 25% and 70%. The [slowing test](../tests/test_dust_drift.py) does this integration at constant gas density and temperature. A magnetic field can reduce the displacement without immediately dissipating the relative kinetic energy.
+
+* [Direct drag](https://adsabs.harvard.edu/pdf/1979ApJ...231...77D#page=2) assumes compact spheres and complete momentum deposition. All arguments to `stopping_time` broadcast together. Use `dust.surface(model, grains)[0]` for the radius appropriate to the initial acceleration of a mixed cohort at common speed. Ignore empty cohorts.
+* The erosion diagnostic uses the [Nozawa et al. (2006) yields](https://arxiv.org/pdf/astro-ph/0605193#page=12) of C and MgSiO₃ as proxies. It integrates H and He impacts over a shifted Maxwellian, subtracts the stationary impact rate and adds the signed difference to the [default thermal rate](dust-evolution.md). The sum is clipped at zero. Adding a separate cold-beam rate to a thermal rate would double count projectiles. Gas properties index phases. A speed array ends in a cohort axis. Use `slip[..., None]` for a common slip within each phase.
+* Impact yields are bulk-material estimates. Transmission through small grains, Coulomb and magnetic forces, collisions between grains and impacts by heavier ions are absent from the drift correction. The thermal rate assumes the composition of its underlying fit. Choose the slip and its duration independently of that rate.
 
 ## Rates, controls and checks
 
