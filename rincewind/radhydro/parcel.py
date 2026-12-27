@@ -47,6 +47,35 @@ def blend(net, hot, cold, *, fraction=None, slip=0.):
     return Sample(float(h/_thermal(net, x)), x), float(f)
 
 
+def spectrum(net, history, survival=1., *, by_ion=False):
+    """Integrate atomic photons per gram and band over a `follow` history.
+
+    Supply a mean survival probability per time interval to count only
+    photons emitted before escape. The trapezoidal rule uses the stored
+    ion populations and density. With by_ion=True keep a leading ion axis.
+    These are emitted photons. Absorption and grain IR are separate.
+    """
+    net = jax.device_get(net)
+    dt = np.diff(history["time"])
+    s = np.broadcast_to(survival, dt.shape)
+    if not np.all((0. <= s) & (s <= 1.)):
+        raise ValueError("Supply a survival probability in [0, 1] per time interval")
+    dt = dt*s
+    time = .5*(np.r_[0., dt]+np.r_[dt, 0.])
+    x = np.maximum(history["ions"], 0.)
+    ne = history["density"]*(x @ net.electrons)
+    pairs = (time*ne)[:, None]*(x*net.weight)
+    # Accumulate on the two adjacent rate knots before summing over bands.
+    at = np.interp(np.log10(history["temperature"]), net.logT, np.arange(len(net.logT)))
+    i = np.minimum(at.astype(int), len(net.logT)-2)
+    w = (at-i)[:, None]
+    counts = np.zeros_like(net.power)
+    np.add.at(counts, i, (1.-w)*pairs)
+    np.add.at(counts, i+1, w*pairs)
+    light = np.einsum("ti,tig->ig", counts, net.bands)
+    return light if by_ion else light.sum(0)
+
+
 def _erode(xp, net, model, initial, y):
     """The last entries of y are radius lost in units of the initial radius."""
     end = 3+len(net.weight)

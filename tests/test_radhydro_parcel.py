@@ -18,7 +18,9 @@ class ParcelTests(unittest.TestCase):
 
     def test_constant_cooling_with_compression(self):
         L = 1.e-23
-        net = self.net._replace(power=np.full_like(self.net.power, L))
+        bands = np.zeros_like(self.net.bands)
+        bands[:, 1, 0] = .5*L/self.net.photon[0]
+        net = self.net._replace(power=np.full_like(self.net.power, L), bands=bands)
         x = np.array([0., 1.])
         seed, f = parcel.blend(net, (1.e6, x), (1.e4, x))
         assert_allclose(f, 1./11.)
@@ -31,6 +33,10 @@ class ParcelTests(unittest.TestCase):
         assert_allclose(z["time"][-1], duration, rtol=2.e-7)
         assert_allclose(z["density"][-1]/z["density"][0], 10.)
         assert_allclose(z["emitted"]/z["enthalpy"][0], 1.-z["temperature"]/1.e5, atol=1.e-13)
+        survival = np.exp(-z["time"][1:]/duration)
+        light = parcel.spectrum(net, z, survival, by_ion=True)
+        assert_allclose(light[0], 0.)
+        assert_allclose(light[1] @ net.photon, .5*survival @ np.diff(z["emitted"]), rtol=3.e-4)
 
     def test_linear_photoionization_tracks_binding_cost(self):
         net = self.net

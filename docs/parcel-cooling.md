@@ -56,11 +56,38 @@ $$
 
 In `mode="nei"`, $b_i$ is the initial ionization energy and the table includes the change in binding along the equilibrium curve. Equilibrium modes omit this storage. `Medium(slip_heat=0.)` sets $\epsilon=0$. Try 1 to thermalize all the relative kinetic energy when estimating the return time. This changes the probabilities. The dynamical budget still pays for relative motion and binding energy only once.
 
-By default the table uses low-density losses at constant diffuse thermal pressure. It excludes incident light, direct grain cooling, and charge exchange along the unresolved path. A temperature outside the rate table or a zero rate along the path can prevent return. The spectrum of the resulting interface luminosity is estimated at a single mixed temperature. Check the assumed cooling history before inferring a cloud mass from the light.
+By default the table uses low-density losses at constant diffuse thermal pressure. It excludes incident light, direct grain cooling, and charge exchange along the unresolved path. A temperature outside the rate table or a zero rate along the path can prevent return. Check the assumed cooling history before inferring a cloud mass from the light.
 
 Cooling power is linear in specific energy inside each interval. Integrating its reciprocal gives elapsed time. For identical trajectories the survival integral is analytic in each interval. For a distribution of durations we use two quadrature points in a logarithmic coordinate that resolves rapid escape. The fraction $q-p$ multiplies the thermal enthalpy contrast. It does not radiate a second share of the ion binding or slip energy.
 
 If a supplied cooling curve stops above the target temperature, a parcel may radiate down to the cutoff but cannot reach the cloud. If the starting energy is at or below the equilibrium energy at the target, the table describes no radiative descent. The model then assigns no return and no prompt loss. Check these cases against an evolving parcel.
+
+## Which photons does the layer emit?
+
+The default `interface_light=True` estimates the spectrum at the geometric mean of the two donor kinetic temperatures. To integrate the spectrum along the cooling path, use per-ion emission data and
+
+~~~python
+from rincewind import radhydro as rh
+
+medium = rh.Medium(clouds=source, slip_heat=1., interface_light="path")
+~~~
+
+`source.law` must be `CloudTail` or `MixingParcel` with a cooling path enabled. FB22 supplies no such trajectory. [Stripped streams](stripped-gas.md) already radiate evolving ions and their optional frontal capture has no cooling trajectory. A separate bolometric CIE curve cannot specify a consistent band yield.
+
+Let $\eta_g$ be the local photon emissivity in band $g$ and $\mathcal L$ the total emitted power per volume. Since $-dE=\mathcal L\,dt/\rho$, the mean photon yield per erg of heat radiated is
+
+$$
+Y_g[W] = \frac{\int_{E_c}^{E_i} W(E)\,(\eta_g/\mathcal L)\,dE}
+                   {\int_{E_c}^{E_i} W(E)\,dE}.
+$$
+
+For captured material $W=1$, the [isobaric cooling-flow integral](https://arxiv.org/abs/astro-ph/0404345). For escaping parcels $W=\mathcal P(t(E))-p$. Subtracting the return probability excludes parcels already counted as captures. Escape favors the early, hotter stages. Light below the supplied bands, including fine-structure cooling, belongs in $\mathcal L$.
+
+The solver applies the two yields to the actual condensation and partial losses at each exchange midpoint. The captured spectrum also describes prompt slip and turbulent dropout energy. Heat retained in a surviving skin emits later through that layer. The photon counts accumulate over substeps and enter the [same transfer and sightline calculations](radiating-clouds.md) as the default spectrum. Changing the spectrum leaves the local energy transfer law intact. Reabsorption can change subsequent wind evolution.
+
+Even with `CloudTail(cooling_fraction=.98)`, captured gas owes the full excess energy. Integration continues to the cloud temperature. A zero of the power stalls the path. Heat below a stall contributes to the loss but has no assigned photons. The local `capture.spectrum(inputs, options, local, full, partial)` returns photon counts and this unassigned energy for supplied budgets in erg. It keeps the mixed gas-phase abundances fixed. The implementation interpolates yield linearly in specific energy and estimates the survival-weighted position within each interval using the constant-power limit. [Tests](../tests/test_interface_light.py) include rapid escape, a stalled path and depletion.
+
+This is a model of a cooling parcel. [Transport and shear dissipation](https://arxiv.org/abs/2211.01395) can shift emission into colder gas. [Delayed recombination and irradiation](https://arxiv.org/abs/2203.15814) can produce high ions even when the equilibrium temperature is low. Check hard photons against evolving charges.
 
 ## When do collisions limit cooling?
 
@@ -118,6 +145,18 @@ else:
 ```
 
 The probabilities are about 0.648 and 0.961. The cloud loses mass. Check that `enthalpy + binding + emitted - absorbed` stays constant in erg/g. Multiply `ions` by `net.weight` to get the number of nuclei in each stage per gram.
+
+Use `parcel.spectrum(net, history)` for the emitted band photons per gram. To count light before escape, pass the mean survival over each time interval. For identical cooling histories the mean is
+
+~~~python
+u = np.diff(t)/tau
+mean = np.exp(-t[:-1]/tau)*(-np.expm1(-u))/u
+photons = parcel.spectrum(net, history, survival=mean)
+bolometric = mean @ np.diff(history["emitted"])
+print("Fraction of emitted energy in the groups", photons @ net.photon / bolometric)
+~~~
+
+`by_ion=True` returns counts per emitting ion and band. This quadrature uses the tabulated electron–ion spectra and the sampled history. It excludes prompt charge-exchange light, fine-structure lines and grain IR. Check convergence by reducing `tol` in `parcel.follow`. For irradiated gas use the emitted energy for normalization and subtract absorbed energy when estimating net cooling.
 
 Now try a residence time of 20,000 years. The reacting parcel takes only 435 years to reach 10,000 K. Hydrogen is still 66% ionized when it arrives. The equilibrium path takes 2,980 years to reach the same temperature, where only 0.18% of H is ionized. The two estimates of $p$ are 0.979 and 0.862. **They predict opposite signs of mass exchange.** A temperature threshold allows ionized material to count as returned. It can still store a great deal of ionization energy.
 

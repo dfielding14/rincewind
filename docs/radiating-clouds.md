@@ -57,6 +57,8 @@ By default the cloud shares incoming material and supplies stripped gas across a
 
 With per-ion emission tables, `state.medium.interface` gives the prompt photon rate by shell and band, averaged over the last accepted step. `radhydro.intensity` includes it in the wind spectrum even with `self_light=False`. In that case the evolution omits wind photons from both the radiation field and `state.photons`. Set `Medium(interface_light=False)` to omit the prompt spectrum from the evolution and sightlines. Both switches leave the bolometric interface loss in the gas energy budget.
 
+The default estimates this spectrum at one mixed temperature. Set `interface_light="path"` with `CloudTail` or a `MixingParcel` cooling path to [integrate the band yields](parcel-cooling.md#which-photons-does-the-layer-emit) across the temperatures visited before capture or escape.
+
 ## Close the budgets
 
 By default, the diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**. Binding energy is tallied from the ions separately. This approximation assumes a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes.
