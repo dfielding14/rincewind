@@ -166,10 +166,20 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
     guess = .82
     a = guess+(2*g/3-guess)*(1-np.exp(-x))
     a *= 1-.4*np.expm1(1.8*x)/np.expm1(1.8*xmax)
+    trial = np.array([-x, np.log(a/guess)])
+
+    def match(initial):
+        return solve_bvp(equation, boundary, t, initial, [guess],
+                         tol=1.e-7, bc_tol=1.e-12, max_nodes=5000)
+
     # The Newton iteration may try unphysical temperatures and Mach numbers.
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        outer = solve_bvp(equation, boundary, t, [-x, np.log(a/guess)], [guess],
-                          tol=1.e-7, bc_tol=1.e-12, max_nodes=5000)
+        outer = match(trial)
+        if geometry is not None and not outer.success:
+            # A rapid area change can give a very different sonic slope.
+            # Blend the regular launch into the spherical guess near Rs.
+            slope, _ = launch(guess)
+            outer = match(trial+(slope[:, None]*x-trial)*np.exp(-x/.1))
     a0 = outer.p[0]
     # Cooling requires q_s > 0 and B_s/vc² = 2a0-1-xmax < 0.
     if not outer.success or not 1/h < a0 < (1+xmax)/2:

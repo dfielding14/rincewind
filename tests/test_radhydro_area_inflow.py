@@ -54,6 +54,24 @@ class TubeInflow(unittest.TestCase):
         slope = (tube.dlog_area(r)*cs2-VC**2-(g-1)*heat)/(v*v-cs2)
         assert_allclose(slope.mean(), np.log(v[1]/v[0])/(2*eps), rtol=1.e-8)
 
+    def test_plateau_opening_into_a_conical_halo(self):
+        # The area curvature gives a steep sonic slope. Starting Newton
+        # from a spherical velocity profile alone misses this solution.
+        z = np.array([1., 3., 6., 10., 12.5, 15., 20., 25., 30., 40., 60., 80., 110.])
+        area = z*z
+        area[:4] = [5., 35., 93., 12.5**2]
+        shape = Tabulated(R, z*R, area*R**2)
+        s = 13.45
+        profile, mdot = flow(s, shape)
+        r = R*np.array([1., s, 100.])
+        d, u, p = profile(r).T
+        mach = -u/np.sqrt(g*p/d)
+        self.assertGreater(mach[0], 1.)
+        assert_allclose(mach[1], 1.)
+        self.assertLess(mach[2], 1.)
+        assert_allclose(-shape.area(r)*d*u, mdot)
+        assert_allclose(.5*u[-1]**2+g/(g-1)*p[-1]/d[-1], VC**2, rtol=1.e-10)
+
     def test_momentum_and_energy_across_area_joins(self):
         table = Tabulated(R, R*np.array([1., 5., 20.]), R**2*np.array([1., 21., 450.]))
         for model in (Flared(R, 4*R), table):
