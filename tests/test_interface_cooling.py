@@ -10,7 +10,7 @@ from scipy.integrate import quad
 
 from rincewind.cloud_laws import MixingParcel
 from rincewind.clouds import Clouds
-from rincewind.radhydro import Medium, Wind, capture, charge, cii, fine, line_cooling, plasma
+from rincewind.radhydro import Medium, Wind, capture, charge, cii, fine, line_cooling, parcel, plasma
 from rincewind.radiation.atoms import K_B
 from test_radhydro_fine import example
 
@@ -36,6 +36,9 @@ class CoolingLines(unittest.TestCase):
         rates, power, levels = example()
         rates["impact"] = rates["impact"].copy()
         rates["impact"][:, 5] = 1.e-8      # hold all carbon in C+
+        rates["cool_He0"] = .3*rates["cool_H0"]
+        for key in ("k", "reference"):
+            levels[key][..., 2] = .3*levels[key][..., 1]
         net = plasma(rates, power, fine_structure=levels)
         Pk = np.array([1.e4, 1.e6, 1.e8])
         x = np.zeros((len(Pk), 12))
@@ -61,7 +64,7 @@ class CoolingLines(unittest.TestCase):
         # Compare against direct isobaric integration per carbon ion.
         def seconds_per_kelvin(T, pressure):
             nH = pressure/(1.1004*T)
-            down = nH*(8.e-10 + 2.e-4*2.e-7)
+            down = nH*(8.e-10*(1.+.1*.3) + 2.e-4*2.e-7)
             return 2.5*K_B*1.1004/(2.e-4*cii.emission(T, down).power)
 
         dilute, finite = travel(False), travel(True)
@@ -69,6 +72,10 @@ class CoolingLines(unittest.TestCase):
         expected = [quad(seconds_per_kelvin, 80., 240., args=P)[0] for P in Pk]
         assert_allclose(finite, expected, rtol=1.e-4)
         self.assertGreater(finite[-1], 100.*dilute[-1])
+        history = parcel.follow(net, Pk[1]*K_B, (240., x[1]),
+                                target=80., limit=2.*expected[1], tol=1.e-9)
+        self.assertTrue(history["hit"])
+        assert_allclose(history["time"][-1], expected[1], rtol=1.e-7)
 
     def test_reference_subtraction_and_level_balance(self):
         net = atom()

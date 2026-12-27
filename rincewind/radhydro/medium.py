@@ -27,14 +27,14 @@ class Medium:
     fraction. Integer counts then subdivide the remaining mass inside it.
     skin_heat directs a fraction of the condensing donor's excess enthalpy
     and dissipated slip energy into this layer's implicit energy equation.
+    capture_lines includes collisional de-excitation on the optically thin
+    isobaric path of mixed gas. It requires a fine-structure line table.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
     response gives the weak-wave adjustment time in sound crossings.
     Use 1/3 to match the initial acoustic response of a uniform sphere.
     line_width enables line trapping in uniform clouds and specifies the
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
-    capture_lines includes collisional de-excitation on the optically thin
-    isobaric path of mixed gas. It requires a fine-structure line table.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -53,6 +53,7 @@ class Medium:
     cloud_trace: float = 0.
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
+    capture_lines: bool = field(default=False, kw_only=True)
     response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
@@ -60,7 +61,6 @@ class Medium:
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
-    capture_lines: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if self.response is not None:
