@@ -1,5 +1,6 @@
 """Radiative losses of an unresolved hot–cold interface in cgs."""
 
+from dataclasses import replace
 from functools import partial
 
 import jax.numpy as jnp
@@ -7,7 +8,7 @@ import jax.numpy as jnp
 from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import capture, charge, coupling, gas, grain_budget, internal, matter, medium
+from . import capture, charge, coupling, gas, grain_budget, internal, matter, medium, stripped
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -61,11 +62,42 @@ def cooling_times(p, opt, s):
     return rates
 
 
+def _stream(p, model, g, U, ions, extra, dt, track):
+    """Account for detached gas before applying drag and remnant loss."""
+    material = jnp.concatenate((ions, extra.grains), axis=-1)
+    state = stripped.State(U, material, extra.cold, extra.KL, extra.cloud_K)
+    new, b, received, peak = stripped.transfer(g, model, state, dt, track)
+    if model.turbulence is not None and model.turbulence.flux_memory:
+        J = flux_memory.exchange(extra.J, U[:, 0], new.hot[:, 0],
+                                 b.entrained.sum(0), b.dispersed.sum(0))
+        extra = extra._replace(J=J)
+    ni = len(p.plasma.weight)
+    extra = extra._replace(cold=new.cold, KL=new.KL, cloud_K=new.cloud_K,
+                           grains=new.material[:, ni:],
+                           stripped=extra.stripped+jnp.stack(b).sum(-1))
+    if received is not None:
+        extra = grain_budget.record(extra, received=received)
+    extra = medium.record(extra, growth=b.entrained, shedding=b.dispersed, splits=b.splits,
+                          wake=b.stirring, dropout=b.dropout,
+                          internal_drive=b.internal_drive, internal_shed=b.internal_shed)
+    return new.hot, new.material[:, :ni], extra, peak
+
+
 def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     """Exchange at common pressure. Return any deferred heat [erg] by phase."""
     net, model = p.plasma, opt.medium
     weights = model.layers
     skin = weights if model.exchange_depth < 1. else None
+    track = None if p.medium.grains is None else partial(grain_budget.layers, p)
+    clouds, fields = model.clouds, partial(cooling_times, p, opt)
+    transfer = 0.
+    if model.stripped is not None:
+        U, ions, extra, transfer = _stream(p, model, g, U, ions, extra, dt, track)
+        if model.stripped.capture:
+            clouds = replace(clouds, law=model.stripped.front)
+        else:
+            clouds = replace(clouds, f_mix=0., f_cool=0.)
+            fields = None
     C = extra.cold
     if model.internal is not None:
         a = matter.phases(g, U, ions, extra, weights)
@@ -79,11 +111,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     hot = jnp.concatenate((U, passive), axis=-1)
     KL = None if model.turbulence is None else extra.KL
     surface = extra.surface if model.clouds.stretching else None
-    track = None if p.medium.grains is None else partial(grain_budget.layers, p)
     after, cold, book, peak = cloud_sources.exchange_cells(
-        hot, C, g.volume, g.phi, dt, model.clouds, cooling=p.medium.collisions,
+        hot, C, g.volume, g.phi, dt, clouds, cooling=p.medium.collisions,
         position=g.center, time=time,
-        temperature=Tc, fields=partial(cooling_times, p, opt), cloud_K=extra.cloud_K,
+        temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
@@ -105,7 +136,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         heating = heating+heat
     light = jnp.zeros_like(extra.interface)
     # Keep the last spectrum for sightlines even when feedback is off.
-    if model.interface_light and p.curve is None:
+    if model.interface_light and p.curve is None and fields is not None:
         thermal = U.at[:, 2].add(-cascade.energy(extra.KL))
         rho, _, P, _ = gas.primitive_gas(g, thermal).T
         hot0 = passive/U[:, :1]
@@ -116,6 +147,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         photons = _cooling(p, T, P, x, spectrum=True)
         light = (photons*(book.radiation/dt)[..., None]).sum(axis=0)
     extra = medium.record(extra, growth=book.grow, shedding=book.loss,
+                          dissolved=book.remnant[..., 0],
                           splits=book.fragment, mergers=book.coagulate,
                           mixing_loss=book.radiation, partial_loss=book.partial,
                           collision_loss=book.collision_loss,
@@ -132,4 +164,5 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                            cold=cold,
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
-    return after[:, :4], material[:, :ni], extra, lost, peak/model.clouds.step_fraction, heating
+    change = jnp.maximum(peak, transfer)/model.clouds.step_fraction
+    return after[:, :4], material[:, :ni], extra, lost, change, heating

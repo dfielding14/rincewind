@@ -145,7 +145,11 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         cost += missing
         final = matter.phases(g, U, ions, extra, weights)
     extra = medium.record(extra, cloud_floor=cost[:, 1:])
-    volume = (final.mass[:, 1:]/final.density[:, 1:]).sum(1)
+    # Cooling can collapse a newly formed stream within this step.
+    # Check the dilute-volume assumption on both sides of the heat update.
+    before = (a.mass[:, 1:]/a.density[:, 1:]).sum(1)
+    after = (final.mass[:, 1:]/final.density[:, 1:]).sum(1)
+    volume = jnp.maximum(before, after)
     peak = jnp.maximum(extra.peak_filling, jnp.max(volume/g.volume))
     extra = extra._replace(peak_filling=peak)
     valid = jnp.all((final.heat > 0.) | (m == 0.)) & jnp.all(m >= 0.)

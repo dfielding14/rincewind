@@ -124,6 +124,19 @@ def split_heat(src, cold, layers, dt):
     return src, jnp.column_stack((jnp.zeros(len(heat)), heat)), fraction.max()
 
 
+def deposit_heat(heating, C, model):
+    """Redirect deferred launch heat only if a stream no longer exists."""
+    heat = matter.streams(heating[:, 1:], model.layers)
+    gone = C[..., :1] == 0.
+    if model.stripped is not None:
+        n = len(C)//2
+        moved = jnp.where(gone[:n], heat[:n], 0.)
+        heat = jnp.concatenate((heat[:n]-moved, heat[n:]+moved))
+    returned = jnp.where(gone, heat, 0.)
+    diffuse = heating[:, 0]+returned.sum((0, 2))
+    return jnp.column_stack((diffuse, matter.flatten(heat-returned)))
+
+
 def hydro(p, opt, s, dt, mass, power, move):
     """Advance all reservoirs before the shared radiation and chemistry solve."""
     g, net, model = p.grid, p.plasma, opt.medium
@@ -194,11 +207,6 @@ def hydro(p, opt, s, dt, mass, power, move):
             p, opt, h, new, ions, extra, s.time, dt, heating)
         new, extra = compress(h, new, extra, previous, model)
         if model.source_fraction:
-            # A destroyed stream returns its matter and deferred launch
-            # heat to the diffuse gas in the same shell.
-            clouds = matter.streams(heating[:, 1:], model.layers)
-            returned = jnp.where(extra.cold[..., :1] == 0., clouds, 0.)
-            heating = heating.at[:, 1:].add(-matter.flatten(returned))
-            heating = heating.at[:, 0].add(returned.sum((0, 2)))
+            heating = deposit_heat(heating, extra.cold, model)
             peak = jnp.maximum(peak, injected/model.source_fraction)
     return h, ok, new, ions, added, out, boost, extra, lost, peak, heating
