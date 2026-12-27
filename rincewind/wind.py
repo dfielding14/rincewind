@@ -93,6 +93,8 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
     turbulence=cascade.Cascade(...) reserves part of the non-directed input
     power for an isotropic turbulent reservoir with pressure and dissipation.
     With clouds, wake=feedback.Wake(...) also stirs eddies using slip losses.
+    Use Cascade(separate_wakes=True) to evolve both eddy populations and
+    report their energies and lengths separately.
     Set confinement=True to include turbulent pressure in cloud densities.
     Optional shell_cells targets the estimated cold shell thickness near the
     moving tracer without requiring an independent conductivity.
@@ -307,8 +309,11 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
         balance = (result["turbulent_energy"].sum(axis=1) + result["turbulent_outward"]
                    + result["turbulent_dissipated"] + result["turbulent_dropout"] + result["turbulent_limited"]
                    - result["turbulent_injected"] - result["turbulent_wakes"] - result["turbulent_work"])
-        result.update(turbulence_parameters=np.array(list(vars(model).values())),
-                      turbulence_names=np.array(list(vars(model))), shell_cells=shell_cells,
+        parameters = vars(model).copy()
+        if not model.separate_wakes:
+            parameters.pop("separate_wakes")
+        result.update(turbulence_parameters=np.array(list(parameters.values())),
+                      turbulence_names=np.array(list(parameters)), shell_cells=shell_cells,
                       turbulent_residual=balance-balance[0])
         if wake is not None:
             result.update({"wake_"+k: v for k, v in vars(wake).items() if v is not None})

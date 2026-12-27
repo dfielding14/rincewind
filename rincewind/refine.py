@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import checkpoint as files
+from . import checkpoint as files, stirred
 from .bubble import R_in, R_star, R_t, bubble
 from .cascade import Cascade
 from .cli import run_and_save
@@ -74,9 +74,11 @@ def split_clouds(edges, C, mix, gravity, geometry=None):
 def check_gas(state, gravity, geometry=None, clouds=None, turbulence=None):
     U = jnp.asarray(state.U)
     if isinstance(turbulence, Cascade):
-        if not np.all(np.isfinite(U[:, 4:])) or np.any(np.asarray(U[:, 4:6]) < 0.):
+        KL = np.asarray(stirred.eddies(U, turbulence))
+        if (not np.all(np.isfinite(U[:, 4:])) or np.any(KL < 0.)
+                or np.any((KL[:, ::2] == 0.) != (KL[:, 1::2] == 0.))):
             raise ValueError("Invalid turbulent energy or length in checkpoint refinement")
-        U = U.at[:, 2].add(-U[:, 4])
+        U = stirred.thermal(U, turbulence)
     q = np.asarray(primitives(U, state.x, gravity, geometry))
     if (not np.isfinite(q).all() or not np.all(q[:, ::2] > 0)
             or q[:, 3].min() < -1.e-10 or q[:, 3].max() > 1+1.e-10

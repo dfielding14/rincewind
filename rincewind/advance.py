@@ -172,8 +172,9 @@ def _split_step(U, x, xn, dt, src, cooling, transport, gravity, reservoir, probe
     second = gas
     if turbulence is not None:
         second, mix2, h2 = turbulent_step(gas, xn, .5*dt, gravity, turbulence, cooling, geometry=geometry)
+        width = turbulence.width if isinstance(turbulence, Cascade) else 2
         for cells in (gas, second):
-            ok &= jnp.all(jnp.isfinite(cells[:, 4:])) & jnp.all(cells[:, 4:6] >= 0.)
+            ok &= jnp.all(jnp.isfinite(cells[:, 4:])) & jnp.all(cells[:, 4:4+width] >= 0.)
             if not isinstance(turbulence, Cascade):
                 ok &= jnp.all(cells[:, 4] <= cells[:, 0]*(turbulence.max_mach**2+1.e-12))
     final, loss2, change2, sources2, q2 = thermal_step(

@@ -42,11 +42,11 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
     """Two-stage adiabatic transport, direct stellar stirring and dissipation."""
     mid, u, flow, flow2 = stages
     source = .5*dt*power*model.fraction
-    before = extra.KL+cascade.inject(g.source*source, model.length)
+    before = extra.KL+cascade.inject(g.source*source, model.length, separate=model.separate_wakes)
     kl, e1, w1 = cascade.advect(g, U, before, flow, dt, mid.volume, reservoir=True)
     kl, e2, w2 = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
                                  added_mass=dt*mid.source*mass, reservoir=True)
-    kl += cascade.inject(mid.source*source, model.length)
+    kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
     fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
     kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
     new, kl, _, heat = cascade.step(model, h, new, kl, dt)
@@ -58,7 +58,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt):
 def _pressure(g, before, U, C, extra, model):
     if model.turbulence is not None:
         KL = buoyancy.eddies(g, before, U, extra.KL)
-        extra = medium.record(extra, eddy_work=KL[:, 0]-extra.KL[:, 0])
+        extra = medium.record(extra, eddy_work=cascade.energy(KL-extra.KL))
         extra = extra._replace(KL=KL)
     return U, extra._replace(cold=matter.partition(g, C, model.layers))
 

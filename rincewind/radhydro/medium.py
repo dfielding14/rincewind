@@ -225,15 +225,16 @@ def initial(p, model, U, populations, T, cloud, eddies):
     ions = matter0[:, :ni]
     particles = net.weight + net.electrons
     reduced = K_B*T*((ions-populations) @ particles)/(GAMMA-1.)
-    KL = jnp.zeros((n, 2))
+    KL = jnp.zeros((n, 2 if model.turbulence is None else model.turbulence.width))
     if eddies is not None:
         if model.turbulence is None:
             raise ValueError("Choose a Cascade to evolve initial eddies")
         v, length = [np.broadcast_to(x, n) for x in eddies]
         if not np.all(np.isfinite([v, length])) or np.any(v < 0.) or np.any(length <= 0.):
             raise ValueError("Supply nonnegative rms speeds and positive eddy sizes")
-        KL = cascade.inject(.5*U[:, 0]*v**2, length)
-    U = jnp.asarray(U).at[:, 2].add(reduced+KL[:, 0])
+        KL = cascade.inject(.5*U[:, 0]*v**2, length, separate=model.turbulence.separate_wakes)
+    K = cascade.energy(KL)
+    U = jnp.asarray(U).at[:, 2].add(reduced+K)
     classes = () if model.clouds is None else model.clouds.classes()
     shape = len(classes), n
     source = jnp.zeros((*shape, 5))
@@ -265,7 +266,7 @@ def initial(p, model, U, populations, T, cloud, eddies):
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
         raise ValueError("Initial clouds occupy more than the available volume")
-    extra = record(extra, initial_K=KL[:, 0])
+    extra = record(extra, initial_K=K)
     return U, ions, extra._replace(peak_filling=peak)
 
 

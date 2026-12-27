@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import cloud_skin, cold_flow, kinetic
+from . import cascade, cloud_skin, cold_flow, kinetic
 from .cloud_laws import Dutta25, FB22Net, MixingParcel, TurbulentInterface
 from .clouds import RadiatingRates, Sizes, TEMPERATURE_RTOL, _coupled, coupled_rates, local, sphere_measure
 from .physics import GAMMA
@@ -186,7 +186,7 @@ def _donors(Mh, Mc, G, L, D, vh, vc, zh, zc):
 
 def _gas(U, volume, phi, KL):
     if KL is not None:
-        U = U.at[:, 2].add(-KL[:, 0])
+        U = U.at[:, 2].add(-cascade.energy(KL))
     u = U/volume[:, None]
     gas = u[:, :3].at[:, 2].add(-u[:, 0]*phi)
     return jnp.column_stack((primitive(gas, GAMMA), u[:, 3:]/u[:, :1]))
@@ -204,10 +204,10 @@ def _fields(fields, mass, KL, wake):
         if wake is not None:
             raise ValueError("A wake requires hot eddy energy and its length moment")
         return fields
-    k = KL[:, 0]/mass
-    length = KL[:, 1]/jnp.where(KL[:, 0] > 0., KL[:, 0], 1.)
+    k = cascade.energy(KL)/mass
 
     def supplied(s):
+        length = cascade.cloud_length(KL, s.radius)
         values = dict(sigma=jnp.sqrt(2.*k), driving_length=length)
         if fields is not None:
             eddies = {key: jnp.broadcast_to(value, s.M.shape) for key, value in values.items()}
@@ -228,15 +228,17 @@ def _eddies(KL, wake, M, G, L, D, slip, radius):
     else:
         deposit = wake.source(radius, slip, L, D)
         source = deposit.sum(0) if G.ndim == 2 else deposit
+        if KL.shape[1] == 4:
+            source = jnp.column_stack((jnp.zeros_like(source), source))
         stored = deposit[..., 0]
     # Shed and deposit half, condense at that concentration, then add the rest.
     donor = (KL+.5*source)/(M+.5*_sum_classes(L))[:, None]
-    return KL+source-_sum_classes(G)[:, None]*donor, G*donor[:, 0], stored
+    return KL+source-_sum_classes(G)[:, None]*donor, G*cascade.energy(donor), stored
 
 
 def _pressure(q, volume, KL, confinement):
     if confinement and KL is not None:
-        return q[:, 2]+(GAMMA-1)*KL[:, 0]/volume
+        return q[:, 2]+(GAMMA-1)*cascade.energy(KL)/volume
     return None
 
 
@@ -460,6 +462,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     wind mass. C[..., :5] holds the cloud counterparts incl. enthalpy, then
     number. Append matching extensive passive inventories to both arrays.
     KL stores turbulent energy (included in U) and its length moment.
+    Four columns keep separate stellar and wake pairs, in that order.
 
     The default cold enthalpy per mass is CP*model.temperature. Supply
     temperature = cloud_temperature(C, phi, model) for variable enthalpy.
