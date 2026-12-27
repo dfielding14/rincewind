@@ -2,7 +2,9 @@
 
 # Evolve a wind and its ionizing light
 
-Use `rincewind.radhydro` for spherical, single-phase gas. Each shell carries its own moving gas and ion populations. The ions determine the opacity and emission. Absorbed light changes the populations, pressure and radial momentum in the next gas step. A useful question is whether gas at $10^5$ K still contains the ions made near the much hotter injection region.
+Start with a single spherical phase in `rincewind.radhydro`. Each shell carries moving gas and ion populations. The ions determine the opacity and emission. Absorbed light changes the populations, pressure and radial momentum. Does gas at $10^5$ K still contain the ions made in the much hotter injection region?
+
+Use the [cloudy wind guide](radiating-clouds.md) to add cloud layers, dust, turbulent motions or transfer between phases. For an atmosphere already flowing toward the starburst, see [halo accretion](halo-accretion.md).
 
 This solver uses **cgs units** and fixed shells by default. The [dimensionless bubble solver](running.md) has different initial conditions and mesh options. To calculate the ionization of a bubble without changing its trajectory, use the [archive reader](radiation.md).
 
@@ -10,7 +12,7 @@ For a wind whose cross section varies with height, see [ionizing light in a conf
 
 ## Start with hydrogen
 
-For a new checkout with the spherical solver use `git clone --branch physics/radiation https://github.com/dfielding14/rincewind.git`. If you already have the solver, keep your current checkout. Follow the [installation instructions](../README.md) in that directory.
+For a new checkout with all the options in this guide use `git clone --branch physics/integrated https://github.com/dfielding14/rincewind.git`. If you already have the solver, keep your current checkout. Follow the [installation instructions](../README.md) in that directory.
 
 Run `python examples/ionizing_cluster.py` from the repository root. A 50 pc star cluster injects mass, thermal energy and photons into gas initially at 8,000 K. At 0.5 Myr the peak speed is about 195 km/s and the peak temperature is $1.1\times10^6$ K. Try doubling the number of shells before interpreting the thin swept-up layer.
 
@@ -270,4 +272,4 @@ In another bubble the loss peaks at 48 times the mechanical power. As the gas co
 
 ## Scope
 
-The ideal gas has one temperature and fixed element abundances. The transfer assumes isotropic emission, no scattering and no frequency shifts. It includes momentum from absorption but omits velocity-dependent radiation terms, ionizing secondary electrons and resonant line transfer. The screen has no gas dynamics or re-emission. The [confined wind](radhydro-tube.md) adds a variable area and approximate angular transport in one lobe.
+The default ideal gas has one temperature and fixed element abundances. Photons emitted isotropically remain in their energy group and deposit momentum on absorption. [Grain scattering](dust-scattering.md) is optional. Ionizing secondary electrons and resonant line transfer are omitted from the gas step. A fixed screen has no dynamics or re-emission. The [confined wind](radhydro-tube.md) adds variable area and approximate angular transport in one lobe.

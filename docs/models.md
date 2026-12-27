@@ -37,12 +37,13 @@ In [`bubble`](running.md#set-the-wind-relative-to-the-inflow), `sonic` sets $S=R
 | Does shell formation depend on mesh motion? | [Follow the cooling gas](material-shell.md) or [fit two contacts](inner-contact.md) | For spherical gas with turbulence. Compare from launch and check heat at each edge separately. |
 | How much cold gas survives? | [Cloud exchange](multiphase.md) and [launch classes](cloud-sizes.md) | Check filling, pressure balance, radiative losses and kinetic energy removed when clouds share a velocity. |
 | What can I see from Earth? | [Absorption and emission](projections.md) | A tube gives intrinsic emission and absorption along a central ray. Off-axis viewing needs a three-dimensional shape. |
-| How does photoionization change the wind itself? | [Coupled radiation hydrodynamics](radhydro.md) | Use cgs units and one spherical gas phase. You can follow a material surface and include light travel time. Compare ionization with and without wind light. |
+| How does photoionization change the wind itself? | [Coupled radiation hydrodynamics](radhydro.md) | Use cgs units and specify the source spectrum. Compare the [wind-off controls](halo-accretion.md) and runs with and without cooling radiation. |
+| Can my radiating wind carry dust and clouds? | [Cloudy wind in cgs](radiating-clouds.md) | Use a sphere or an open circular lobe. Test the cloud filling, layer count, pressure adjustment time, grain sizes and cooling assumptions. |
 | Can cooling gas ionize the inflow? | [Starlight and cooling radiation](radiation.md), [oxygen](radiation-oxygen.md) | Use a spherical, single-fluid wind with `face_budgets=True` to track accretion. Check the photon budget, cumulative heating and time between snapshots. |
 | How much ionizing light escapes a cloudy wind? | [Cloud shielding](radiation-clouds.md) or [direct starlight along the tube axis](radiation-axis.md) | Choose fixed ion fractions or stationary hydrogen balance. A sphere gives total escape. A tube gives transmission along one ray from a central point source. |
 | How much light returns to the aperture after absorption? | [Resonant scattering and fluorescence](radiation-lines.md) | Use a spherical wind with clouds. Specify the lower-state population and the aperture. |
 
-The [archive tools](radiation.md) predict ionization and spectra on a given flow. In the separate [spherical solver](radhydro.md), photons also change the cooling, pressure and momentum. It has its own source history and initial gas profile.
+The [archive tools](radiation.md) predict ionization and spectra on a given flow. In the [radiation hydrodynamics solver](radhydro.md), photons also change the cooling, pressure and momentum. It has its own source history and initial gas profile.
 
 For clouds in the moving-mesh solver, consider where gas mixes. A pressure-confined cloud can exchange mass with the gas and radiate at its surface. The turbulent diffusivity models heat transport through the **resolved** gas. Decide which interfaces each model represents before using both in one calculation.
 

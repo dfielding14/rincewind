@@ -14,7 +14,7 @@ Start with the example below. To vary the wind's opening angle, drive turbulent 
 
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
-For a starburst with a known spectrum, try [coupled radiation hydrodynamics](docs/radhydro.md). It evolves the wind, its ion populations and ionizing light on spherical shells. You can also follow a material surface as the bubble expands. The [hydrogen example](examples/ionizing_cluster.py) needs no external tables.
+For a starburst with a known spectrum, try [coupled radiation hydrodynamics](docs/radhydro.md). It follows the gas, its charge states and the radiation from stars and cooling material. Start with a [cooling halo](docs/halo-accretion.md) or [clouds in an expanding lobe](docs/radiating-clouds.md). Both have hydrogen examples you can run without external tables. Add [grains](docs/dust.md) when you have a metal network.
 
 ## How thin is the shell?
 

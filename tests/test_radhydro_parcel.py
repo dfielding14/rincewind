@@ -62,4 +62,3 @@ class ParcelTests(unittest.TestCase):
         q = parcel.follow(net, self.P, (1.e5, ions), **opts)
         self.assertGreater(q["emitted"][-1], 0.)
         assert_allclose(q["enthalpy"]+q["emitted"], q["enthalpy"][0])
-

@@ -1,0 +1,65 @@
+[Manual](README.md) · [Wind solver](radhydro.md) · [Run the example](../examples/radiating_clouds.py)
+
+# Evolve a cloudy, radiating wind
+
+How much cloud material survives a crossing of the source region? A fast wind can accelerate clouds, heat them with starlight, and lose energy as gas mixes onto their surfaces. Each process has its own budget.
+
+On `physics/integrated` run `python examples/radiating_clouds.py`. This short calculation needs no external data. It injects one solar mass of clouds in 20,000 years into one expanding lobe. The two layers of each cloud have their own temperatures and hydrogen populations. The diffuse gas supplies their confining pressure. The source gives 10% of its mechanical power to isotropic turbulence.
+
+| Shells | Cloud mass, Fielding & Bryan | Cloud mass, mixing parcel | Photons escaping, mixing parcel |
+| ---: | ---: | ---: | ---: |
+| 24 | 0.6388 | 0.6471 | 99.502% |
+| 48 | 0.6280 | 0.6380 | 99.496% |
+| 96 | 0.6251 | 0.6369 | 99.491% |
+| 192 | 0.6240 | 0.6368 | 99.487% |
+
+Masses are in solar masses. They include the photoionized skins. The change on the first grid doubling is as large as the change on switching laws. On the last doubling both masses change by less than 0.2%, while the two laws differ by 2%. Now try doubling the number of cloud layers. Does the difference persist?
+
+## Add one process at a time
+
+`Wind` alone evolves diffuse gas and ions. Add `medium=Medium(...)` to follow additional material. All inputs to this solver use cgs units.
+
+| What to change | Choice |
+| --- | --- |
+| Inflow | `reservoir=flow` and `wind.initial_flow(flow)` start a [transonic cooling flow](halo-accretion.md). Compute `flow` for the chosen area or project an existing spherical atmosphere into the lobe. |
+| Area and light paths | Omit `geometry` for spheres. In a [tube](radhydro-tube.md) supply `geometry` and `tube`. Source rates are the totals for **one lobe**. The lateral boundary lets light escape. |
+| Clouds | `Medium(clouds=Clouds(...))` uses [Fielding & Bryan (2022)](https://doi.org/10.3847/1538-4357/ac2f41). [Sizes](cloud-sizes.md) sets a mass, weight and optional speed for each class. See [exchange laws](cloud-laws.md) and [writing your own](cloud-api.md). |
+| Initial and injected material | `wind.initial(..., clouds=CloudSeed(density, velocity, temperature))` seeds an existing population. `Wind(age=times, cloud_scale=factors, ...)` multiplies `clouds.mdot` by an interpolated factor. The time knots are in seconds. |
+| Turbulence | `turbulence=Cascade(...)` evolves [eddy energy and length](cascade.md). The coefficient `mixing` controls heat transfer across radial shell faces. `wake=Wake(...)` lets clouds [stir the diffuse gas](feedback.md). |
+| Grain growth and erosion | Build `dust.mixture(net, sizes=8, mixing=True)` with a metal network. Pass the result as `dust` in `Medium`. The initial depletion factors `ambient_dust`, `wind_dust` and `cloud_dust` default to 0, 0 and 1. |
+| Scattering | `scattering=True` includes [transport scattering by dust](dust-scattering.md) and tracks the work of the force on each phase. |
+| Charge and heat | `mode="nei"` follows charge in time. `Medium(implicit=True)` solves for heat, charges and the radiation field at the end of each chemistry step. Use `Wind(change=.05)` to check the default `.1`. |
+
+**Check the units of cloud temperature.** `Clouds.temperature` is $P/\rho$ in erg/g at injection. For gas fractions $x$ this equals `K_B*T*(x @ (net.weight + net.electrons))`. Use `Medium(cloud_ions=...)` to change the initially neutral stage distribution. `CloudSeed.temperature`, `Medium.cloud_floor` and the temperatures in `wind.phases` are in kelvin. `CloudSeed.density` is stream mass divided by shell volume.
+
+## Find the cloud skins
+
+```python
+from examples.radiating_clouds import cluster, Msun
+wind, state = cluster()
+phase = wind.phases(state)
+active = phase["mass"][:, 1] > 0.
+print("Inner and outer temperatures [K]")
+print(phase["temperature"][active, 1:])
+steps = wind.transfers(state)
+print("Accreted and stripped mass [solar masses]")
+print(steps["growth"]/Msun, steps["shedding"]/Msun)
+```
+
+`phase["mass"]` has axes `[shell, phase]`. Phase zero is the diffuse gas. Each stream adds its layers in order from center to surface. Mask empty phases before averaging. `layers=2` puts 3/4 of the mass in the core. For a chosen partition supply a tuple of positive weights. `phase["cloud_radius"]` and `phase["interface_area"]` have axes `[stream, shell]`. Wrinkling increases the mixing area. Radiation and ram drag see the geometric cross section.
+
+`wind.profile(state)` returns diffuse gas properties. The Euler flux uses total pressure. `pressure` excludes turbulent pressure, and `temperature` uses gas particles after depletion. `wind.phases(state)["flux"]` gives the scalar group flux in each phase. For background sightlines `radhydro.columns(..., by_phase=True)` returns `[sightline, phase, ion]`. Columns are ensemble means. The transmitted intensity also depends on how many optically thick clouds cover an individual sightline.
+
+## Close the budgets
+
+The diffuse energy includes gravitational potential, kinetic energy, thermal energy and stored eddy energy. A cloud stream carries potential and bulk kinetic energy plus **enthalpy**, which pays for the volume it displaces on expansion. Binding energy is tallied from the ions separately. The calculations assume a dilute ensemble in instantaneous pressure balance. Check the maximum filling and the ratio of cloud sound-crossing time to the time over which pressure changes.
+
+- `wind.residuals(state)` returns signed mass, tracer, momentum, energy, eddy energy and photon residuals. Normalize each by its supply. The residuals account for changes in binding energy, reabsorption, and energy added at a temperature floor.
+- `wind.transfers(state)` gives cumulative quantities. `mixing_loss` includes `partial_loss` from parcels radiating before they escape. `infrared` is the energy leaving as dust emission. `cloud_floor` measures floor heating in clouds. `cloud_out` in `state.medium` holds material exported from the domain.
+- Report `stream_loss`, `projection_loss`, `gravity_error` and `eddy_limited` even if the residuals are small. Projecting several velocities onto a single stream or a fixed velocity grid can remove kinetic energy. These corrections can matter physically.
+
+`Medium(cloud_trace=1.e-8)` relaxes the chemistry tolerance in streams below this fraction of the local diffuse mass. Every layer in a stream has the same weight. All streams still carry their mass, heat and material. Increase accuracy by decreasing the threshold. Zero, the default, enforces the tolerance in every populated stream. For a small ion column or faint line, check against zero.
+
+Compare across shell count, cloud layers, angular rays, time steps and grain bins. Vary just one at a time. Photon conservation can be excellent even when a cooling region occupies a single shell. In a tube, repeat with extra rays tangent to bright regions. Use `wind.save(state, path)` and `wind.resume(path)` for an exact restart with the same code and input tables.
+
+For a closer look at the material moving between phases, [follow a mixed parcel](parcel-cooling.md). [Cold fine-structure emission](cold-lines.md) can be sensitive to collisional de-excitation, shielding and the supply of electrons. The [H₂ bounds](h2-bounds.md) flag circumstances where an atomic network may be inadequate.
