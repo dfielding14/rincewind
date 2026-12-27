@@ -155,12 +155,16 @@ def hydrogen(edges=None):
     return plasma(rates, L)
 
 
-def solar_cooling():
-    """Gnat & Sternberg (2007) solar CIE temperatures and losses per n_H².
+def solar_cooling(model="gnat"):
+    """Return temperatures [K] and CIE losses per n_H² [erg cm³/s].
 
-    For a matching solar plasma pass this pair as cie_curve in mode="cie".
-    The gas still uses the chosen network for the equation of state.
+    "gnat" uses Gnat & Sternberg (2007). "cloudy" uses Cloudy C17.03
+    with the same ten elements and abundances. Pass the pair as cie_curve
+    in mode="cie". The plasma still sets the equation of state.
     """
-    with files(__package__).joinpath("solar.txt").open() as data:
+    tables = {"gnat": "solar.txt", "cloudy": "solar-cloudy.txt"}
+    if model not in tables:
+        raise ValueError("Choose 'gnat' or 'cloudy' for solar CIE cooling")
+    with files(__package__).joinpath(tables[model]).open() as data:
         temperature, coefficient = np.loadtxt(data, unpack=True)
     return temperature, coefficient

@@ -152,7 +152,7 @@ Shielded gas can cool through the bottom of a table. A positive last loss coeffi
 
 ## Compare with equilibrium cooling
 
-The bundled [solar loss curve](../rincewind/radhydro/solar.txt) comes from [Gnat & Sternberg (2007), Tables 2a and 4a](https://vizier.cfa.harvard.edu/viz-bin/VizieR-3?-source=J%2FApJS%2F168%2F213). We multiply their coefficient per $n_e n_{\rm H}$ by their equilibrium $n_e/n_{\rm H}$, normalizing each element's printed ion fractions to unity. For the same solar composition, form the control as follows.
+The default [solar loss curve](../rincewind/radhydro/solar.txt) comes from [Gnat & Sternberg (2007), Tables 2a and 4a](https://vizier.cfa.harvard.edu/viz-bin/VizieR-3?-source=J%2FApJS%2F168%2F213). We multiply their coefficient per $n_e n_{\rm H}$ by their equilibrium $n_e/n_{\rm H}$, normalizing each element's printed ion fractions to unity. For the same solar composition, form the control as follows.
 
 ```python
 # Inputs are the same tables, radii and mechanical sources as the NEI run.
@@ -162,7 +162,9 @@ control = radhydro.Wind(edges, radius, solar, mass=mass, power=power,
                         age=age, mode="cie", cie_curve=radhydro.solar_cooling())
 ```
 
-A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]. It replaces all per-ion losses with $n_{\rm H}^2\Lambda$. Interpolation is linear in $\log T$. Cooling is zero below the first temperature and uses the last coefficient above the last temperature. The solar table spans $10^4$–$10^8$ K. The table uses the ten-element mixture in [Table 1](https://arxiv.org/abs/astro-ph/0608181) with He/H = 1/12 and Ne/H = 1.95 × 10⁻⁴ by number. Changing the input abundances does not rescale the tabulated losses. The plasma's own equilibrium electrons still determine its temperature. Both equilibrium modes record the change in ionization energy without charging it to the gas. Use the same potential, injection convention, initial atmosphere and numerical settings as in the illuminated run.
+For an independent calculation, change only the last argument to `cie_curve=radhydro.solar_cooling("cloudy")`. We computed these [thermal loss coefficients](../rincewind/radhydro/solar-cloudy.txt) with [Cloudy C17.03](https://arxiv.org/abs/1705.10877) at hydrogen density 1 cm⁻³ in coronal equilibrium. They use the same temperatures as the first curve and continue to $10^9$ K. Both tables give the rate of loss of thermal energy. Do not use the total photon luminosity from recombinations as an extra cooling term.
+
+A `cie_curve` is a pair of arrays, increasing $T$ [K] and $\Lambda$ [erg cm³/s]. It replaces all per-ion losses with $n_{\rm H}^2\Lambda$. Interpolation is linear in $\log T$. Cooling is zero below the first temperature and uses the last coefficient above the last temperature. The Gnat & Sternberg table spans $10^4$–$10^8$ K. Both bundled tables use the ten-element mixture in [Table 1](https://arxiv.org/abs/astro-ph/0608181) with He/H = 1/12 and Ne/H = 1.95 × 10⁻⁴ by number. Changing the input abundances does not rescale the tabulated losses. The plasma's own equilibrium electrons still determine its temperature. Both equilibrium modes record the change in ionization energy without charging it to the gas. Use the same potential, injection convention, initial atmosphere and numerical settings as in the illuminated run.
 
 ## How a step works
 
