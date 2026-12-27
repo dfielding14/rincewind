@@ -44,7 +44,8 @@ def _check_transport(run, interval):
         return
     params = dict(zip(run["turbulence_names"], run["turbulence_parameters"], strict=True))
     disabled = params["mixing"] == 0 and params.get("entrainment", 0) == 0
-    unseeded = params["seed"] == 0 and not np.any(run["turbulent_mach2"][interval])
+    driving = params["fraction"] if "turbulent_energy" in run else params["seed"]
+    unseeded = driving == 0 and not np.any(run["turbulent_mach2"][interval])
     if not (disabled or unseeded):
         raise ValueError("Turbulent transport invalidates the entropy bound")
 

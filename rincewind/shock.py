@@ -21,16 +21,20 @@ class Shock(NamedTuple):
     J: float
 
 
-def find_shock(x, q, rsrc, cooling, *, geometry=None):
+def find_shock(x, q, rsrc, cooling, *, geometry=None, pressure_total=None):
     """Find the main jump in the outermost ambient shock. Return NaNs if absent.
 
     T_post samples the gas behind the jump. J and chi instead predict cooling
     immediately after an adiabatic jump, before any downstream losses.
     Both require T_pre > 1.5 T_cut. Only chi requires outward motion.
+    For a Cascade archive pass q with thermal pressure and pressure_total
+    with the full isotropic stress. Eddies compress adiabatically.
     """
     x, q = jnp.asarray(x), jnp.asarray(q)
-    rho, v, p, wind = q.T
-    T = p/rho
+    rho, v, thermal, wind = q.T
+    p = thermal if pressure_total is None else jnp.asarray(pressure_total)
+    T = thermal/rho
+    c = jnp.sqrt(GAMMA*(p/rho))
     i = jnp.arange(2, len(q)-2)  # candidate face between cells i-1 and i
     dv = -jnp.diff(v)
     peak = (dv[i-1] > dv[i-2]) & (dv[i-1] >= dv[i])
@@ -41,7 +45,7 @@ def find_shock(x, q, rsrc, cooling, *, geometry=None):
     pre = jnp.where(v[i+1] <= v[i+2], i+1, i+2)
     post = jnp.where(v[i-1] >= v[i-2], i-1, i-2)
     ambient = (x[post] >= rsrc) & (wind[post] < .5) & (wind[pre] < .5)
-    sound = jnp.sqrt(GAMMA*T[pre])
+    sound = c[pre]
     jump = v[post]-v[pre]
     # Reject noise and gradual compression spread over the whole stencil.
     sharp = (dv[i-1] > .025*sound) & (dv[i-1] > .3*jump)
@@ -52,7 +56,7 @@ def find_shock(x, q, rsrc, cooling, *, geometry=None):
     speed = v[pre]+relative
     # Gas that cools at once ends up colder than the inflow, so do not require a temperature rise.
     shock = (drho > 0) & (relative > sound)
-    shock &= speed-v[post] < jnp.sqrt(GAMMA*T[post])
+    shock &= speed-v[post] < c[post]
     valid = peak & compression & ambient & sharp & shock
     # A single broadened front can produce two peaks where the mesh coarsens.
     # Within one stencil width keep the stronger compression.
@@ -70,7 +74,7 @@ def find_shock(x, q, rsrc, cooling, *, geometry=None):
     # If there is none (argmax gives 0) or the front is subsonic there, keep the gas next to the jump.
     # shortcut: this can skip the layer where the inflow cools, limit it to the conduction length if that mass matters.
     level = abs(jnp.diff(jnp.log(T))) < 30*jnp.diff(jnp.log(centers(x, geometry=geometry)))
-    mach = (speed-v)/jnp.sqrt(GAMMA*T)
+    mach = (speed-v)/c
     a, b = (level & (jnp.arange(len(level)) >= pre[k])).argmax(), post[k]
     a = jnp.where((a >= pre[k]) & (mach[a] > 1), a, pre[k])
     mach = jnp.where(valid[k], mach[a], 1.)
@@ -79,6 +83,9 @@ def find_shock(x, q, rsrc, cooling, *, geometry=None):
     if cooling is not None:
         C = 4*mach**2/(mach**2+3)
         pressure_jump = (5*mach**2-1)/4
+        if pressure_total is not None:
+            # Pk,post/Pk,pre = C^gamma. Shock dissipation heats the gas.
+            pressure_jump += (pressure_jump-C**GAMMA)*(p[a]-thermal[a])/thermal[a]
         predicted = T[a]*pressure_jump/C
         rate = cooling.rate_at(T[a])
         J = pressure_jump*rate/(C**2*cooling.rate_at(predicted))
