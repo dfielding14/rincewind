@@ -67,3 +67,18 @@ The diffuse energy includes gravitational potential, kinetic energy, thermal ene
 Compare across shell count, cloud layers, angular rays, time steps and grain bins. Vary just one at a time. Photon conservation can be excellent even when a cooling region occupies a single shell. In a tube, repeat with extra rays tangent to bright regions. Use `wind.save(state, path)` and `wind.resume(path)` for an exact restart with the same code and input tables.
 
 For a closer look at the material moving between phases, [follow a mixed parcel](parcel-cooling.md). [Cold fine-structure emission](cold-lines.md) can be sensitive to collisional de-excitation, shielding and the supply of electrons. The [H₂ bounds](h2-bounds.md) flag circumstances where an atomic network may be inadequate.
+
+## Could these clouds maintain pressure balance?
+
+```python
+from rincewind.radhydro import cloud_checks
+
+checks = cloud_checks(wind, state)
+suspect = ((checks["virial_ratio"] < 1) |
+           (abs(checks["adiabatic_motion"]) > 1))
+print("Check these stream and shell indices", np.argwhere(suspect))
+```
+
+Set `previous=earlier_state` to include changes in pressure and cloud radius at fixed position. Without it the estimate assumes a steady flow. Use snapshots close enough in time to resolve the pressure change. Empty clouds have undefined ratios. Motions compare the required speed of a cloud surface to its mean radial sound speed. The crossing time adds the acoustic travel times through the layers. A large adiabatic speed warns that a single pressure throughout the cloud may be a poor approximation. Net heat can oppose or enhance the motion. Supply `net_heat` in erg/s per stream and shell to include it at fixed mass. The inferred speed also reflects changes in the cloud population.
+
+The thermal virial ratio is $3 P V/|W|$ for **one** cloud, where $W$ is the gravitational energy of its concentric layers. For uniform density this gives $5(P/\rho)a/(Gm)$ for radius $a$ and mass $m$. The calculation omits surface pressure, magnetic stresses and internal turbulence. A ratio near or below unity flags a regime where ignoring self-gravity is hard to justify. Compare `freefall_time` and `sound_time`, both in seconds, to the wind age.

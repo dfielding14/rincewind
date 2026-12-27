@@ -1,0 +1,89 @@
+"""Check whether pressure-confined clouds can neglect self-gravity and sound delays."""
+
+import numpy as np
+
+from ..physics import GAMMA
+
+G = 6.6743e-8   # Newtonian constant of gravitation [cm³ g⁻¹ s⁻²]
+
+
+def _binding(mass, radius):
+    """Positive self-gravitational binding [erg] of concentric uniform layers.
+
+    Give individual masses [g] and outer radii [cm] in order from the
+    center. The factorized integral of G M(<r) dm/r works for thin shells.
+    """
+    inner = np.pad(radius[..., :-1], [(0, 0)]*(radius.ndim-1) + [(1, 0)])
+    radius = np.where(radius > 0., radius, 1.)  # empty central layers have no weight
+    x = inner/radius
+    d = 1.+x*(1.+x)
+    inside = np.cumsum(mass, axis=-1) - mass
+    cross = inside*(1.+x)/(2.*d)
+    layer = mass*(2.+x*(4.+x*(6.+3.*x)))/(10.*d**2)
+    return 3.*G*np.sum(mass*(cross+layer)/radius, axis=-1)
+
+
+
+def cloud_checks(wind, state, *, previous=None, net_heat=None):
+    """Gravity and pressure-balance checks, indexed by [stream, radial cell].
+
+    virial_ratio = 3 P V / |W|, for one cloud. This compares thermal
+    support to gravity and omits the confining surface pressure. Both
+    times are in seconds. Motions are surface speed / mean sound speed.
+
+    A single state assumes a steady flow. Supply a previous state to
+    include temporal change. inferred_motion uses the measured change in
+    radius, which can also reflect changes in mean cloud mass or mixing
+    of dissimilar clouds. Optional net_heat [stream, cell] is the
+    net rate of heat input in erg/s after recoil and atomic binding costs.
+    This estimate assumes constant individual cloud masses and numbers.
+    Empty cells and points outside the earlier radial grid return NaN.
+    """
+    gas = wind.profile(state)
+    fields = wind.phases(state)
+    gamma = GAMMA
+    r, P = gas["radius"], gas["total_pressure"]
+    R = fields["cloud_radius"]
+    streams, cells = R.shape
+    if streams == 0:
+        raise ValueError("The acoustic check requires pressure-confined clouds")
+
+    def layers(name):
+        return fields[name][:, 1:].reshape(cells, streams, -1).swapaxes(0, 1)
+
+    rho = layers("density")
+    mass = layers("mass")
+    volumes = np.divide(mass, rho, out=np.zeros_like(mass), where=rho > 0.)
+    total = volumes.sum(-1)
+    total = np.where(total > 0., total, np.nan)
+    radii = R[..., None]*np.cbrt(volumes.cumsum(-1)/total[..., None])
+    inv_sound = np.sqrt(rho/(gamma*P[None, :, None]))
+    crossing = (np.diff(radii, axis=-1, prepend=0.)*inv_sound).sum(-1)
+    u = layers("velocity")[..., 0]
+    slope = u*np.gradient(np.log(P), r)
+    size = np.log(np.where(R > 0., R, np.nan))
+    motion = u*np.gradient(size, r, axis=-1)
+    if previous is not None:
+        dt = float(state.time-previous.time)
+        if dt <= 0.:
+            raise ValueError("Supply an earlier snapshot")
+        before = wind.profile(previous)
+        p0 = np.interp(r, before["radius"], np.log(before["total_pressure"]),
+                       left=np.nan, right=np.nan)
+        slope += (np.log(P)-p0)/dt
+        old = wind.phases(previous)["cloud_radius"]
+        for k, row in enumerate(np.log(np.where(old > 0., old, np.nan))):
+            x0 = np.interp(r, before["radius"], row, left=np.nan, right=np.nan)
+            motion[k] += (size[k]-x0)/dt
+    adiabatic = -crossing*slope/(3.*gamma)
+    volume = (4.*np.pi/3.)*R**3
+    binding = _binding(mass*(volume/total)[..., None], radii)
+    ratio = 3.*P*volume/binding
+    freefall = np.sqrt(3.*np.pi*total/(32.*G*mass.sum(axis=-1)))
+    result = dict(virial_ratio=ratio, freefall_time=freefall,
+                  sound_time=crossing, adiabatic_motion=adiabatic,
+                  inferred_motion=crossing*motion)
+    if net_heat is not None:
+        H = gamma/(gamma-1.)*P*total
+        result["required_motion"] = adiabatic+crossing*net_heat/(3.*H)
+    return result
