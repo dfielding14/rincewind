@@ -6,6 +6,8 @@ Use `rincewind.radhydro` for spherical, single-phase gas. Each shell carries its
 
 This solver uses **cgs units** and fixed shells by default. The [dimensionless bubble solver](running.md) has different initial conditions and mesh options. To calculate the ionization of a bubble without changing its trajectory, use the [archive reader](radiation.md).
 
+For a wind whose cross section varies with height, see [ionizing light in a confined wind](radhydro-tube.md). That option follows the light escaping through the sides and ends of a circular lobe.
+
 ## Start with hydrogen
 
 For a new checkout with the spherical solver use `git clone --branch physics/radiation https://github.com/dfielding14/rincewind.git`. If you already have the solver, keep your current checkout. Follow the [installation instructions](../README.md) in that directory.
@@ -266,4 +268,4 @@ In another bubble the loss peaks at 48 times the mechanical power. As the gas co
 
 ## Scope
 
-The ideal gas has one temperature and fixed element abundances. The transfer assumes isotropic emission, no scattering and no frequency shifts. It includes momentum from absorption but omits velocity-dependent radiation terms, ionizing secondary electrons and resonant line transfer. The screen has no gas dynamics or re-emission. Coupling to clouds, the dimensionless bubble mesh, conductivity and non-spherical geometry remains outside this solver.
+The ideal gas has one temperature and fixed element abundances. The transfer assumes isotropic emission, no scattering and no frequency shifts. It includes momentum from absorption but omits velocity-dependent radiation terms, ionizing secondary electrons and resonant line transfer. The screen has no gas dynamics or re-emission. The [confined wind](radhydro-tube.md) adds a variable area and approximate angular transport in one lobe.
