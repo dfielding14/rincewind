@@ -125,6 +125,18 @@ class OpenLobe(unittest.TestCase):
         assert_array_equal(tube.emission_faces(z, q, 1.), [6., 12.])
         assert_array_equal(tube.emission_faces(z, q*0, 1.), [])
 
+    def test_median_and_outer_edge_of_each_emitting_region(self):
+        z = np.arange(20.)
+        q = np.zeros(19)
+        q[3:7] = 1.
+        q[14:17] = [.5, .25, .25]
+        q[-1] = 100.   # The end cap cannot add a new family of rays.
+        marks = tube.emission_faces(z, q, 1., quantiles=(.5, .95, 1.))
+        assert_array_equal(marks, [5., 7., 15., 17.])
+        for bad in (0., 1.1, [], [np.nan]):
+            with self.assertRaises(ValueError):
+                tube.emission_faces(z, q, 1., quantiles=bad)
+
     def test_absorption_escapes_and_restart(self):
         R = 1.e18
         law = Flared(R, 5*R, omega=np.pi)
