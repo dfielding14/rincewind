@@ -1,0 +1,56 @@
+[Dust](dust.md) · [Solver](../rincewind/radhydro/scattered.py) · [Tests](../tests/test_dust_scattering.py)
+
+# Radiation pressure and scattered light
+
+**Forces and images have different accuracy requirements.** Small deflections do little to accelerate the gas but can move a photon out of a star cluster's image. The approximation here targets absorbed power and the force on each flow component.
+
+## What is redistributed?
+
+For each photon group, let $A$ be the total absorption area of ions and grains, $C_s$ the grain scattering area and $g$ the mean cosine of the deflection. Use the [transport scattering area](dust-optics.md) $S=(1-g)C_s$ of the current grain distribution. For $0\le g\le1$, this treats fraction $g$ of scattered photons as traveling exactly forward. The rest scatter isotropically. Attenuate rays with $A+S$ and return the $S$ part to the radiation field. This preserves the first angular moment of a single scattering, as in [Rab et al. (2018), §2.3.1](https://arxiv.org/pdf/1711.07249#page=5). It does not retain higher moments of the phase function. For negative $g$, the reduced isotropic opacity still matches momentum loss in a thin beam but has no interpretation as a forward fraction.
+
+Use the same extinction for the external field, the light born inside each cloud and the escaped cloud emission. A scattered photon can meet other clouds or be absorbed in the cloud where it scattered. Concentric layers average over the illuminated and rear faces. An isotropic source within a layer adds to the scalar field and gives zero net vector flux within its own cloud.
+
+For a homogeneous stationary sphere let $\eta$ be its unscattered escape probability at total reduced extinction. The effective area for removing incident photons is $C=\eta(A+S)$. Repeated isotropic scattering with uniform redistribution throughout the sphere divides this into
+
+$$
+C_{\rm abs}=C\,\frac{A}{A+\eta S},\qquad
+C_{\rm redist}=C\,\frac{\eta S}{A+\eta S}.
+$$
+
+The momentum area for a beam is $C$. This is the [escape probability approximation of Városi & Dwek (1999)](https://arxiv.org/pdf/astro-ph/9905029#page=12) with reduced scattering. More layers resolve the radial distribution of absorption and scattered emission. They cannot resolve a shadow behind a particular cloud.
+
+## Motion and energy
+
+The scalar fluxes $J_N$ and $J_E$ count photons and energy per unit area and time, respectively. Let $H_E$ be the signed radial energy flux. In each group the absorbed power is $A J_E$ and the force is $(A+S) H_E/c$. Return isotropic emission with rates
+
+$$
+Q_N=S J_N,\qquad Q_E=S J_E-u\,S H_E/c .
+$$
+
+Use the phase velocity $u$ halfway through the **total** impulse, shared by all the layers of one cloud. The scattering work is signed. An inflow opposing the light can add energy to the scattered photons. Scattering alone does not heat the gas or power infrared emission. Pay for gas ionization and grain heating out of true absorption alone.
+
+Transport photon number and energy divided by the nominal group energy as two parallel arrays. Sources start with one nominal energy per photon. Scattering changes the mean energy inside each group. Charge rates still use counts and tabulated cross sections. This captures leading [mechanical work in streaming radiation](https://arxiv.org/abs/1404.4652). It omits radiation drag, aberration and transfer across group edges. Use it for $|u|/c\ll1$, $|u|\tau_{\rm tr}/c\ll1$ and shifts small compared with the widths of spectral features and the distance to ionization thresholds. Here $\tau_{\rm tr}$ is the transport optical depth. A more complete [mixed-frame treatment](https://arxiv.org/abs/2407.18304) is needed in other regimes.
+
+## Iteration and budgets
+
+`radhydro.scattered.redistribute` takes the scattering area, the primary light and a function that transports trial isotropic sources. Both sweeps return scalar and radial fluxes followed by any other linear light quantities, with the group axis last. Primary light includes ordinary sources and the initial photon inventory. Each secondary sweep starts empty. A previous scalar field can seed the source shape.
+
+For photon number, write $J=J_0+\lambda J_1$, where $J_1$ is the response to trial source $Q$. Use a separate multiplier for every group,
+
+$$
+\lambda=\frac{\sum S J_0}{\sum(Q-S J_1)} .
+$$
+
+The sums cover shells and phases. Apply the same multiplier to all secondary fluxes, escape rates and new inventories. The denominator counts the trial photons that are absorbed, escape or remain in flight. This enforces the integrated number balance without changing the primary light. Replace $S J_i$ by $S(J_i-uH_i/c)$ for the energy channels. Update the velocity using the total impulse. Check the resulting global balance to $10^{-12}$ of the primary scattered power.
+
+The next trial source is the scattering rate of the combined field. Stop when the sum of absolute source errors per group, divided by the primary scattered rate, is below tolerance. Check the returned error even if the iteration limit is reached. The default limit is 128. High albedo and large optical depth can make convergence slow. Exact integrated conservation at a loose tolerance gives no guarantee on weakly illuminated layers. Tighten the tolerance and refine the spatial grid there.
+
+The [tests](../tests/test_dust_scattering.py) compare steady and finite-time solutions with a dense matrix solve, preserve a uniform isotropic radiation bath and propagate a moving pulse. A stationary sphere with constant scattering coefficient $\chi_s$, zero absorption and luminosity $L$ emitted uniformly inside $R_\star$ has integrated radial force $\chi_s L (R-3 R_\star/4)/c$. At unit radial depth and $R_\star=R/4$, 64 shells and annuli recover the force and the work at $u/c=\pm0.003$ within 0.2%.
+
+## How much does this matter in M82?
+
+Consider the illustrative reddened spectrum along M82's minor axis in [Coker, Thompson & Martini (2013), Fig. 7](https://arxiv.org/pdf/1305.0834). Keep this spectrum fixed, interpret the luminosity as isotropic equivalent and distribute 30% of C and 90% of Fe in fresh 5–250 nm graphite and silicate. With C/H and Fe/H of $2.70\times10^{-4}$ and $3.16\times10^{-5}$ and $1.4m_p$ per H nucleus, the calculated 0.124–13.6 eV thin acceleration at 1 kpc increases from $3.65\times10^{-10}$ to $5.59\times10^{-10}$ cm/s² with scattering. **Omitting scattering misses 35% of the force.** The 1–6 eV band supplies 41% of the total. Assigning one mean photon energy to each of the three intervals 0.124–1, 1–6 and 6–13.6 eV misses 17% of the force. Four logarithmic groups per interval reduce this error to 2%. Ionizing escape remains uncertain. The published M82 force estimate already includes scattering.
+
+An independent calculation followed 300,000 photon histories with the unpolarized Mie phase functions. Taking [warm structure columns inferred by Lopez et al. (2025)](https://arxiv.org/abs/2502.06934) as the diameter columns of uniform spheres, the one-layer model recovered the force and absorbed power within 0.2% at both $2.4\times10^{20}$ and $1.2\times10^{21}$ cm⁻². At $10^{22}$ cm⁻² the integrated errors were −0.61% and +1.31%, respectively. These checks assume a fixed parallel beam, fresh grains and no gas absorption.
+
+**For narrow shadows and UV images, use the physical extinction $A+C_s$ and an angular phase function.** In a separate 153 nm test at unit diameter extinction depth, a disk ten cloud radii downstream received 53% of the unobscured beam with Mie scattering and 62% with reduced scattering. For a 250 pc source disk viewed at 1 kpc, these values became 92.5% and 93.7%. In a spherical wind at unit radial depth the reduced model underestimated UV luminosity outside the stellar image by 46% while reproducing the force within 0.2%. [Draine (2003)](https://arxiv.org/abs/astro-ph/0304060) discusses the wavelength dependence of the phase function.

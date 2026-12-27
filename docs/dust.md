@@ -53,5 +53,6 @@ Large grains in rapidly accelerating hot gas can slip relative to the gas. The m
 
 - [Sputtering, accretion and conserved elemental budgets](dust-evolution.md)
 - [Default optical properties](dust-optics.md) and [published grain tables](dust-tables.md)
+- [Scattering, radiation pressure and tests for M82](dust-scattering.md)
 - [Photoelectric heating and collisional cooling](dust-thermal.md)
 - [Infrared colors, energy balance and escape limits](dust-infrared.md)
