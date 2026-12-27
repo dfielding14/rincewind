@@ -66,6 +66,11 @@ class Inputs(NamedTuple):
     medium: tuple | None = None
 
 
+def clouds_full(state):
+    """Stop near unit filling before retries drive the timestep to roundoff."""
+    return state.medium is not None and state.medium.peak_filling >= 1.-1.e-8
+
+
 def forcing(history, time):
     """Linear interpolation in age with constant continuation at both ends."""
     t, table = history
@@ -206,6 +211,7 @@ def integrate(p, opt, start, stop, limit):
     def more(current):
         s, retries = current
         moving = (s.cap > 0.) & (s.time+s.cap > s.time)
+        moving &= jnp.logical_not(clouds_full(s))
         count = s.steps+s.rejected-start.steps-start.rejected
         return (s.time < stop) & moving & (count < limit) & (retries < 64)
 
