@@ -44,6 +44,7 @@ class State(NamedTuple):
     floor_heat: float = 0.
     contact_radius: float = 0.
     layer_edges: jax.Array | None = None
+    boundary: jax.Array | None = None
 
 
 class Inputs(NamedTuple):
@@ -56,6 +57,7 @@ class Inputs(NamedTuple):
     curve: tuple | None
     screen: jax.Array | None
     mesh: material.Mesh | None = None
+    reservoir: gas.Reservoir | None = None
 
 
 def forcing(history, time):
@@ -75,9 +77,14 @@ def trial(p, opt, s, dt):
     mass, power, stars = forcing(p.history, s.time+.5*dt)
     move = None
     if p.mesh is not None:
-        move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass)
+        move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass,
+                       reservoir=p.reservoir)
     g, good, U, ions, added, out, boost = gas.step(
-        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move)
+        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir)
+    boundary = s.boundary
+    if p.reservoir is not None:
+        boundary = boundary + out
+        out = out.sum(axis=0)
     radius = s.contact_radius if p.mesh is None else g.edge[len(p.mesh.hot)]
     layer = s.layer_edges
     if layer is not None:
@@ -117,7 +124,7 @@ def trial(p, opt, s, dt):
     cap = dt*jnp.minimum(2., jnp.sqrt(ratio))
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
                      contact_radius=radius, layer_edges=layer,
-                     source=s.source+added, out=s.out+out, boost=s.boost+boost,
+                     source=s.source+added, out=s.out+out, boost=s.boost+boost, boundary=boundary,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
                      shielded=s.shielded+dt*field.shielded, stored=field.stored,
                      floor_heat=floor_heat, steps=s.steps+1, sweeps=s.sweeps+count)

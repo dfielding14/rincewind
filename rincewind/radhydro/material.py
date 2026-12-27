@@ -119,8 +119,9 @@ def speeds(mesh, g, U):
     return jax.jvp(positions, (g.edge[marked],), (v,))[1]
 
 
-def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
-    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U)
+def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
+          reservoir=None):
+    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir)
     marked, p, v = fitted(mesh, lo, hi)
     r = g.edge[marked]
     # Runge–Kutta advances the enclosed volume. Recover the displacement
@@ -138,7 +139,7 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
     if original is not None:
         volume += swept(original.edge)
     motion = volume/(3.*dt*jnp.where(g.edge > 0., g.edge**2, 1.))
-    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, None)
+    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, reservoir)
     # Only pressure and work cross material faces. Ions follow the mass flux.
     zero = jnp.zeros_like(p)
     fit = jnp.stack((zero, p, p*v, zero), axis=-1)
