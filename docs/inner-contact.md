@@ -58,6 +58,16 @@ $$
 
 For a corrected speed $w_j$, the extra swept volume is $V_j=\Delta t\,A(w_j-w)$. Compute the intermediate radius with $4\pi(r^3-y^3)/3=V_1$. Use $(V_1+V_2)/2$ in the same equation for the final radius. Thus the geometry uses the same weights as the gas update. The [implementation](../rincewind/outer_contact.py) factors the difference of cubes to keep small corrections accurate. A step that reverses cell order is retried with a shorter duration.
 
+## What changed in a developed shell?
+
+![Heat and gas crossing a cold shell after the same wind is restarted on three grids](figures/shell-heat.png)
+
+Start with a 512-cell `bubble(10, 30, 8)` with cooling slope $-2/3$ and the local turbulence model. At $t=1$, keep the cells or [split each into two or three](running.md#refining-a-checkpoint). Increase `shell_cells` from 12 to 24 or 36 accordingly. Measure the transfers through $t=2$. During this interval the source supplies 2,710 energy units.
+
+In the upper left, subtract heat reaching the inner edge from heat crossing the tracer. At 1,536 cells this difference is **1.07** with the outer fit alone, **0.24** with both speeds estimated once per step, and **0.004** with both updated at each stage. The middle choice is a research control. The upper right counts the enthalpy of gas flowing into the cold band even if that gas flows out during the next stage.
+
+The three restarts inherit the same shell. With the [material mesh](material-shell.md) on from launch, more warm gas can survive between the tracer and the inner edge. When it does work and radiates, a difference between the two heat integrals is expected.
+
 ## Checks before interpreting a wind
 
 Repeat the calculation with `Turbulence(mixing=0.)` and apply the [entropy test](entropy.md) from several starting times. Check shell formation as well as late evolution. A small late deficit can hide earlier numerical losses. Compare both heat integrals and the tracer heat over the same time interval. Opposing mass transfers require measurements at each hydro stage, since even a single step can contain both signs.

@@ -6,9 +6,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from rincewind import budgets, material_shell, radial, wind
-from rincewind.advance import _split_step, hydro_step
+from rincewind.advance import _split_step, hydro_step, wave_limits
 from rincewind.bubble import bubble
-from rincewind.physics import COLD, Cooling
+from rincewind.physics import COLD, GAMMA, Cooling
 from rincewind.turbulence import Turbulence
 
 
@@ -32,20 +32,20 @@ class MaterialShell(unittest.TestCase):
     def test_follow_warm_gas_but_leave_space_at_shock(self):
         x, q = self.x, self.q
         w, faces = self.motion(x, q)
-        np.testing.assert_array_equal(faces[32:42], np.arange(32, 42))
+        np.testing.assert_array_equal(faces[32:42], 1.)
         np.testing.assert_allclose(w[32:42], .4)
-        np.testing.assert_array_equal(faces[50:], -1)
+        np.testing.assert_array_equal(faces[50:], 0.)
         np.testing.assert_array_equal(w[x <= 1.25], 0.)
         self.assertEqual(w[-1], 0.)
         # A flat density maximum must clear the shock. A lower shoulder may approach it.
         _, faces = self.motion(x, q.at[37, 0].set(9.), shock=46)
-        self.assertEqual(faces[37], 37)
-        np.testing.assert_array_equal(faces[42:], -1)
+        self.assertEqual(faces[37], 1.)
+        np.testing.assert_array_equal(faces[42:], 0.)
         # Release on launch, near the shock, or if the tracer leaves its anchor or retreats too far.
         for w, faces in (self.motion(x, q, t=0.), self.motion(x, q, shock=46),
                          self.motion(x, q.at[32, 3].set(1.)),
                          self.motion(x, q.at[:, 1].set(-1.), start=x[32]-.005, tau=.01)):
-            np.testing.assert_array_equal(faces, -1)
+            np.testing.assert_array_equal(faces, 0.)
             np.testing.assert_array_equal(w, 0.)
 
     def test_reject_unresolved_cell_after_batch(self):
@@ -75,7 +75,10 @@ class MaterialShell(unittest.TestCase):
             narrow = x.at[i+1:i+3].set(x[i] + jnp.array([1.e-8, 2.e-8]))
             for bulk in (-2., 0., 2.):
                 speed, tags = material_shell.recover_spacing(narrow, q, bulk, w, faces, source, self.cooling.cutoff)
-                np.testing.assert_array_equal(tags, -1)
+                np.testing.assert_array_equal(tags[i:i+3], 0.)
+                far = (np.arange(len(x)) < i) | (np.arange(len(x)) > i+2)
+                far[32] = False
+                np.testing.assert_array_equal(tags[far], faces[far])
                 np.testing.assert_array_equal(speed[:source+1], 0.)
                 self.assertEqual(speed[-1], 0.)
                 self.assertEqual(speed[32], bulk)
@@ -96,22 +99,70 @@ class MaterialShell(unittest.TestCase):
                 np.testing.assert_array_equal(speed, w)
                 np.testing.assert_array_equal(tags, faces)
             else:
-                np.testing.assert_array_equal(tags, -1)
-                self.assertAlmostEqual(float(speed[32]), .5*(float(w[32])-.4))
+                np.testing.assert_allclose(tags[i:i+2], .5, atol=1.e-8)
+                # One isolated cell opens about its moving midpoint.
+                self.assertGreater(speed[i+1]-speed[i], w[i+1]-w[i])
+                self.assertAlmostEqual(float(speed[i+1]+speed[i]), float(w[i+1]+w[i]))
+                far = (np.arange(len(x)) < i) | (np.arange(len(x)) > i+1)
+                np.testing.assert_array_equal(speed[far], w[far])
+                np.testing.assert_array_equal(tags[far], faces[far])
+
+    def test_leave_room_for_the_tracer_stage_correction(self):
+        tau = .02
+        x, q = self.x, self.q
+        start = x[32]-.005
+        w, faces = self.motion(x, q, start=start, tau=tau)
+        limit = .25*jnp.sqrt(GAMMA*q[32, 2]/q[32, 0])
+        d = np.sqrt(np.finfo(float).eps)*x[54]*np.sqrt(q[53, 2]/(q[53, 0]*self.cooling.cutoff))
+        # Two neighbors share their smaller release. Their extra
+        # opening must leave the fully released cell expanding.
+        for ratio in (1.5, .9):
+            narrow = x.at[53].set(x[54]-ratio*d).at[52].set(x[54]-(ratio+.8)*d)
+            speed, fit = material_shell.recover_spacing(narrow, q, -.25, w, faces, 8, self.cooling.cutoff)
+            self.assertGreaterEqual(x[32]+tau*(speed[32]-limit*fit[32]), start)
+            self.assertGreater(speed[53], speed[52])
+            self.assertAlmostEqual(float(fit[32]), max(0., ratio-1.))
+
+    def test_both_stages_keep_the_opening_and_a_distant_fit(self):
+        w, faces = self.motion(self.x, self.q)
+        x = self.x.at[39].set(self.x[38]+1.e-8)
+        w, faces = material_shell.recover_spacing(x, self.q, .4, w, faces, 8, self.cooling.cutoff)
+        state, _ = wind.initial_state(x, self.q[:, :3], self.gravity, 1.25, 0., 0., 0.)
+        dt = wave_limits(self.q, x, w, .35).min()
+        trial = x+dt*w
+        _, flux, _, ok, _, edges = hydro_step(state.U, x, trial, dt, self.gravity, None, 0., contacts=faces)
+        self.assertTrue(ok)
+        np.testing.assert_array_equal(edges[38:40], trial[38:40])
+        self.assertGreater(edges[39]-edges[38], x[39]-x[38])
+        self.assertAlmostEqual(float(flux[33, 0]/dt), 0., places=12)
+
+    def test_stage_fit_fades_continuously_when_a_cell_narrows(self):
+        w, faces = self.motion(self.x, self.q)
+        q = self.q.at[:, 1].add(.01)
+        root_eps = np.sqrt(np.finfo(float).eps)
+        d = root_eps*self.x[39]*np.sqrt(q[38, 2]/(q[38, 0]*self.cooling.cutoff))
+        for ratio in (2.001, 1.999, 1.5, .99):
+            x = self.x.at[38].set(self.x[39]-ratio*d)
+            trial, weight = material_shell.recover_spacing(x, self.q, .4, w, faces, 8, self.cooling.cutoff)
+            velocity, _ = material_shell.stage_motion(x, q, trial, weight, self.gravity)
+            fraction = np.clip(ratio-1., 0., 1.)
+            self.assertAlmostEqual(float(velocity[38]), float(trial[38]+fraction*(.41-trial[38])))
+            self.assertAlmostEqual(float(velocity[32]), .41)
+            self.assertAlmostEqual(float(velocity[33]), .41)
 
     def test_release_local_compressions_and_reopen_a_narrow_cell(self):
         for q in (self.q.at[38:, 1].set(-1.), self.q.at[38:, 2].set(3.)):
             _, faces = self.motion(self.x, q)
-            self.assertEqual(faces[38], -1)
+            self.assertEqual(faces[38], 0.)
         for i in (31, 32, 37, 44):
             x = self.x.at[i+1].set(self.x[i]+1.e-5)
             w, faces = self.motion(x, self.q)
-            np.testing.assert_array_equal(faces[i:i+2], -1)
+            np.testing.assert_array_equal(faces[i:i+2], 0.)
             self.assertGreater(w[i+1], w[i])
-            self.assertEqual(faces[41], 41)
+            self.assertEqual(faces[41], 1.)
             # Protect narrow cells after the entire layer loses its fit.
             w, faces = self.motion(x, self.q, shock=46)
-            np.testing.assert_array_equal(faces, -1)
+            np.testing.assert_array_equal(faces, 0.)
             self.assertGreater(w[i+1], w[i])
 
     def test_material_faces_pass_pressure_work_and_preserve_scalars(self):
@@ -121,7 +172,7 @@ class MaterialShell(unittest.TestCase):
         U = self.gas(self.q)
         U = jnp.column_stack((U, .01*U[:, 0], .02*U[:, 0]))
         # Deliberately miss the gas speed in the mesh prediction.
-        trial = x+dt*(w+.01*(faces >= 0))
+        trial = x+dt*(w+.01*faces)
         gas, flux, _, ok, parts, edges = hydro_step(
             U, x, trial, dt, self.gravity, None, 0., probe,
             contacts=faces, turbulence=Turbulence(length_growth=1.))
@@ -139,7 +190,7 @@ class MaterialShell(unittest.TestCase):
         q = self.q.at[:, 1].set(0.).at[35:41, 0].set(1./warm)
         dt = (warm**1.5-cold**1.5)*warm/3.
         w, faces = self.motion(self.x, q)
-        np.testing.assert_array_equal(faces[37:39], [37, 38])
+        np.testing.assert_array_equal(faces[37:39], 1.)
         gas, _, _, loss, _, _, ok, _, _, edges = _split_step(
             self.gas(q), self.x, self.x+dt*w, dt, 0., self.cooling, None,
             self.gravity, None, None, contacts=faces)

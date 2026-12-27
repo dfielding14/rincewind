@@ -50,7 +50,7 @@ A pressure jump of a factor of two or a converging velocity jump of a quarter of
 
 If a cell is squeezed below 2% of the width near the tracer, both faces lose their corrections. The mesh pushes them apart at a rate that increases as the width shrinks, limited to eight local sound speeds per face. This protection stays on when the cooling peak disappears. If the tracer loses its anchor, the peak approaches the shock or the anchor nears a launch limit, the mesh returns to its ordinary motion.
 
-The archive contains `material_shell=True` and a Boolean array `material_shell_faces` with the same shape as `edges`. Each entry describes eligibility at the saved time. A release can occur between outputs or at either stage. Restarting reconstructs the selection from the gas and grid.
+The archive contains `material_shell=True` and a Boolean array `material_shell_faces` with the same shape as `edges`. A true entry means that face is eligible for the full contact correction at the saved time. A false entry can mean either no correction or a partial correction during spacing recovery. A release can occur between outputs or at either stage. Restarting reconstructs the selection from the gas and grid.
 
 The option requires a spherical, single-phase powered wind with cooling, turbulence and a shell target of at least four cells. It excludes separate heat conduction, inflow refinement and the detached contact fits. Compare full launches over several grid spacings and halve both `cfl` and `thermal_limit`. Even excellent conservation and a passing passive test leave the turbulent mixing rate to be calibrated.
 
@@ -66,7 +66,16 @@ $$
 d = \sqrt{\epsilon}\,r\,\max\left(1,\sqrt{T/T_{\rm cutoff}}\right).
 $$
 
-If **any** exterior cell falls below $2d$, temporarily release **all** material fits. Gradually increase the weight of a velocity that follows the ordinary wind tracer and stretches the cells toward equal spacing on each side. It has full weight below $d$. The source and outer boundary stay fixed. Once the widths recover, material fits can resume. This changes the motion of cell faces. The Riemann solver still computes gas exchange and pressure work, so repeated releases can increase numerical mixing.
+Assign each exterior cell a release fraction $b$. It is zero above $2d$, one below $d$ and $2-\Delta r/d$ in between. Consider two examples.
+
+- **A single narrow cell touching neither the tracer nor a boundary.** Change just its two face speeds. If they are separating too slowly, increase their separation rate toward the reference rate below. Apply equal and opposite changes so the speed of their midpoint stays the same.
+- **Two neighboring cells.** Pushing on their shared face from opposite sides can keep both cells narrow. Use the smaller of their release fractions to stretch the whole grid toward the reference motion. The cell with the larger fraction can then push its own faces apart a little more.
+
+Across the whole grid, let $s$ be the largest fraction shared by any two neighbors. Include the full $b$ of any cell touching the source, tracer or outer boundary in this maximum. Blend the predicted grid velocity with the reference velocity in the proportion $s$. All remaining cells with $b>s$ have two free endpoints and cannot share a face with each other. Apply their extra opening locally. The source and outer boundary stay fixed.
+
+At both hydro stages, multiply each valid speed correction by $1-\max(b_{\rm left},b_{\rm right})$. At full release neither end of the squeezed cell can undo the opening. At the tracer itself, use $1-s$. The ordinary tracer speed can take it right up to either launch limit. Blending leaves at least a fraction $1-s$ of the original predicted margin for a correction.
+
+During a shared release the predicted motion can change everywhere. If it differs too much from the gas velocity, hydro can still decline a distant correction. The Riemann solver computes the transfers and pressure work even when a fit is lost. Check whether recovery changes the mass of the layer between the tracer and shell and the heat that reaches each edge.
 
 To see why neighboring cells can open together, look at one side of the tracer. Let $k$ be the tracer index, $B$ its ordinary speed, $L$ the length of this part of the grid and $m$ its number of cells. The opening velocity at face $i$ is
 
@@ -75,7 +84,11 @@ w_i=B(1-|z_i|)+(|B|+c_{\max})\left(\frac{i-k}{m}-z_i\right),
 \qquad z_i=\frac{r_i-r_k}{L}.
 $$
 
-Here $c_{\max}$ is the largest sound speed. The first term stretches the grid with the tracer. The second moves each face toward its evenly spaced position. At full strength, subtracting the velocities of adjacent faces gives a positive rate of change of width whenever $\Delta r<L/(2m)$. Partial release can still leave a short timestep. Very hot gas, a low cooling cutoff or a fine grid can trigger the release well before the radii lose precision.
+Here $c_{\max}$ is the largest sound speed. The first term stretches the grid with the tracer. The second moves each face toward its evenly spaced position. Subtracting the reference velocities gives a positive opening rate $g=w_{i+1}-w_i$ whenever $\Delta r<L/(2m)$.
+
+Suppose the original face velocities give an opening rate $u$. Blending the whole grid gives $(1-s)u+sg$. At a cell with $b>s$, add $(b-s)\max(0,g-u)$ to this rate. For $b=1$, the final rate is at least $g$.
+
+**A partial release may last a long time.** For example, consider an isolated cell with two fitted faces that originally move with the gas. If $u<g$, its predicted opening rate increases by $b(g-u)$. If the gas speeds stay the same and both fits pass the safety checks, each hydro stage restores a fraction $1-b$ of the change toward the gas speed. Only $b^2(g-u)$ of the extra opening remains. A narrower neighbor can also compress the cell. Very hot gas, a low cooling cutoff or a fine grid can trigger recovery well before the radii lose precision. A short step can still result when gas flows rapidly across a narrow cell.
 
 Find saved profiles near the release threshold.
 
@@ -94,3 +107,15 @@ print(run["t"][ratio < 2], ratio.min())
 ~~~
 
 Brief releases can be missed between saved profiles. Inspect the step count and transfers through the tracer and both thermal cuts. If a cell is at most 1,024 floating-point spacings wide at its right radius, the solver reports its index, radius and time and stops. It checks for this condition after each batch of steps and when loading a checkpoint. Return to an earlier resolved state or start a fresh comparison on the ordinary tracer mesh. A checkpoint from an earlier version of the code requires its matching solver.
+
+## How much can the release change a wind?
+
+Use the material mesh in the example above with 1,024 cells, time 10, 200 output intervals and `Turbulence()`. Mass and heat below are in simulation units. In a comparison starting from the same gas and grid at time 9.40, one cell near the **outer** edge reached $1.99d$. An earlier rule switched off all fits whenever a width fell below $2d$. Gas crossed the **inner** edge and the mass between the tracer and cold band briefly rose from 6.72 to 24.41. With the local opening, only the two face speeds of that outer cell changed. The intervening mass stayed at 6.72 throughout the episode.
+
+Subtract the heat entering the inner edge from the heat crossing the tracer. From 9.40 to 10, the net heat supplied to the intervening gas was **1.237** with local recovery, **4.091** when every fit was released (`4a09dad`) and **1.237** with spacing recovery off (`ae1fd96`). The three grids needed 371,581, 421,467 and 371,581 steps, respectively. The mesh without recovery is useful for this particular comparison. It lost radial precision in other winds with rapid cooling.
+
+The cost depends on the wind. In two launches with tabulated solar cooling and no turbulent heat, changing from global to local release reduced steps by 14% at 144 cells and increased them by 6% at 288 cells. A 576-cell continuation from 1.625 to 4 Myr needed 13% more steps. At a tracer radius of 1.4 kpc the median shocked-wind pressure, weighted by radial cell width, changed by less than 0.25% in all three comparisons. The 576-cell wind's net outward enthalpy transfer through the tracer rose from 0.011% to 0.020% of injection over 2–4 Myr. **Halving both timestep limits** with the new rule brought this small transfer down to roundoff and reduced the wind mass below $10^5$ K by 25%.
+
+For a more sensitive case, repeat the first example with `Turbulence()`, 128 cells and a cooling coefficient independent of temperature (`alpha=0.`). Several neighboring cells narrowed together. Changing from the global to the new rule raised cold mass at time 2 from 64.2 to 69.7 and cumulative heat crossing the tracer from 19.7 to 26.8. At the inner cold edge the heat changed from 4.39 to 4.34. The number of steps more than doubled. With the new rule, halving both timestep limits reduced tracer heat to 21.9. Reducing $d$ by just 1% in a separate trial brought it to 19.0.
+
+**A stable pressure or heat integral does not establish convergence of the cold mass.** Repeat the launch at different resolutions and inspect which gas joins the cold band.

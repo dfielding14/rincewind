@@ -65,7 +65,7 @@ def motion(t, x, q, w, rsrc, ref, cooling, gravity, shock, *, start=None, tau=0.
         active &= (moved > start+margin) & (moved < .5*(x[-1]+x[k])-margin)
         clipped = jnp.clip(ordinary[k], (start-x[k])/tau, .5*(x[-1]-x[k])/tau)
         ordinary = ordinary.at[k].set(clipped)
-    faces = jnp.where(active & material & valid, i, -1)
+    faces = (active & material & valid).astype(w.dtype)
     speed = jnp.where(active, trial, ordinary)
     return jnp.where((x > rsrc) & (i < n), speed, w), faces
 
@@ -74,8 +74,11 @@ def stage_motion(x, q, w, faces, gravity):
     """Refresh contact velocities with the same safety checks at both stages."""
     velocity, valid, sound = speeds(x, q, gravity)
     signal = jnp.pad(jnp.minimum(sound[1:], sound[:-1]), 1)
-    use = (faces >= 0) & valid & (abs(velocity-w) < .25*signal)
-    speed = jnp.where(use, velocity, w)
+    use = (faces > 0.) & valid & (abs(velocity-w) < .25*signal)
+    # Keep the exact contact speed for a full fit. For a partial fit,
+    # apply only the allowed fraction of the correction to the prediction.
+    weighted = jnp.where(faces == 1., velocity, w+faces*(velocity-w))
+    speed = jnp.where(use, weighted, w)
     return speed, speed-w
 
 
@@ -87,8 +90,8 @@ def recover_spacing(x, q, bulk, w, faces, source, cutoff):
     width = jnp.finfo(x.dtype).eps**.5 * x[source+1:]
     # Hot gas can impose the same short sound-crossing time in wider cells.
     width *= jnp.sqrt(jnp.maximum(1., q[source:, 2]/(q[source:, 0]*cutoff)))
-    ratio = (jnp.diff(x[source:])/width).min()
-    weight = jnp.clip(2.-ratio, 0., 1.)
+    ratio = jnp.diff(x[source:])/width
+    cell = jnp.pad(jnp.clip(2.-ratio, 0., 1.), (source, 0))
 
     def release():
         # Stretch with the tracer and relax toward equal spacing on each
@@ -98,8 +101,24 @@ def recover_spacing(x, q, bulk, w, faces, source, cutoff):
         uniform = (i-k)/jnp.where(i <= k, k-source, n-k)
         fastest = jnp.sqrt(GAMMA*q[:, 2]/q[:, 0]).max()
         opening = bulk*(1.-abs(place))+(abs(bulk)+fastest)*(uniform-place)
-        change = (i > source) & (i < n)
-        speed = jnp.where(change, (1.-weight)*w+weight*opening, w)
-        return speed, jnp.where(change, -1, faces)
+        # Neighbors share a face. Use the common part of their request
+        # to open the grid together. Include cells touching an anchor.
+        left = jnp.pad(cell, (1, 0))
+        right = jnp.pad(cell, (0, 1))
+        adjacent = jnp.maximum(left, right)
+        interior = (i > source) & (i < n)
+        anchored = ~interior | (i == k)
+        shared = jnp.where(anchored, adjacent, jnp.minimum(left, right)).max()
+        speed = jnp.where(interior, (1.-shared)*w+shared*opening, w)
 
-    return jax.lax.cond(weight > 0., release, lambda: (w, faces))
+        # The remaining cells have two free faces and share none with
+        # each other. Increase their separation without changing the
+        # speed of their midpoint.
+        extra = jnp.maximum(cell-shared, 0.)
+        push = .5*extra*jnp.maximum(jnp.diff(opening)-jnp.diff(w), 0.)
+        speed -= jnp.diff(jnp.pad(push, 1))
+        # At full release neither stage can undo the opening. The tracer
+        # correction shrinks with its margin from the launch limits.
+        return speed, (1.-adjacent.at[k].set(shared))*faces
+
+    return jax.lax.cond(cell.max() > 0., release, lambda: (w, faces))
