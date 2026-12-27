@@ -34,11 +34,11 @@ class ImplicitTests(unittest.TestCase):
         assert_allclose(residual["photons"]/(1.+b.photons.sum(0)), 0., atol=1.e-13)
         return b
 
-    def test_opaque_illuminated_hydrogen(self):
+    def opaque_cloud(self, x):
         # All photons are at threshold. Enthalpy and n_H are constant.
         # Trapped recombination light gives dx/dt = alpha_B n_H (xeq^2 - x^2).
         E, alpha, trapped = 13.598, 4.e-13, .4
-        x, eq, nH, r = .38, .4, 1.e4, 1.e16
+        eq, nH, r = .4, 1.e4, 1.e16
         rates = dict(Z=[1], abundance=[1.], atomic_weight=[1.], logT=[2., 9.],
                      impact=np.zeros((2, 2)), sigma=[[1.e-12], [0.]],
                      threshold=[E, 0.], energy=[E], recombination=[[0., alpha]]*2)
@@ -61,6 +61,14 @@ class ImplicitTests(unittest.TestCase):
         root = 2.*a/(1.+np.sqrt(1.+4.*dt*k*a))
         assert_allclose(q["fractions"][:, 1, 1], root, rtol=1.e-7)
         assert_allclose(q["temperature"][:, 1], 1.e4*(1.+x)/(1.+root), rtol=1.e-7)
+        return w, s, k, eq
+
+    def test_recombining_opaque_skin(self):
+        self.opaque_cloud(.997)
+
+    def test_opaque_illuminated_hydrogen(self):
+        x = .38
+        w, s, k, eq = self.opaque_cloud(x)
         exact = eq*np.tanh(1.+np.arctanh(x/eq))
         errors = []
         for count in (4, 16):
