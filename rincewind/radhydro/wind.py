@@ -59,7 +59,7 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, focus=None):
+                 material_face=None, material_cells=0, focus=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -81,9 +81,9 @@ class Wind:
         if material_face is not None:
             if screen is not None:
                 raise ValueError("Use fixed shells for a stationary screen")
-            mesh = material.setup(g, material_face, radius, annuli, focus, potential)
-        elif focus is not None:
-            raise ValueError("Set material_face before requesting mesh focus")
+            mesh = material.setup(g, material_face, radius, annuli, focus, potential, material_cells)
+        elif focus is not None or material_cells != 0:
+            raise ValueError("Set material_face before requesting focus or material_cells")
         ng = len(plasma.photon)
         source = history(age, mass, power, photons, ng)
         background = checked(np.broadcast_to(background, ng), (ng,), "background")
@@ -145,6 +145,7 @@ class Wind:
         stored = self._background_light() if self.options.light_travel else None
         return jax.device_put(State(
             contact_radius=np.float64(radius),
+            layer_edges=None if mesh is None else mesh.layer,
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
             initial=inventory(net, U, populations), source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
@@ -167,7 +168,7 @@ class Wind:
         mesh = self.inputs.mesh
         if mesh is None:
             return self.inputs.grid
-        return material.grid(mesh, state.contact_radius)
+        return material.grid(mesh, state.contact_radius, state.layer_edges)
 
     def profile(self, state):
         """Cell averages and the photon field from the last accepted source step."""
@@ -209,6 +210,8 @@ class Wind:
     def save(self, state, path):
         """Atomically replace a checkpoint. Use one path per wind."""
         data = state._asdict()
+        if data["layer_edges"] is None:
+            del data["layer_edges"]
         if data.pop("stored") is not None:
             data.update(zip(("inward", "outward", "cavity"), state.stored))
         with checkpoint.atomic(Path(path)) as out:
@@ -219,7 +222,10 @@ class Wind:
         with np.load(path) as data:
             if data["signature"] != self._signature:
                 raise ValueError("Checkpoint needs the same solver, JAX version and wind setup")
-            values = {k: data[k] for k in State._fields if k != "stored"}
+            values = {k: data[k] for k in State._fields if k not in ("stored", "layer_edges")}
+            mesh = self.inputs.mesh
+            if mesh is not None and mesh.layer is not None:
+                values["layer_edges"] = data["layer_edges"]
             if self.options.light_travel:
                 values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
             return jax.device_put(State(**values))

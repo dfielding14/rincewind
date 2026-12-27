@@ -1,4 +1,4 @@
-"""Follow a material surface between the injection region and the outer wall."""
+"""Follow the wind boundary and optionally individual cells outside it."""
 
 from typing import NamedTuple
 
@@ -8,7 +8,7 @@ import numpy as np
 
 from .. import radial
 from ..physics import GAMMA
-from . import gas
+from . import gas, riemann
 
 
 class Mesh(NamedTuple):
@@ -19,13 +19,18 @@ class Mesh(NamedTuple):
     focus: tuple | None
     potential: tuple | None
     annuli: np.ndarray
+    layer: np.ndarray | None = None
 
 
-def setup(g, k, source, annuli, focus, potential):
+def setup(g, k, source, annuli, focus, potential, cells=0):
     x = g.edge
     if (isinstance(k, (bool, np.bool_)) or not isinstance(k, (int, np.integer))
             or not 0 < k < len(x)-1 or x[k] < source):
         raise ValueError("material_face must index an interior face at or beyond the source")
+    if (isinstance(cells, (bool, np.bool_)) or not isinstance(cells, (int, np.integer))
+            or not 0 <= cells < len(x)-1-k):
+        raise ValueError("material_cells must leave at least one cell between the layer and the wall")
+    layer = x[k+1:k+cells+1] if cells else None
     if focus is not None:
         start, stop, factor = focus
         if not (x[k] <= start < stop < x[-1] and 1. <= factor < np.inf):
@@ -34,7 +39,7 @@ def setup(g, k, source, annuli, focus, potential):
     # Preserve the input spacing. Allow the inner grid to stretch more
     # far from the source than near its center.
     hot = np.log1p((x[:k]-x[0])/source) / np.log1p((x[k]-x[0])/source)
-    widths = np.diff(x[k:])/(x[-1]-x[k])
+    widths = np.diff(x[k+cells:])/(x[-1]-x[k+cells])
     table = None
     if potential is not None:
         r = source*np.expm1(np.linspace(0., np.log1p((x[-1]-x[0])/source), 2049))
@@ -43,10 +48,10 @@ def setup(g, k, source, annuli, focus, potential):
         if phi.shape != r.shape or not np.isfinite(phi).all():
             raise ValueError("Need a finite gravitational potential throughout the domain")
         table = r, phi
-    return Mesh(float(source), (x[0], x[-1]), hot, widths, focus, table, np.asarray(annuli, float))
+    return Mesh(float(source), (x[0], x[-1]), hot, widths, focus, table, np.asarray(annuli, float), layer)
 
 
-def edges(mesh, radius):
+def edges(mesh, radius, layer=None):
     a, b = mesh.bounds
     inner = a+mesh.source*jnp.expm1(mesh.hot*jnp.log1p((radius-a)/mesh.source))
     width = mesh.widths
@@ -57,13 +62,17 @@ def edges(mesh, radius):
         weight = jnp.linspace(-1., 0., len(width))
         width = width*factor**(weight*smooth)
     rel = jnp.cumsum(width)
-    outer = radius+(b-radius)*(rel[:-1]/rel[-1])
-    return jnp.concatenate((inner, jnp.array([radius]), outer, jnp.array([b])))
+    anchors = jnp.atleast_1d(radius)
+    if mesh.layer is not None:
+        anchors = jnp.concatenate((anchors, mesh.layer if layer is None else layer))
+    start = radius if mesh.layer is None else anchors[-1]
+    outer = start+(b-start)*(rel[:-1]/rel[-1])
+    return jnp.concatenate((inner, anchors, outer, jnp.array([b])))
 
 
 @jax.jit
-def grid(mesh, radius):
-    x = edges(mesh, radius)
+def grid(mesh, radius, layer=None):
+    x = edges(mesh, radius, layer)
     r = radial.centers(x)
     def phi(y):
         return jnp.zeros_like(y) if mesh.potential is None else jnp.interp(y, *mesh.potential)
@@ -91,27 +100,38 @@ def contact(lo, hi, k):
     return jnp.where(p > 0., p, rare_p), jnp.where(p > 0., v, rare_v)
 
 
-def speeds(mesh, g, U):
+def fitted(mesh, lo, hi):
+    """Pressure and speed at each face with zero mass flux."""
     k = len(mesh.hot)
+    if mesh.layer is None:
+        p, v = contact(lo, hi, k)
+        return k, p, v
+    end = k+len(mesh.layer)+1
+    p, v = riemann.star(hi[k-1:end-1, :3], lo[k:end, :3])
+    return slice(k, end), p, v
+
+
+def speeds(mesh, g, U):
     lo, hi, *_ = gas.reconstruct(g, U)
-    _, v = contact(lo, hi, k)
-    return jax.jvp(lambda r: edges(mesh, r), (g.edge[k],), (v,))[1]
+    marked, _, v = fitted(mesh, lo, hi)
+    def positions(r):
+        return edges(mesh, r) if mesh.layer is None else edges(mesh, r[0], r[1:])
+    return jax.jvp(positions, (g.edge[marked],), (v,))[1]
 
 
 def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
-    k = len(mesh.hot)
     lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U)
-    p, v = contact(lo, hi, k)
-    r = g.edge[k]
+    marked, p, v = fitted(mesh, lo, hi)
+    r = g.edge[marked]
     # Runge–Kutta advances the enclosed volume. Recover the displacement
     # from a difference of cubes without subtracting nearly equal radii.
     delta = 3.*dt*r*r*v
     if original is not None:
-        a = original.edge[k]
+        a = original.edge[marked]
         delta = .5*(delta+(a-r)*(a*a+a*r+r*r))
     trial = jnp.cbrt(r**3+delta)
     radius = r+delta/(r*r+r*trial+trial*trial)
-    h = grid(mesh, radius)
+    h = grid(mesh, radius) if mesh.layer is None else grid(mesh, radius[0], radius[1:])
     def swept(x):
         return (h.edge-x)*(h.edge**2+h.edge*x+x**2)
     volume = swept(g.edge)
@@ -119,8 +139,10 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
         volume += swept(original.edge)
     motion = volume/(3.*dt*jnp.where(g.edge > 0., g.edge**2, 1.))
     flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, None)
-    # Only pressure and work cross this surface. Ions use the mass flux.
-    flux = flux.at[k].set(g.area[k]*jnp.array([0., p, p*v, 0.]))
+    # Only pressure and work cross material faces. Ions follow the mass flux.
+    zero = jnp.zeros_like(p)
+    fit = jnp.stack((zero, p, p*v, zero), axis=-1)
+    flux = flux.at[marked].set(g.area[marked, None]*fit)
     if mesh.potential is not None:
         # Flow carries potential energy through moving faces. Also subtract
         # the potential change of the gas still in each moving shell.
@@ -140,6 +162,6 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.):
     rho, speed, pressure, _ = q.T
     rel = jnp.maximum(abs(speed-motion[:-1]), abs(speed-motion[1:]))
     travel = dt*(rel+jnp.sqrt(GAMMA*pressure/rho))
-    good = (p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
+    good = jnp.all(p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
     good &= jnp.all(travel <= .8*jnp.diff(g.edge))
     return h, flux, force, good

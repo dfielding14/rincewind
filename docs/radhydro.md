@@ -79,12 +79,36 @@ print(gas.contact_radius/pc, wind.grid(gas).edge[10]/pc)
 
 - Supply an interior edge index as `material_face`. Start the face at or outside the source. Shell 0 is between faces 0 and 1. Pressure and work cross the selected face. Its mass and ion fluxes are zero. If it retreats into the source, injection can add mass on both sides.
 - By default the spacing outside the moving face contracts in proportion to the distance to the outer boundary. The optional `focus=(start, stop, factor)` gradually increases the ratio of last to first cell width on this side by `factor` as the face moves from `start` to `stop` [cm]. This concentrates cells just outside the selected face. Keep enough cells at the forward shock as well.
-- For each state, use `wind.grid(state)` for cell edges and volumes. The grid in `wind.inputs` describes the initial conditions. The pressure and velocity of the HLLC contact set the pressure work and change in enclosed volume at both stages of the gas update. For a strong expansion the solver can use the two-rarefaction pressure instead. A vacuum between the two sides is unsupported.
+- For each state, use `wind.grid(state)` for cell edges and volumes. The grid in `wind.inputs` describes the initial conditions. With one material face, the pressure and velocity of the HLLC contact set the pressure work and change in enclosed volume at both stages of the gas update. For a strong expansion the solver can use the two-rarefaction pressure instead. A vacuum between the two sides is unsupported.
 - The inner cells stretch as the bubble grows. Check how many still cover the source. For transport the solver splits the cell that straddles the source edge. This keeps stellar emission inside its true radius. For the gas, injected mass and heat still mix throughout that cell. Include the source radius in the sky grid, as the integer `annuli` option does.
 - The solver samples the gravitational potential on the input grid and a 2,049-point radial grid. The gravity calculation accounts for the change in the potential at each cell's moving center.
 - Choose instantaneous transport or [finite light travel time](#light-travel-time). A stationary screen requires fixed shells. Stop before the moving face reaches either boundary.
 
 The chosen material surface always follows the same enclosed gas, apart from injection. It can separate from the first cold cell, a receding ionization front or the radius at which the wind fraction is 50%. Measuring the distance between these surfaces is useful. Compare both pressure and the number of cells that contribute most of the line flux when changing the grid.
+
+### Let a layer compress with the gas
+
+The swept gas can condense to much less than one cell width even if the wind boundary is at exactly the right radius. To follow this compression, give the first few ambient cells **their own moving surfaces**.
+
+```python
+import numpy as np
+from examples.ionizing_cluster import cluster, Myr, pc
+
+wind = cluster(material_face=11, material_cells=20, annuli=16)
+start = wind.initial(1., 8000.)
+end = wind.advance(start, .5*Myr)
+layer = slice(11, 31)
+np.testing.assert_allclose(end.U[layer, 0], start.U[layer, 0], rtol=1.e-12)
+print("Narrowest swept cell [pc]", np.diff(wind.grid(end).edge)[layer].min()/pc)
+```
+
+Here face 11 starts at 55 pc. The next 20 cells keep their initial masses, as long as no mass is injected into them. They start 5 pc wide. By 0.5 Myr one is only about 0.042 pc wide. Face 31 moves with the gas. Leave at least one ordinary cell between it and the wall. `focus` now changes only the spacing **outside** face 31. `state.layer_edges` contains the positions of faces 12 through 31 and is saved in the checkpoint.
+
+With `material_cells > 0` the solver [matches the pressure and speed on both sides](../rincewind/radhydro/riemann.py) of each material face, including the first one. It solves the shock or rarefaction relation for an ideal gas with $\gamma=5/3$. Use $P^{1/5}$ as the unknown. A rarefaction is linear in this variable, and the shock curve is convex. Starting above the root gives a fast Newton iteration. The original one-face solver remains the default.
+
+Choose the layer by the **mass** the shock will sweep up. For initially stationary gas of uniform density $\rho_0$, let $R$ be the initial wind boundary and $R_s$ the largest shock radius of interest. The swept mass is about $4\pi\rho_0(R_s^3-R^3)/3$. An outer shock that leaves the marked mass can cool into an unresolved sheet. Gas that has already cooled into a single marked cell also stays in that cell. Subdivide the initial mass and rerun from launch to check the density, opacity and line flux. Very narrow cells can make the timestep short.
+
+In a bubble test inspired by J1416+1223, changing the mesh at 1 Myr restored the thermal pressure of the inner cold gas. An estimate from its acceleration agreed within 2% of the driving pressure at 1.10 Myr. The amount of gas that had already cooled still depended on the earlier mesh. [See the comparison with Hα and silicon](https://github.com/dfielding14/rincewind/blob/study/classy/study/classy/SHELL.md).
 
 ## Atomic tables
 
