@@ -35,9 +35,10 @@ def _cooling(p, T, pressure, reference, *, spectrum=False):
     P = jnp.broadcast_to(pressure, T.shape).ravel()
     rho = P/(K_B*T.ravel()*(x @ (net.weight+net.electrons)))
     number = rho[:, None]*(x*net.weight)
-    pairs = number*(rho*(x @ net.electrons))[:, None]
+    ne = rho*(x @ net.electrons)
+    pairs = number*ne[:, None]
     loss = (pairs*charge.linear(net.power, at)).sum(1)
-    loss += coupling.neutral_loss(net, at, number)
+    loss += coupling.neutral_loss(net, at, number, ne)
     if p.curve is not None:
         loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T.ravel()), *p.curve, left=0.)
     if spectrum:

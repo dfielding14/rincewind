@@ -63,7 +63,7 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     area = gas.reshape(grain.shape)+grain
     lost = (pairs*charge.linear(net.power, at)).sum(axis=1)
     number *= a.density.ravel()[:, None]
-    lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number)
+    lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number, ne)
     emitted = jnp.zeros_like(grain)
     if opt.self_light:
         emitted = charge.spectrum(net, at, pairs).reshape(grain.shape)

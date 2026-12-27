@@ -5,7 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from . import charge, exchange, rays, tube
+from . import charge, exchange, fine, rays, tube
 from .gas import primitive_gas
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -37,13 +37,14 @@ def transport(grid, chords, opacity, stars, wind, background, stored=None, dt=No
     return light, jnp.pi*grid.area[-1]*background
 
 
-def neutral_loss(net, at, number):
-    """Escaping line emission excited by neutral collisions [erg/cm³/s]."""
+def neutral_loss(net, at, number, ne=None):
+    """Neutral collisions and density corrections to electron loss [erg/cm³/s]."""
+    delta = fine.correction(net, at, number, ne)
     if net.neutral_lines is None:
-        return 0.
+        return delta
     partner, ion, table = net.neutral_lines
     pairs = number[:, partner]*number[:, ion]
-    return jnp.sum(pairs*charge.linear(table, at), axis=1)
+    return delta+jnp.sum(pairs*charge.linear(table, at), axis=1)
 
 
 def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
@@ -53,7 +54,7 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
     k = number @ net.sigma
     pairs = number*(grid.volume*ne)[:, None]
     loss = jnp.sum(pairs*charge.linear(net.power, at), axis=1)
-    loss += grid.volume*neutral_loss(net, at, number)
+    loss += grid.volume*neutral_loss(net, at, number, ne)
     wind = charge.spectrum(net, at, pairs) if self_light else jnp.zeros_like(k)
     opacity = k if screen is None else k+screen
     light, outer = transport(grid, chords, opacity, stars, wind, background, stored, dt)
@@ -73,7 +74,7 @@ def dark(grid, net, rho, pressure, x, curve, *, volume=None, depleted=False):
     if curve is None:
         at = charge.interval(net.logT, T)
         loss = ne*rho*jnp.sum(y*net.weight*charge.linear(net.power, at), axis=1)
-        loss += neutral_loss(net, at, (y*net.weight)*rho[:, None])
+        loss += neutral_loss(net, at, (y*net.weight)*rho[:, None], ne)
     else:
         loss = (rho*net.nuclei[0])**2*jnp.interp(jnp.log10(T), *curve, left=0.)
     n, k = len(T), len(net.photon)

@@ -7,6 +7,7 @@ import numpy as np
 
 from ..radiation import atoms, spectra
 from ..radiation.atoms import EV, K_B, M_H
+from . import fine
 from .exchange import Exchange, from_tables
 
 
@@ -28,6 +29,7 @@ class Plasma(NamedTuple):
     binding: np.ndarray          # [ion] cumulative ionization cost times weight
     neutral_lines: tuple | None = None  # collider indices, target indices, loss coefficients
     atomic_weight: np.ndarray | None = None  # mass per nucleus in hydrogen masses
+    fine_structure: fine.Lines | None = None
 
 
 def checked(value, shape, label):
@@ -55,7 +57,7 @@ def neutral_lines(rates, shape, Z):
         return np.asarray(partners), np.asarray(targets), np.hstack(power)
 
 
-def plasma(rates, emission):
+def plasma(rates, emission, *, fine_structure=None):
     """Build a low-density network. See docs/radhydro.md for table units.
 
     emission[T, ion, g] gives energy emitted per electron and emitting ion.
@@ -115,10 +117,13 @@ def plasma(rates, emission):
     if np.any(power < (1-1.e-10)*capture):
         raise ValueError("Include recombination binding energy in bolometric emission")
     bands = emitted[..., :-1]/(energy*EV)
-    return Plasma(knots, impact, alpha, sigma+double, double, power,
-                  bands, energy*EV, from_tables(rates, charge, bare, threshold),
-                  members, element, nuclei, number,
-                  number*charge, number*cost*EV, neutral_lines(rates, shape, Z), weight)
+    net = Plasma(knots, impact, alpha, sigma+double, double, power,
+                 bands, energy*EV, from_tables(rates, charge, bare, threshold),
+                 members, element, nuclei, number,
+                 number*charge, number*cost*EV, neutral_lines(rates, shape, Z), weight)
+    if fine_structure is not None:
+        net = net._replace(fine_structure=fine.prepare(net, fine_structure))
+    return net
 
 
 def hydrogen(edges=None):
