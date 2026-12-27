@@ -84,7 +84,9 @@ If this is negative, scalar pressure cannot steer the assumed streamlines at the
 
 ## Check the budgets
 
-Rows 0 to 2 of `state.light_boundary` count photons escaping through the inner end, outer end and sides, respectively. Their sum is `state.photons[3]`. Each column is one energy group, summed over stars, wind and background. Row 3 counts escaped photons weighted by their signed axial direction cosine. Row 4 counts photons removed from the beams with the same weight, **including absorption by a passive screen**. Multiply either row by `wind.inputs.plasma.photon / 2.99792458e10` to obtain impulse in g cm/s. Only the share absorbed by the gas contributes to its radiative impulse.
+Rows 0 to 2 of `state.light_boundary` count photons escaping through the inner end, outer end and sides, respectively. Their sum is `state.photons[3]`. Each column is one energy group summed over radiation sources.
+
+Multiply rows 3 and 4 by `wind.inputs.plasma.photon / 2.99792458e10` to read signed axial momentum in g cm/s per group. Row 3 records what escapes. Row 4 records what the beams transfer to matter, **including any passive screen**. The screen's share does not accelerate the gas. For photons at the group energy the weight in either row is simply the signed axial direction cosine. If scattering shifts the photon energy, the weight also includes its ratio to the group energy.
 
 The incoming isotropic background and the isotropic sources each have zero net axial momentum. `wind.residuals(state)["light_momentum"]` checks the sum of the two signed impulses in each group. Check `"photons"` against all light entering and emitted into the modeled bands, and `"momentum"` and `"energy"` against the gas budgets. Closure alone says little about the accuracy of the illumination.
 
