@@ -27,22 +27,25 @@ class Paths(NamedTuple):
     faces: np.ndarray | None = None
 
 
-def emission_faces(edge, emitted, radius, count=2):
-    """Suggest up to two extra tube_faces [cm] for a new run.
+def emission_faces(edge, emitted, radius, count=2, *, quantiles=(.95,)):
+    """Suggest extra tube_faces [cm] around one or two emitting regions.
 
     Give wind photon rates [1/s] per gas cell, optionally by group.
     Consider cells whose upper face lies strictly between the stellar
-    surface and outer boundary. For two marks, split this distribution
+    surface and outer boundary. For count=2, split this distribution
     to minimize the rate-weighted height variance within the two regions.
-    Mark the first face enclosing 95% of the rate in each region.
-    This heuristic favors outward light from narrow emitting layers.
+    Mark the first face enclosing each requested fraction of the rate
+    per region. Try (.5, .95) to resolve the interior of a broad source.
     """
     z, q = np.asarray(edge, float), np.asarray(emitted, float)
     if (z.ndim != 1 or len(z) < 2 or not np.all(np.isfinite(z))
             or np.any(np.diff(z) <= 0.) or not z[0] <= radius <= z[-1]):
         raise ValueError("Need increasing gas edges containing the stellar surface")
     if count not in (1, 2):
-        raise ValueError("Choose one or two marks")
+        raise ValueError("Choose one or two emitting regions")
+    f = np.atleast_1d(np.asarray(quantiles, float))
+    if f.ndim != 1 or not f.size or not np.all((f > 0.) & (f <= 1.)):
+        raise ValueError("Give emission quantiles in (0, 1]")
     if (q.ndim not in (1, 2) or len(q) != len(z)-1
             or np.any(q < 0.) or not np.all(np.isfinite(q))):
         raise ValueError("Give nonnegative photon rates by cell or by cell and group")
@@ -62,8 +65,11 @@ def emission_faces(edge, emitted, radius, count=2):
         gain = (left/q.sum())*(right/q.sum())*(b/right-a/left)**2
         cuts.append(gain.argmax()+1)
 
-    return np.array([h[np.searchsorted(w.cumsum(), .95*w.sum())]
-                     for h, w in zip(np.split(z, cuts), np.split(q, cuts))])
+    marks = []
+    for h, w in zip(np.split(z, cuts), np.split(q, cuts)):
+        cumulative = w.cumsum()
+        marks.extend(h[np.searchsorted(cumulative, f*cumulative[-1])])
+    return np.unique(marks)
 
 
 def overlap(a, b, d, xp):
