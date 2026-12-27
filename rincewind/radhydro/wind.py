@@ -37,6 +37,37 @@ def inventory(net, U, ions):
     return np.append(U.sum(axis=0), ions.sum(axis=0) @ net.binding)
 
 
+def flow_states(value, n):
+    q = np.asarray(value, float)
+    if q.shape != (n, 3) or not np.isfinite(q).all() or np.any(q[:, ::2] <= 0.):
+        raise ValueError("Need (density, velocity, pressure) with positive density and pressure")
+    return q
+
+
+def collisional(net, q):
+    """Temperature and dark ion fractions at the specified gas pressures."""
+    rho, _, pressure = q.T
+    x = np.broadcast_to(net.electrons == 0., (len(q), len(net.weight))).astype(float)
+    zero = np.zeros_like(x)
+    y, error = jax.jit(charge.at_pressure)(net, rho, pressure, x, (zero, zero))
+    if not error <= 1.e-8:
+        raise ValueError("Failed to find collisional equilibrium at the initial pressure")
+    return charge.thermal(net, rho, pressure, y)[1], y
+
+
+def boundary(net, edge, reservoir):
+    """The subsonic sink state and fresh, wind-free gas at the outer edge."""
+    if callable(reservoir):
+        q = flow_states(reservoir(edge[[0, -1]]), 2)
+        _, ions = collisional(net, q[1:])
+    else:
+        q = flow_states([reservoir.inner, reservoir.outer], 2)
+        ions = reservoir.ions
+    if edge[0] == 0. or np.any(q[:, 1] > 0.):
+        raise ValueError("A reservoir needs a positive inner radius and nonpositive velocities")
+    return gas.Reservoir(*q, fractions(net, ions, 1)[0])
+
+
 class AdvanceError(RuntimeError):
     """An integration stopped early. state contains the last accepted step."""
 
@@ -62,7 +93,7 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, material_cells=0, focus=None, geometry=None,
+                 material_face=None, material_cells=0, focus=None, reservoir=None, geometry=None,
                  tube=None, tube_faces=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
@@ -128,8 +159,10 @@ class Wind:
                     or not np.isfinite(T).all() or T[0] <= 0 or not np.all(np.diff(T) > 0)):
                 raise ValueError("A cooling curve requires cie and increasing temperatures [K]")
             curve = np.log10(T), checked(L, T.shape, "cooling coefficients per n_H squared")
+        if reservoir is not None:
+            reservoir = boundary(plasma, g.edge, reservoir)
         self.inputs = jax.device_put(
-            Inputs(g, plasma, chords, source, background, injected, curve, screen, mesh))
+            Inputs(g, plasma, chords, source, background, injected, curve, screen, mesh, reservoir))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor),
                                geometry=geometry)
@@ -178,11 +211,25 @@ class Wind:
             light_boundary=boundary,
             contact_radius=np.float64(radius),
             layer_edges=None if mesh is None else mesh.layer,
+            boundary=None if self.inputs.reservoir is None else np.zeros((2, 5)),
             time=np.float64(time), cap=np.float64(np.inf), U=U, ions=populations, flux=field,
             initial=inventory(net, U, populations), source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
             steps=np.int64(0), rejected=np.int64(0), sweeps=np.int64(0),
             stored=stored, floor_heat=np.float64(0.)))
+
+    def initial_flow(self, profile, *, time=0.):
+        """Sample a cgs (rho, v, P) profile with collisional equilibrium ions.
+
+        Radiation and chemical evolution begin on advance, so the initial
+        gas is identical for dark, illuminated and wind experiments.
+        """
+        net, r = self.inputs.plasma, np.asarray(self.inputs.grid.center)
+        q = flow_states(profile(r), len(r))
+        T, ions = collisional(net, q)
+        floor = self.options.temperature_floor
+        T = np.where(np.isclose(T, floor, atol=0., rtol=1.e-8), floor, T)
+        return self.initial(q[:, 0]*net.nuclei[0], T, q[:, 1], ions=ions, time=time)
 
     def advance(self, state, stop, *, limit=100000):
         """Return a new state at absolute time stop [s]. The input is unchanged."""
@@ -256,6 +303,8 @@ class Wind:
         with np.load(path) as data:
             if data["signature"] != self._signature:
                 raise ValueError("Checkpoint needs the same solver, JAX version and wind setup")
+            if self.inputs.reservoir is not None and "boundary" not in data:
+                raise ValueError("Checkpoint lacks the gas boundary budget")
             mesh = self.inputs.mesh
             if mesh is not None and mesh.layer is not None and "layer_edges" not in data:
                 raise ValueError("Checkpoint lacks the moving layer positions")

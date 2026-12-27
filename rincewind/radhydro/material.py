@@ -150,8 +150,9 @@ def _tube_radius(geometry, bounds, r, delta):
     return jax.lax.while_loop(lambda s: (s[0] < 20) & ~s[4], update, initial)[-2:]
 
 
-def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0., geometry=None):
-    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U)
+def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
+          reservoir=None, geometry=None):
+    lo, hi, force, q, dphi, balanced = gas.reconstruct(g, U, reservoir)
     marked, p, v = fitted(mesh, lo, hi)
     r = g.edge[marked]
     # Advance enclosed volume in both Runge–Kutta stages. In a sphere
@@ -173,7 +174,7 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0., geo
     if original is not None:
         volume += _swept(original.edge, h.edge, geometry)
     motion = volume/scale
-    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, None)
+    flux = radial.face_fluxes(lo, hi, g.area, motion, g.face_phi, reservoir)
     # Only pressure and work cross material faces. Ions follow the mass flux.
     zero = jnp.zeros_like(p)
     fit = jnp.stack((zero, p, p*v, zero), axis=-1)

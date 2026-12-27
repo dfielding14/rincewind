@@ -45,6 +45,7 @@ class State(NamedTuple):
     floor_heat: float = 0.
     contact_radius: float = 0.
     layer_edges: jax.Array | None = None
+    boundary: jax.Array | None = None
     light_boundary: jax.Array | None = None
 
 
@@ -58,6 +59,7 @@ class Inputs(NamedTuple):
     curve: tuple | None
     screen: jax.Array | None
     mesh: material.Mesh | None = None
+    reservoir: gas.Reservoir | None = None
 
 
 def forcing(history, time):
@@ -78,9 +80,13 @@ def trial(p, opt, s, dt):
     move = None
     if p.mesh is not None:
         move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass,
-                       geometry=opt.geometry)
+                       reservoir=p.reservoir, geometry=opt.geometry)
     g, good, U, ions, added, out, boost = gas.step(
-        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move)
+        g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir)
+    boundary = s.boundary
+    if p.reservoir is not None:
+        boundary = boundary + out
+        out = out.sum(axis=0)
     radius = s.contact_radius if p.mesh is None else g.edge[len(p.mesh.hot)]
     layer = s.layer_edges
     if layer is not None:
@@ -120,13 +126,13 @@ def trial(p, opt, s, dt):
     # doubling the step and rejecting it. Dampen the response in log dt.
     ratio = .85*opt.change/jnp.maximum(change, 1.e-30)
     cap = dt*jnp.minimum(2., jnp.sqrt(ratio))
-    boundary = s.light_boundary
-    if boundary is not None:
-        boundary += dt*field.light_boundary
+    light_boundary = s.light_boundary
+    if light_boundary is not None:
+        light_boundary += dt*field.light_boundary
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
-                     light_boundary=boundary,
+                     light_boundary=light_boundary,
                      contact_radius=radius, layer_edges=layer,
-                     source=s.source+added, out=s.out+out, boost=s.boost+boost,
+                     source=s.source+added, out=s.out+out, boost=s.boost+boost, boundary=boundary,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
                      shielded=s.shielded+dt*field.shielded, stored=field.stored,
                      floor_heat=floor_heat, steps=s.steps+1, sweeps=s.sweeps+count)

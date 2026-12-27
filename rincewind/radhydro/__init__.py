@@ -1,6 +1,8 @@
 """Spherical and confined winds with multigroup transfer and evolving ions."""
 
 from .tables import hydrogen, plasma, solar_cooling
+from .gas import Reservoir
+from .inflow import cooling_flow
 from .wind import AdvanceError, Wind
 from .observing import columns, intensity
 from .projection import CircularLobe
