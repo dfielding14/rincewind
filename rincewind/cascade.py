@@ -190,6 +190,20 @@ def links(model, g, U, KL, allowed=None):
     return y, link, cap
 
 
+def powers(model, g, U, KL, allowed=None):
+    """Instantaneous signed powers and caps on all faces in the dt → 0 limit."""
+    y, link, cap = links(model, g, U, KL, allowed)
+    jump = -jnp.diff(y, axis=0)
+    bound = jnp.where(jump != 0., cap/jnp.where(jump != 0., abs(jump), 1.), jnp.inf)
+    rate = jnp.minimum(link, bound.min(axis=1))
+    power = rate[:, None]*jump
+    return dict(turbulent_blocked=jnp.pad(rate == 0., (1, 1), constant_values=True),
+                turbulent_heat_cap=jnp.pad(cap[:, 0], (1, 1)),
+                turbulent_k_cap=jnp.pad(cap[:, 1], (1, 1)),
+                turbulent_power=jnp.pad(power[:, 0], (1, 1)),
+                turbulent_k_power=jnp.pad(power[:, 1], (1, 1)))
+
+
 def step(model, g, U, KL, dt, allowed=None):
     """Return U, KL, integrated face transfers of heat and K, and K dissipated."""
     mass = U[:, 0]

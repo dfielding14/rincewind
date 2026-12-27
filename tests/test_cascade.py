@@ -95,6 +95,11 @@ class Cascade(unittest.TestCase):
         np.testing.assert_allclose(eddies.sum(axis=0), KL.sum(axis=0), rtol=2.e-15)
         _, _, cap = c.links(model, g, U, KL)
         self.assertTrue(np.all(abs(H[1:-1]) <= .1*cap[:, :2]*(1.+1.e-14)))
+        face = c.powers(model, g, U, KL)
+        dt = 1.e-9
+        _, _, H, _ = step(model, g, U, KL, dt)
+        np.testing.assert_allclose(H[:, 1]/dt, face["turbulent_k_power"], atol=1.e-8)
+        np.testing.assert_array_equal(H[face["turbulent_blocked"]], 0.)
 
     def test_added_mass_dilutes_eddies_without_shrinking_them(self):
         g = planar(4)

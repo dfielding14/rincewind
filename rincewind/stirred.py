@@ -2,6 +2,7 @@
 
 from collections import namedtuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -61,7 +62,10 @@ def mix(U, x, dt, gravity, model, geometry):
     return gas, (lost-jnp.diff(H[:, 0]))/heat, H.sum(axis=1)
 
 
-def snapshot(state, q, model, drive):
+_powers = jax.jit(cascade.powers, static_argnames=("model",))
+
+
+def snapshot(state, q, model, drive, gravity, geometry):
     """Keep q thermal. Report K, outer scale, pressure, dispersion and budgets."""
     U = state.U
     K = U[:, 4]
@@ -71,7 +75,10 @@ def snapshot(state, q, model, drive):
     gas = q.copy()
     gas[:, 2] -= pressure
     wakes, dropout = (0., 0.) if U.shape[1] == 9 else U[:, 8:10].sum(axis=0)
-    return dict(q=gas, pressure_total=q[:, 2], turbulent_pressure=pressure,
+    face = {}
+    if model.mixing:
+        face = jax.device_get(_powers(model, grid(state.x, gravity, geometry), U, U[:, 4:6]))
+    return dict(**face, q=gas, pressure_total=q[:, 2], turbulent_pressure=pressure,
                 turbulent_energy=K, turbulent_length=length, sigma=np.sqrt(2.*k/3.),
                 turbulent_mach2=2.*k*gas[:, 0]/(GAMMA*gas[:, 2]),
                 turbulent_diffusivity=model.mixing*length*np.sqrt(2.*k),

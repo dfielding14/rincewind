@@ -281,7 +281,7 @@ def simulate(mdot=.01, pdot=.14, power=1., *, fixed=False, sonic=None, vc=1., rh
                 snapshot["inner_contact_face"] = int(inner_face)
             snapshot["outer_contact_face"] = int(face)
         if cascade:
-            snapshot.update(stirred.snapshot(state, q, model, drive))
+            snapshot.update(stirred.snapshot(state, q, model, drive, gravity, geometry))
         elif model is not None:
             snapshot.update(turbulent_snapshot(state, q, model, cooling, geometry))
         if clouds is not None:
