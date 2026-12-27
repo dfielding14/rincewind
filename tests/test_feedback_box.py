@@ -41,6 +41,22 @@ def reference(xi):
 
 
 class CloudFeedback(unittest.TestCase):
+    def test_rare_wakes_can_reverse_net_growth(self):
+        # Identical clouds in three boxes. Compare uniform eddies with all
+        # the same energy concentrated in 1% of the volume at the same L.
+        f = .01
+        volume = jnp.full(3, 1.e6*4*jnp.pi/3)
+        model = Clouds(0., 0., 1.e-4, .006)
+        K = .5*.02**2*jnp.array([1., 1./f, 0.])
+        gas = jnp.tile(jnp.array([1., 0., .9, 1.]), (3, 1)).at[:, 2].add(K)
+        cold = jnp.tile(jnp.array([.1, 0., .0015, 0., 1000.]), (3, 1))
+        KL = jnp.column_stack((K, K))
+        _, _, _, ledger, _ = evolve(model, Wake(), gas, cold, KL, volume, 25., 1.e-5, 1)
+        grow, loss = np.ravel(ledger.grow), np.ravel(ledger.loss)
+        np.testing.assert_allclose(grow[:2]/loss[:2], [4.**.25, .4**.5], rtol=1.e-5)
+        np.testing.assert_allclose(f*loss[1]/loss[0], f**.5, rtol=1.e-5)
+        self.assertEqual(grow[2]+loss[2], 0.)
+
     def test_recovery_during_decay(self):
         xi = (.18, .21958, .4)
         mass = pulse(xi)
