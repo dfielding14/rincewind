@@ -128,6 +128,24 @@ class CloudGrowth(unittest.TestCase):
         self.assertEqual(capture(.999), 0.)
         self.assertGreater(capture(.99), 0.)
 
+    def test_neighbor_limits_exposed_tail(self):
+        # Two sizes in one shell. Only the first has a tail.
+        a, b = np.array([[1.], [2.]]), np.array([[4.], [8.]])
+        shape = np.array([[2.], [1.]])
+        volume = np.array([72.*np.pi])
+        for name, tau in (("ray", 1.), ("head", 88./36.)):
+            law = CloudTail(overlap=name, bow_shock=True)
+            area = jax.jit(law.capture_area)(np.ones_like(a), shape, 9., a, b, volume)
+            exposed = (1.-np.exp(-tau))/tau
+            np.testing.assert_allclose(area[:, 0], [1.+exposed/3., 1.])
+            # Reducing to a single stream and an almost empty shell.
+            area = law.capture_area(np.ones(1), shape[0], 1., a[0], b[0], 1.e40)
+            np.testing.assert_allclose(area, 2.)
+            with self.assertRaisesRegex(ValueError, "volume"):
+                law.capture_area(np.ones(1), shape[0], 1., a[0], b[0], None)
+        with self.assertRaises(ValueError):
+            CloudTail(overlap="all")
+
     def test_moving_grid_restart(self):
         from rincewind.bubble import bubble
 
@@ -178,7 +196,7 @@ class CloudGrowth(unittest.TestCase):
         from rincewind.geometry import Flared
 
         R = 3.e18
-        law = CloudTail(bow_shock=True, dispersal=1.)
+        law = CloudTail(bow_shock=True, dispersal=1., overlap="ray")
         clouds = Clouds(1.e18, 2.e6, 1.e29, 7.e11, f_cool=1., f_mix=1., law=law)
         medium = rh.Medium(clouds=clouds, slip_heat=1., layers=2,
                            internal=CloudTurbulence(dispersion=2.e5, capture=1.),
@@ -193,8 +211,11 @@ class CloudGrowth(unittest.TestCase):
         checks = rh.cloud_checks(wind, shaped)
         np.testing.assert_allclose(f["cloud_head_radius"], .5*f["cloud_radius"])
         np.testing.assert_allclose(f["cloud_tail_length"], 2.*f["cloud_radius"])
-        # This initial flow is subsonic, so the whole tail is exposed.
-        np.testing.assert_allclose(f["capture_area"], f["interface_area"])
+        # Slip is subsonic and the tail provides 2/3 of the raw area.
+        tau = 1.5*f["filling"]
+        np.testing.assert_allclose(checks["tail_covering"][0], tau)
+        np.testing.assert_allclose(f["capture_area"],
+                                   f["interface_area"]*(1.-2.*np.expm1(-tau)/tau)/3.)
         np.testing.assert_allclose(checks["tail_radius_ratio"],
                                    f["cloud_tail_length"]/wind.profile(start)["radius"])
         np.testing.assert_allclose(checks["tail_pressure_change"], 0., atol=1.e-13)

@@ -237,6 +237,19 @@ def stagnation_excess(mach_squared):
     return jump+(1.+jump)*jnp.expm1(compression)
 
 
+def tail_encounters(radius, width, length, count, volume):
+    """Mean count within reach of a ray or cylinder in a Poisson cloud field."""
+    if volume is None:
+        raise ValueError("Supply shell volume to estimate cloud overlap")
+    density = count/volume
+    if radius.ndim == 1:
+        radius, density = radius[None, :], density[None, :]
+    # Sum n_j (width_i + R_j)^2 without making a stream-pair matrix.
+    cover = ((density*radius**2).sum(0) + 2.*width*(density*radius).sum(0)
+             + width**2*density.sum(0))
+    return jnp.pi*length*cover
+
+
 @dataclass(frozen=True)
 class CloudTail:
     """Pressure on the surviving head and entrainment along a radiative tail.
@@ -250,6 +263,7 @@ class CloudTail:
     cooling_fraction: float = 1.
     bow_shock: bool = False
     dispersal: float = 0.
+    overlap: str = "none"
     retained_mass = True
     cooling_path = True
 
@@ -262,6 +276,8 @@ class CloudTail:
             raise ValueError("bow_shock must be True or False")
         if not isfinite(self.dispersal) or self.dispersal < 0.:
             raise ValueError("dispersal must be nonnegative and finite")
+        if self.overlap not in ("none", "ray", "head"):
+            raise ValueError("Choose 'none', 'ray' or 'head' for cloud overlap")
 
     @staticmethod
     def mixing_area(retained, shape, mach2=None):
@@ -272,6 +288,17 @@ class CloudTail:
             # Use the normal shock speed ratio as the exposed tail fraction.
             tail *= .25 + .75/jnp.maximum(1., mach2)
         return head*(head+tail)
+
+    def capture_area(self, retained, shape, mach2, radius, count, volume):
+        """Accessible area in spherical units, shared by rates and profiles."""
+        if self.overlap != "none":
+            L = 2.*radius*(shape-1.)
+            width = radius*jnp.cbrt(retained) if self.overlap == "head" else 0.
+            tau = tail_encounters(radius, width, L, count, volume)
+            # Expected unobstructed length divided by L, including L = 0.
+            share = -jnp.expm1(-tau)/jnp.where(tau > 0., tau, 1.)
+            shape = 1.+(shape-1.)*jnp.where(tau > 0., share, 1.)
+        return self.mixing_area(retained, shape, mach2 if self.bow_shock else None)
 
     def stretch_rate(self, s, grow, loss):
         """Rate of increase in tail length, in units of two cloud radii."""
@@ -319,7 +346,8 @@ class CloudTail:
         # N * 4 pi R^2 * rho. Only the surviving head intercepts pressure.
         scale = 3.*s.M/(s.chi*s.radius)
         mach2 = s.slip**2/cs2
-        surface = self.mixing_area(s.retained, s.shape, mach2 if self.bow_shock else None)
+        count = jnp.where(s.present, s.N, 0.)
+        surface = self.capture_area(s.retained, s.shape, mach2, s.radius, count, s.volume)
         grow = model.f_cool*scale*surface*speed
         loss = model.f_mix*scale*head**2*jnp.sqrt(s.chi)*v*escaped
         pressure = stagnation_excess(mach2)
