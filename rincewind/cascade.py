@@ -269,14 +269,23 @@ def pressure_limit(before, after, fraction=0.):
     return jnp.column_stack((bound, kept*KL[:, 1])), K-bound
 
 
-def links(model, g, U, KL, allowed=None):
-    """Specific (heat, k, k L), conductance and caps at interior faces."""
+def links(model, g, U, KL, allowed=None, *, carriers=None):
+    """Specific (heat, k, k L), conductance and caps at interior faces.
+
+    Optional carrier moments set the normal pressure, mixing speed and length.
+    The actual energy in KL still determines the thermal energy.
+    """
     mass = U[:, 0]
     rho = mass/g.volume
     v = U[:, 1]/mass
     internal = U[:, 2]/mass - g.phi - .5*v*v
     k, length = fields(mass, KL)
-    y = jnp.column_stack((internal-k, total(KL)/mass[:, None]))
+    heat = internal-k
+    if carriers is not None:
+        KL = carriers
+        k, length = fields(mass, KL)
+        internal = heat+k
+    y = jnp.column_stack((heat, total(KL)/mass[:, None]))
     active = eligible(rho, (2./3.)*rho*internal, v, None)
     if allowed is not None:
         active &= allowed

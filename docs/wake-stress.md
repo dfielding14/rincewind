@@ -52,7 +52,9 @@ $$
 \tau=T\frac{L_w}{\sqrt{2k_w}} .
 $$
 
-Thus only strain changes the trace in these equations. New wake power enters at a constant rate within a step, with its return estimated at the final turnover rate. $T$ is `return_time`. Decay, cloud dropout and pressure exchange preserve the directional shares. New power still comes from slip losses through the [wake model](feedback.md). Radial transport carries the fraction with the existing wake-energy flux. Cloud confinement, mixing speeds, transport coefficients and shock guards retain their scalar prescriptions. The change in pressure **along the tube** does not imply that a spherical cloud feels this same pressure over its entire surface.
+Thus only strain changes the trace in these equations. New wake power enters at a constant rate within a step, with its return estimated at the final turnover rate. $T$ is `return_time`. Decay, cloud dropout and cloud pressure exchange preserve the directional shares. New power still comes from slip losses through the [wake model](feedback.md). Cloud confinement and cloud mixing speeds retain their scalar prescriptions. The change in pressure **along the tube** does not imply that a spherical cloud feels this same pressure over its entire surface.
+
+Energy diffusion and flux memory carry the fraction with the wake-energy flux and retain the scalar transport coefficients and shock guard. [Entropy mixing](entropy-mixing.md#when-the-wake-points-along-the-tube) uses axial dispersion for its enthalpy current and axial pressure for its shock guard. It leaves wake energy local. Pressure work can change the directional shares when transverse motions dominate.
 
 ## How the wind advances the stresses
 

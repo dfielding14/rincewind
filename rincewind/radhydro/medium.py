@@ -118,8 +118,8 @@ class Medium:
         if self.entropy_mixing:
             if self.turbulence is None or not self.turbulence.mixing or self.turbulence.flux_memory:
                 raise ValueError("Entropy mixing requires positive Cascade.mixing and flux_memory=False")
-            if self.stress is not None or self.displacement is not None:
-                raise ValueError("Entropy mixing requires isotropic eddies and dilute cloud volumes")
+            if self.displacement is not None:
+                raise ValueError("Entropy mixing requires dilute cloud volumes")
         if self.interface_cx is not None:
             if not isinstance(self.interface_cx, cx.InterfaceCX):
                 raise ValueError("Supply an InterfaceCX table for surface charge exchange")

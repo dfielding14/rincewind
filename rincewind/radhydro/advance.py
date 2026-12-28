@@ -209,7 +209,10 @@ def integrate(p, opt, start, stop, limit):
             modulus = jnp.maximum(relaxed, tensor[2]*tensor[0])
         sound = jnp.sqrt(modulus/rho)
         if s.medium is not None and s.medium.J.shape[1]:
-            sound *= entropy_mixing.SIGNAL if opt.medium.entropy_mixing else flux_memory.SIGNAL
+            if opt.medium.entropy_mixing:
+                sound *= entropy_mixing.SIGNAL if tensor is None else entropy_mixing.AXIAL_SIGNAL
+            else:
+                sound *= flux_memory.SIGNAL
         wave = relative+sound
         crossing = jnp.min(width/wave)
         mass, power, _ = forcing(p.history, s.time)

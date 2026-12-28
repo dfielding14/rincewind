@@ -108,7 +108,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     before = extra.KL+cascade.inject(g.source*source, model.length, separate=model.separate_wakes)
     entropy = extra.J.shape[1] == 1
     if entropy:
-        J = entropy_mixing.dilute(extra.J, extra.KL, before)
+        J = entropy_mixing.dilute(extra.J, extra.KL, before, axial=extra.axial)
         J = flux_memory.passive(J, U[:, 0], u[:, 0], dt*flow, dt*flow2)
     f = extra.stages
     if wake:
@@ -135,7 +135,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     advected = kl
     kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
     if entropy:
-        J = entropy_mixing.dilute(J, advected, kl)
+        J = entropy_mixing.dilute(J, advected, kl, axial=axial)
     if f is not None:
         f = bands.deposit(f, kl, mid.source*source, 0)
     fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
@@ -148,7 +148,11 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     before = kl
     mixing_work = 0.
     if entropy:
-        new, kl, J, _, mixing_work, heat = entropy_mixing.step(model, h, new, kl, J, dt)
+        new, kl, J, _, mixing_work, heat, *direction = entropy_mixing.step(
+            model, h, new, kl, J, dt, axial=axial)
+        if direction:
+            axial = direction[0]
+            mixing_work = mixing_work.sum()  # Directional strain work is summed over cells.
         extra = extra._replace(J=J)
     elif model.flux_memory:
         J = flux_memory.advect(extra.J, U[:, 0], u[:, 0], dt*flow, dt*flow2, added)
@@ -159,7 +163,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         extra = extra._replace(J=J)
     else:
         new, kl, moved, heat = cascade.step(model, h, new, kl, dt)
-    if axial is not None and model.mixing:
+    if axial is not None and model.mixing and not entropy:
         axial = stress.mix(model, new[:, 0], before, axial, moved, dt)
     if f is not None:
         f = jnp.where(before[:, ::2, None] > 0., f, 0.)
