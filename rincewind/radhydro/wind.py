@@ -562,6 +562,7 @@ class Wind:
                 for key in ("cx_growth", "cx_geometry", "cx_rate", "cx_total"):
                     optional[key] = self.inputs.medium.interface_cx
                 optional["h2_rate"] = optional["h2_total"] = model.molecular
+                optional["opening"] = model.breakup
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

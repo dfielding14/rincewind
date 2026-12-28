@@ -148,6 +148,9 @@ def trial(p, opt, s, dt):
     else:
         U, ions, extra, field, change, budget, heat, error, count, ok = reactions.apply(
             p, opt, g, chords, U, ions, extra, dt, stars, s.flux, stored, heating=heating)
+        if opt.medium.breakup is not None:
+            extra, opening = multifluid.disperse(g, U, ions, extra, opt.medium, s.time+.5*dt, .5*dt)
+            peak = jnp.maximum(peak, opening)
         budget = budget.at[0].add(lost)
         floor_heat += heat
         change = jnp.maximum(change, peak*opt.change)

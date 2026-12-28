@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from .. import bands, cascade, cold_flow, dust, flux_memory
 from ..clouds import pack_moments, split_moments
 from ..physics import GAMMA
-from . import (buoyancy, charge, composition, entropy_mixing, gas, grain_budget, interface, internal,
+from . import (buoyancy, charge, composition, entropy_mixing, families, gas, grain_budget, interface, internal,
                matter, medium, occupied, pairing, response, stress)
 
 
@@ -357,10 +357,19 @@ def deposit_heat(heating, C, model):
     return jnp.column_stack((diffuse, matter.flatten(heat-returned)))
 
 
+def disperse(g, U, ions, extra, model, time, dt):
+    """Disperse families over a half-step and record the change in count."""
+    extra, splits, loss, peak = families.advance(g, U, ions, extra, model, time, dt)
+    extra = medium.record(extra, splits=splits, projection_loss=loss)
+    return extra, 2.*peak
+
+
 def hydro(p, opt, s, dt, mass, power, move):
     """Advance all reservoirs before the shared radiation and chemistry solve."""
     g, net, model = p.grid, p.plasma, opt.medium
     extra = s.medium
+    if model.breakup is not None:
+        extra, opening_peak = disperse(g, s.U, s.ions, extra, model, s.time, .5*dt)
     if model.cascade_delay:
         law = model.turbulence
         extra = _thermalize(law, s.U[:, 0], extra, .5*dt)
@@ -429,6 +438,9 @@ def hydro(p, opt, s, dt, mass, power, move):
         if model.internal is not None:
             src = jnp.concatenate((src, launch), axis=-1)
             C = jnp.concatenate((C, extra.cloud_K), axis=-1)
+        if model.breakup is not None:
+            src = jnp.concatenate((src, jnp.zeros_like(src[..., :1])), axis=-1)
+            C = jnp.concatenate((C, extra.opening[..., None]), axis=-1)
         C = pack_moments(C, model.clouds, extra._asdict())
         src = pack_moments(src, model.clouds)
         result = cold_flow.transport_grid(C, g, h, dt, src, hc=None, sink=g.edge[0] > 0.,
@@ -437,6 +449,9 @@ def hydro(p, opt, s, dt, mass, power, move):
         ok &= result.ok
         C, moments = split_moments(result.C, model.clouds, projected=True)
         extra = extra._replace(**moments)
+        if model.breakup is not None:
+            extra = extra._replace(opening=C[..., -1])
+            C = C[..., :-1]
         result = result._replace(C=C, outward=result.outward[..., :C.shape[-1]])
         if model.internal is not None:
             n = len(model.layers)
@@ -475,6 +490,10 @@ def hydro(p, opt, s, dt, mass, power, move):
         previous = buoyancy.pressure(h, occupied.full(h, new, extra.cold, model.displacement))
         new, ions, extra, lost, peak, heating = interface.exchange(
             p, opt, h, new, ions, extra, s.time, dt, heating)
+        if model.breakup is not None:
+            # Fixed populations keep their counts until dissolution.
+            extra = extra._replace(opening=jnp.where(extra.cold[..., 4] > 0., extra.opening, 0.))
+            peak = jnp.maximum(peak, opening_peak)
         # With displacement, exchange applies pressure work before sorting
         # the donors and after each heated merger. Do not apply it again.
         if not (eddies or (model.displacement and model.clouds.sectional)):

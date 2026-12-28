@@ -67,6 +67,7 @@ The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and ad
 | `cascade_delay=True` | Compare [heating with a delay](cascade-delay.md) to heating at a single eddy scale. Keep the integral length fixed between runs. |
 | `entropy_mixing=True` | [Transport enthalpy](entropy-mixing.md) by displacing gas adiabatically. Test whether heat still reaches the inflow ahead of the shock. |
 | `cloud_advection="linear"` | [Sharpen the cloud front](radiating-clouds.md). Compare profiles at two resolutions before interpreting clouds far ahead of the peak. |
+| `breakup=FamilyBreakup(...)` | Use [internal cloud motions to expose fragments](family-breakup.md) in separate streams. Vary the fraction of motion available for spreading. Check the kinetic energy lost when velocities are averaged. |
 | Significant cloud volume | Compare a dilute wind to [volume displacement](displacement.md). Use fixed streams or sectional bins. Displacement requires isotropic pressure, instantaneous pressure balance and heat transport without flux memory. It excludes selective capture. |
 | `molecular=Molecular(...)` | Follow [H₂ in the wind](molecular-wind.md). Resolve the cloud skin and count the photons used for dissociation. [CO chemistry](carbon.md) is a separate calculation on gas trajectories. |
 | `capture_nei=.04` | [Evolve charge states during capture](parcel-cooling.md#returning-the-cooled-ions). Use a growing tail with full slip heating. Compare to a separate run for molecular gas or surface charge exchange. |

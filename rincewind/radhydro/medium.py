@@ -21,6 +21,7 @@ from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
                interface_cx as cx, matter, occupied, pairing, response, trapping)
 from .stress import WakeStress
 from .stripped import Budget, StrippedGas
+from .families import FamilyBreakup
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,8 @@ class Medium:
     grain_collisions evolves sticking and breakup within each cloud layer.
     cloud_advection="linear" reconstructs cloud mass per radial length
     to reduce spreading of dilute streams.
+    breakup releases exposed fragments into separate cloud streams at
+    a rate set by lateral motions within the compact parents.
     """
 
     clouds: Clouds | None = None
@@ -104,8 +107,13 @@ class Medium:
     interface_cx: cx.InterfaceCX | None = field(default=None, kw_only=True)
     cloud_advection: str = field(default="upwind", kw_only=True)
     molecular: pairing.Molecular | None = field(default=None, kw_only=True)
+    breakup: FamilyBreakup | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.breakup is not None:
+            if not isinstance(self.breakup, FamilyBreakup):
+                raise ValueError("Use FamilyBreakup with pairs of parent and daughter streams")
+            self.breakup.check(self)
         if self.molecular is not None:
             if not isinstance(self.molecular, pairing.Molecular) or not self.implicit or self.clouds is None:
                 raise ValueError("Choose Molecular with cloud streams and implicit NEI")
@@ -351,6 +359,7 @@ class Components(NamedTuple):
     cx_total: jax.Array | None = None       # integrated over time, shells and streams
     h2_rate: jax.Array | None = None        # last molecular event and energy rates by phase
     h2_total: jax.Array | None = None       # integrated by diffuse gas and clouds
+    opening: jax.Array | None = None        # families beginning to separate [stream, cell]
 
 
 def record(medium, **values):
@@ -506,6 +515,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                                cx_total=jnp.zeros(width))
     if model.clouds is not None and model.clouds.retained_mass:
         extra = extra._replace(retained_mass=C[..., 0])
+    if model.breakup is not None:
+        extra = extra._replace(opening=jnp.zeros_like(C[..., 4]))
     if model.stress is not None and model.stress.return_time:
         extra = extra._replace(axial=jnp.full(n, 1./3.))
     if model.cascade_delay:
@@ -598,6 +609,8 @@ def profile(p, model, g, s):
                       cx_speed=speed, cx_column=column, cx_flux=intercepted, cx_growth=s.medium.cx_growth)
     if s.medium.retained_mass is not None:
         fields["cloud_retained_mass"] = s.medium.retained_mass
+    if s.medium.opening is not None:
+        fields["cloud_opening_count"] = s.medium.opening
     if model.internal is not None:
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]
