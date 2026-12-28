@@ -84,7 +84,8 @@ class Fluctuations:
         c, p, z = self.clumping, self.pressure2, self.density_pressure
         return temperature * (z/c), max(0., np.log(c) + np.log(p) - 2.*np.log(z))
 
-    def line(self, grid, response, *, temperature, dispersion=0., speed_weighted=None):
+    def line(self, grid, response, *, temperature, dispersion=0., speed_weighted=None,
+             speed_limit=None):
         """Fold a table through a lognormal distribution of temperatures.
 
         'temperature' and 'dispersion' are the mass-weighted mean and
@@ -92,7 +93,9 @@ class Fluctuations:
         first axis of 'response'. Interpolate linearly in log temperature
         and count zero light outside the table. For more accurate widths,
         pass density and pressure moments measured with squared speed as
-        the additional weight. See docs/line-moments.md.
+        the additional weight. Given an upper limit on that component
+        of speed, fit the light as a sum of two positive distributions
+        so every inferred rms is at most speed_limit. See docs/line-moments.md.
         """
         grid, response = np.asarray(grid, float), np.asarray(response, float)
         if grid.ndim != 1 or grid.size < 2 or not np.all(np.isfinite(grid) & (grid > 0.)):
@@ -104,24 +107,64 @@ class Fluctuations:
             raise ValueError("Line coefficients must be finite and nonnegative")
         if not np.isfinite([temperature, dispersion]).all() or temperature <= 0. or dispersion < 0.:
             raise ValueError("Supply a positive temperature and nonnegative dispersion")
+        if speed_limit is not None and (not np.isfinite(speed_limit) or speed_limit < dispersion):
+            raise ValueError("The speed limit must be finite and at least the rms speed")
 
         a, b = self.density_speed2, self.pressure_speed2
         motion = self if speed_weighted is None else speed_weighted
         mean, variance = self._distribution(temperature)
-        fast, spread = motion._distribution(temperature * (b/a))
-
-        # Weighting a Gaussian by exp(x) translates its center by its variance.
-        center = np.log(mean) - variance/2.
-        w = _weights(x, center, np.sqrt(variance))
-        heat = _weights(x, center + variance, np.sqrt(variance))
-        speed = _weights(x, np.log(fast) - spread/2., np.sqrt(spread)) if dispersion else w
+        fast, spread = motion._distribution(temperature * (b/a)) if dispersion else (mean, variance)
+        speed, hot = _thermal_weights(x, fast, spread)
+        if speed_limit is None or dispersion == 0.:
+            w, heat = _thermal_weights(x, mean, variance)
+        else:
+            fraction, slow, spread = self._complement(motion, dispersion/speed_limit)
+            slow *= temperature
+            w, heat = _thermal_weights(x, slow, spread)
+            w = fraction*speed + (1.-fraction)*w
+            heat = fraction*fast/mean*hot + (1.-fraction)*slow/mean*heat
         weights = np.array([w, heat, speed])
         light, thermal, kinetic = np.tensordot(weights, response, (1, 0))
         divisor = np.where(light > 0., light, np.nan)
         scale = a * motion.clumping / self.clumping
-        width = dispersion * np.sqrt(scale * (kinetic/divisor))
+        if speed_limit is None or dispersion == 0.:
+            width = dispersion * np.sqrt(scale * (kinetic/divisor))
+        else:
+            width = speed_limit * np.sqrt(np.minimum(fraction*kinetic/divisor, 1.))
         return Line(self.clumping*light, mean * (thermal/divisor),
                     width, weights.sum(axis=1).min())
+
+    def _matrix(self):
+        """Volume mean of the outer product of (1, rho/<rho>, P/<P>)."""
+        z = self.density_pressure
+        return np.array([[1., 1., 1.], [1., self.clumping, z], [1., z, self.pressure2]])
+
+    def _complement(self, motion, ratio):
+        """Remove the fraction v²/v_limit² of the light, preserving T and T²."""
+        a, b = self.density_speed2, self.pressure_speed2
+        total = self._matrix()
+        # The volume-weighted mean of v² is its mass-weighted mean divided by a.
+        scale = ratio/np.sqrt(a) * np.array([1., a, b])
+        fast = np.outer(scale, scale)*motion._matrix()
+        rest = total - fast
+        norm = np.sqrt(np.diag(total))
+        check = rest/np.outer(norm, norm)
+        if check.min() < -1.e-13 or np.linalg.eigvalsh(check).min() < -1.e-13:
+            raise ValueError("The speed limit is too low for these measured moments")
+        if abs(check[1:, 1:]).max() < 1.e-14:
+            return 1., 1., 0.  # No remaining emission measure.
+        r, p, z = rest[1, 1], rest[2, 2], rest[1, 2]
+        if min(r, p, z) <= 0.:
+            raise ValueError("The remaining gas must have positive temperature moments")
+        variance = np.log(r) + np.log(p) - 2.*np.log(z)
+        return fast[1, 1]/self.clumping, z/r, variance if variance > 1.e-14 else 0.
+
+
+def _thermal_weights(x, mean, variance):
+    # Weighting a Gaussian by exp(x) translates its center by its variance.
+    center = np.log(mean) - variance/2.
+    return (_weights(x, center, np.sqrt(variance)),
+            _weights(x, center + variance, np.sqrt(variance)))
 
 
 def _weights(x, center, scatter):

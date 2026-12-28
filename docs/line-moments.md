@@ -80,6 +80,25 @@ The new mass-weighted temperature is $T_M b/a$. Reuse the two temperature identi
 
 If you only know $a,b$, set `density_speed2=a, pressure_speed2=b`. Omitting `speed_weighted` assumes the same normalized $c,p,z$ with either weighting. This holds for jointly lognormal thermodynamic variables if the conditional mean squared speed is a product of powers of density and pressure. With no velocity information assume $a=b=1$ and no additional weighting. Every line then has the supplied width.
 
+### Can a line be broader than the fastest emitting gas?
+
+If you have a physical limit $V$ on the magnitude of the fluctuating velocity, add `speed_limit=V` to `gas.line(...)`. In the example above use `speed_limit=np.sqrt(v2.max())`. Use the same velocity component for the limit and the rms. Both refer to motions about the local bulk velocity. Thermal and instrumental broadening are separate.
+
+Suppose equal masses at the same density have temperatures 1 and 4. The cooler gas is at rest and the hotter gas has velocities $+1$ and $-1$. The ordinary fit spreads the light between the two temperatures. The fit weighted by squared speed places all its light at 4. Take a triangular response centered at 4 with half-width 0.01 in log temperature. The ratio of the two fits gives an apparent rms of 11.4. Narrowing the line makes the error larger even when `coverage` is one.
+
+With `speed_limit=1.` split the emission measure into two positive parts,
+
+$$
+dE_f = (v/V)^2\rho^2\,dV_{\rm gas},\qquad
+dE_s = [1-(v/V)^2]\rho^2\,dV_{\rm gas}.
+$$
+
+The speed measurements give the first two temperature moments for $E_f$. Subtract its moments from the total to find those of $E_s$. Fit a lognormal to each part and call their contributions to the light $L_f$ and $L_s$. The line rms is then $V\sqrt{L_f/(L_f+L_s)}$. In this example the fits reduce to two sharp peaks with the correct powers and speeds. In general the two weights sample the same gas. They need no division into physical phases.
+
+The code checks that the proposed slow weight has nonnegative moments and a positive semidefinite second-moment matrix for $(1,\rho,P)$. An upper limit above the mass-weighted rms can still be too low for the supplied moments. Higher moments give additional checks. For example, $V^2 \ge \langle v^4\rangle/\langle v^2\rangle$ must hold for any positive weighting. The smallest limit that passes the code's checks can be much lower than the fastest measured speed.
+
+In a $128^3$ test of freely decaying motions with initial Mach number 3.3 and compressive forcing at launch, we compared the estimated Fe XXV width with a sum over all cells. We used the speed squared divided by three to average over viewing directions. At an initial energy scale corresponding to $kT=4.22$ keV, the photon-weighted rms error in the width fell from about 12% to 2.5% with the additional speed moments. Adding the measured limit changed this error by less than 0.1 percentage point. Its main benefit is the bound for every line. Vary the limit when the largest speed is unknown.
+
 ## When would this fail?
 
 - The wind's specific turbulent energy alone does not fix the variance of density, the variance of pressure or their correlation. State the moments or polytropic response you assume.

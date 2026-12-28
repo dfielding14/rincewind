@@ -77,12 +77,41 @@ class LineMoments(unittest.TestCase):
         T = (volume @ p) / (volume @ rho)
         sigma = np.sqrt(np.average(v2, weights=volume*rho))
         grid = np.geomspace(.01, 1.e3, 5001)
-        lines = gas.line(grid, grid[:, None]**[0, 1, 2], temperature=T,
-                         dispersion=sigma, speed_weighted=fast)
         # Absolute light and mean square speed of any quadratic response are fixed.
         weight = volume[:, None] * np.column_stack((rho**2, rho*p, p**2))
         power = weight.sum(0) * volume.sum() / (volume @ rho)**2
-        assert_allclose(lines.coefficient, power, rtol=2.e-6)
-        assert_allclose(lines.dispersion**2, (v2 @ weight)/weight.sum(0), rtol=2.e-6)
+        for limit in (None, np.sqrt(v2.max()), 5.):
+            lines = gas.line(grid, grid[:, None]**[0, 1, 2], temperature=T,
+                             dispersion=sigma, speed_weighted=fast, speed_limit=limit)
+            assert_allclose(lines.coefficient, power, rtol=2.e-6)
+            assert_allclose(lines.dispersion**2, (v2 @ weight)/weight.sum(0), rtol=2.e-6)
         self.assertEqual(Fluctuations.from_samples(1.5e-25, 2.1e-10, speed2=0.,
                                                   weight=volume), Fluctuations())
+
+    def test_speed_limit_resolves_separate_temperature_peaks(self):
+        # Half the volume is at rest. Both signs of unit velocity
+        # occur at the higher temperature. Select each peak with a narrow line.
+        T = [1., 1., 4., 4.]
+        v2 = [0., 0., 1., 1.]
+        gas = Fluctuations.from_samples(1., T, speed2=v2)
+        fast = Fluctuations.from_samples(1., T, weight=v2)
+        grid = np.exp([-.01, 0., .01, np.log(4.)-.01, np.log(4.), np.log(4.)+.01])
+        response = np.eye(6)[:, [1, 4]]
+        options = dict(temperature=2.5, dispersion=np.sqrt(.5), speed_weighted=fast)
+        self.assertGreater(gas.line(grid, response, **options).dispersion[1], 10.)
+        line = gas.line(grid, response, **options, speed_limit=1.)
+        assert_allclose(line.coefficient, [.5, .5], atol=1.e-12)
+        assert_allclose(line.temperature, [1., 4.])
+        assert_allclose(line.dispersion, [0., 1.])
+        assert_allclose(line.coverage, 1.)
+        for speed in (.1, .9, np.inf):
+            with self.assertRaises(ValueError):
+                gas.line(grid, response, **options, speed_limit=speed)
+
+    def test_constant_speed_including_zero(self):
+        gas = Fluctuations.polytrope(2.)
+        for v in (0., 12.):
+            q = gas.line([.01, 1.e3], [1., 1.], temperature=1.,
+                         dispersion=v, speed_limit=v)
+            assert_allclose(q.coefficient, 2.)
+            assert_allclose(q.dispersion, v)
