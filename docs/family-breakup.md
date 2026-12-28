@@ -62,6 +62,23 @@ $$
 
 A simple interpolation $F=q^2/(q^2+Q_j^2)$ gives this behavior at large $q$ and a quadratic rise at small $q$. The two-stage law uses **the same halfway point** and gives positive linear transport equations that combine families of different ages. Its last few fragments emerge faster than the interpolation predicts. A unidirectional expansion, correlated shadows and elongated wakes may change the area substantially. The radius for the clock is the volume-equivalent radius used in the photon transfer. Breakup leaves the dimensionless shapes of the heads and tails unchanged at release.
 
+### Can the fragments escape?
+
+For one parent with mass $m$, gravitational binding energy $|W|$ and turbulent energy $K$, homologous daughters at the same density retain $|W|/j^2$ of the original binding when far apart. The gravitational work to separate them is
+$$
+\frac{\Delta W}{K}=\frac{2(1-j^{-2})}{\alpha_K},
+\qquad \alpha_K=\frac{2K}{|W|}.
+$$
+For a uniform sphere $\alpha_K=5R\sigma^2/(Gm)=10\sigma^2/v_{\rm esc}^2$, with surface escape speed $v_{\rm esc}=\sqrt{2Gm/R}$. Use the current mass and radius of an individual parent. If the work is comparable to $K$, assuming free separation is questionable. Assigning the daughters actual transverse speeds of $f\sqrt2\,\sigma$ at infinity would cost another $2f^2K/3$. The model leaves $K$ inside the daughters and pays neither cost.
+
+### Check the time integration
+
+Hold an unforced cloud at rest and let internal motions dissipate into heat. With no cooling or mass exchange, the total supporting pressure and radius stay constant. For unit decay coefficient, put $z=t\sigma_0/R$ and $a=\sqrt3/2$. The surviving parents have $\sigma=\sigma_0/(1+az)$. Opening from $t=0$ gives
+$$
+q=\frac{f\sqrt2}{a}\ln(1+az).
+$$
+The wind updates exposure for half a step before transport and again after radiation. At $z=1$ with $f=1$ and eight daughters, the surviving parent mass fraction is 0.418617. Doubling the number of steps from 16 to 32 reduces its absolute error from $1.51\times10^{-4}$ to $3.77\times10^{-5}$. Even in this unforced example $q$ grows without bound.
+
 ## What to check in a wind
 
 - `cloud_opening_count` is $N_1$ by stream and radial cell. The total count in the parent stream is $N_0+N_1$. `splits` counts the net increase in objects from breakup. A dissolved cloud loses its opening count.

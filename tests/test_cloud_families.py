@@ -47,6 +47,38 @@ class TestFamilies(unittest.TestCase):
         assert_allclose(full[0], .5*x[0]**2, rtol=1.e-10)
         assert_allclose(full[-1], 1.)
 
+    def test_opening_during_decay(self):
+        sigma = 1.e5
+        sizes = Sizes([8.e24, 1.e24], [1., 0.])
+        clouds = Clouds(0., 0., sizes, 1.e10, f_mix=0., f_cool=0., step_fraction=.5)
+        m = rh.Medium(clouds=clouds, cloud_ions=(1., 0.), interface_light=False,
+                      internal=rh.CloudTurbulence(sigma), breakup=rh.FamilyBreakup())
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, rh.hydrogen([15., 20.]),
+                    medium=m, self_light=False, annuli=4, change=.5)
+        seed = rh.CloudSeed([[1.e-25], [0.]], 0., 100.)
+        initial = w.initial(3., 500., 0., ions=[1., 0.], clouds=seed)
+
+        # At rest, decay heats the neutral cloud at constant total pressure
+        # and radius. Integrate sigma = sigma0 / (1 + a*t/end).
+        end = float(w.phases(initial)["cloud_radius"][0, 0])/sigma
+        a = np.sqrt(3.)/2.
+        x = 1.67834699001666*np.sqrt(2.)*np.log1p(a)/(.875*a)
+        surviving = (1.+x)*np.exp(-x)
+        errors = []
+        for n in (16, 32):
+            s = initial
+            for k in range(1, n+1):
+                s = w.advance(s, k*end/n)
+            self.assertEqual(int(s.steps), n)
+            fraction = s.medium.cold[0, :, 0]/initial.medium.cold[0, :, 0]
+            K = s.medium.cloud_K[0].sum(-1)/initial.medium.cloud_K[0].sum(-1)
+            assert_allclose(K, fraction/(1.+a)**2, rtol=2.e-12)
+            errors.append(np.max(np.abs(fraction-surviving)))
+        assert_allclose(s.medium.opening[0]/initial.medium.cold[0, :, 4],
+                        x*np.exp(-x), atol=5.e-5)
+        self.assertLess(errors[1], 5.e-5)
+        self.assertAlmostEqual(errors[0]/errors[1], 4., delta=.1)
+
     def wind(self):
         R = 1.e18
         w = rh.Wind(np.linspace(.1*R, 2.*R, 5), R, rh.hydrogen([15., 20.]),
