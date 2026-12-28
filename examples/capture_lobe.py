@@ -10,10 +10,11 @@ from rincewind.clouds import Clouds, Sizes
 from rincewind.geometry import Flared
 
 
-def lobe(bins=16, photons=1.e46, selective=True, *, nodes=None):
+def lobe(bins=16, photons=1.e46, selective=True, *, nodes=None, span=200.):
     """Seed slow clouds inside an ionized expanding flow. Use cgs units."""
     R, speed = 1.e19, 2.e7
-    sizes = Sizes([1.e29], [1.]).resolve_velocity(np.arange(1, bins)*speed/bins)
+    edges = np.arange(1, bins)*1.e5*span/bins
+    sizes = Sizes([1.e29], [1.]).resolve_velocity(edges)
     clouds = Clouds(0., 0., sizes, 8.e11, population="sectional",
                     law=CloudTail(cooling_fraction=.98))
     rule = rh.SelectiveCapture(fraction=.15, variance=.005) if selective else None
@@ -47,12 +48,13 @@ def lines(wind, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bins", type=int, default=16)
+    parser.add_argument("--span", type=float, default=200., help="velocity range in km/s")
     parser.add_argument("--photons", type=float, default=1.e46, help="stellar photons/s")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shared", action="store_true", help="share capture uniformly")
     mode.add_argument("--nodes", type=int, help="infer the moments from this many cooling paths")
     args = parser.parse_args()
-    w, s = lobe(args.bins, args.photons, not args.shared, nodes=args.nodes)
+    w, s = lobe(args.bins, args.photons, not args.shared, nodes=args.nodes, span=args.span)
     t = w.transfers(s)
     for name, (column, speed, width) in zip(("H I", "H II"), lines(w, s)):
         print(f"{name:4s} column {column:.4g} cm^-2, speed {speed:.3f}, dispersion {width:.3f} km/s")

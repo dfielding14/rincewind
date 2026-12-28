@@ -37,7 +37,7 @@ The default `selective_capture=None` shares the mass gain uniformly in each bin.
 
 ## Estimate the encounter sizes from cooling
 
-Try `selective_capture=rh.SelectiveCapture.cooling(nodes=16, max_fraction=.5)` with a cloud law that follows a [cooling path](parcel-cooling.md). For each trial blend with new fraction $X$, calculate its isobaric time $\tau(X)$ to reach the law's cooling criterion. Use the local pressure, donor composition and the specified `slip_heat`. Adopt a flat incident distribution per gram of wind and an exponential distribution of residence times with mean
+Try `selective_capture=rh.SelectiveCapture.cooling(nodes=32, max_fraction=.5)` with a cloud law that follows a [cooling path](parcel-cooling.md). For each trial blend with new fraction $X$, calculate its isobaric time $\tau(X)$ to reach the law's cooling criterion. Use the local pressure, donor composition and the specified `slip_heat`. Adopt a flat incident distribution per gram of wind and an exponential distribution of residence times with mean
 
 $$
 t_e=\frac{(1+\sqrt\chi)R_h}{|v_h-v_c|}.
@@ -45,9 +45,9 @@ $$
 
 Here $\chi$ is the cloud to diffuse density ratio. For a law tracking the surviving head, use its radius $R_h=R(M_o/M)^{1/3}$. Otherwise use the whole cloud radius $R$. The calculation uses the current velocity and composition in each bin. The conditional probability of return for a blend is $q(X)=\exp[-\tau(X)/t_e]$. Estimate $a$ and $b$ by integrating $Xq$ and $X^2 q$ and dividing each by the integral of $q$. At zero slip every supported path has unit weight and no slip energy is available.
 
-The integration range defaults to $0<X<1/2$. This avoids counting mostly hot gas as returning cloud material when the diffuse gas cools rapidly on its own. Try `max_fraction=1.` as a sensitivity test. These assumptions determine the distribution of successfully captured material. The chosen growth law still sets the mass gain. The reference blend determines the spectrum, with its normalization reduced by the kinetic energy of the spread.
+The integration range defaults to $0<X<1/2$. This avoids counting mostly hot gas as returning cloud material when the diffuse gas cools rapidly on its own. Try `max_fraction=1.` as a sensitivity test. Both the flat incident distribution and the residence time need calibration against resolved clouds. They determine how a given gain is shared. The chosen growth law still sets the mass gain. The reference blend determines the spectrum, with its normalization reduced by the kinetic energy of the spread.
 
-Repeat `python examples/capture_lobe.py --nodes 16` with 32 and 64 nodes. Quadrature in $\sqrt X$ gives extra resolution to weak encounters. A cooling cutoff or a mismatch between the actual ionization energy and the equilibrium endpoint can leave only a narrow interval of supported fractions. If no sample has a finite return time, share that gain uniformly and record its surviving mass in `wind.transfers(state)["capture_unsampled"]` in grams. Check this account and vary the node count even if it vanishes.
+Quadrature in $\sqrt X$ gives extra resolution to weak encounters. A cooling cutoff or a mismatch between the actual ionization energy and the equilibrium endpoint can leave only a narrow interval of supported fractions. If no sample has a finite return time, share that gain uniformly and record its surviving mass in `wind.transfers(state)["capture_unsampled"]` in grams. Check this account and vary the node count even if it vanishes.
 
 ## Which gas is ionized?
 
@@ -70,6 +70,27 @@ The lobe starts with diffuse ionized hydrogen at 200 km/s and neutral clouds at 
 Starlight can ionize slow material that was already in the clouds. The H II column increases and its speed becomes less distinctive. Try comparing the H II mass with the mass of gas the clouds acquired. They need not agree. The wind label counts stellar injection. The gas around the initial clouds has zero stellar label and can also be captured.
 
 The table uses sixteen velocity bins. Doubling them keeps the displayed values for unequal capture. This is a three-shell teaching problem with approximate hydrogen rates. Check spatial, time and angular resolution separately before drawing physical conclusions. A column-weighted speed is an optically thin diagnostic. A saturated line needs radiative transfer and a covering estimate.
+
+### Why does the velocity range matter?
+
+In the illuminated example, try `python examples/capture_lobe.py --nodes 16`. With sixteen bins spaced by 12.5 km/s, the solver loses **all** the extra kinetic energy to bin averaging. The cooling calculation favors smaller encounters than in the table above. Refine the velocity spacing around the occupied cloud speeds.
+
+```sh
+python examples/capture_lobe.py --photons 0 --span 40 --bins 16 --nodes 32
+python examples/capture_lobe.py --photons 0 --span 40 --bins 64 --nodes 64
+```
+
+Here `--span 40` sets the spacing to $40/N_{\rm bins}$ km/s. The outer bins remain open. The table gives H II speeds and dispersions in km/s, using cooling to select encounter sizes.
+
+| Velocity bins | Cooling nodes | Speed without stars | Dispersion without stars | Speed with stars | Dispersion with stars |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 16 | 10.949 | 4.127 | 5.673 | 2.486 |
+| 16 | 32 | 11.367 | 4.525 | 5.673 | 2.474 |
+| 16 | 64 | 11.410 | 4.542 | 5.673 | 2.475 |
+| 16 | 128 | 11.408 | 4.542 | 5.673 | 2.475 |
+| 64 | 64 | 11.412 | 4.543 | 5.674 | 2.514 |
+
+Refining the cooling integral matters most for the unilluminated clouds. The illuminated width is still sensitive to velocity spacing. In the last row, projection removes 0.05% of the kinetic energy added by unequal capture without stars and 0.12% with stars. Doubling the span at the same bin count gives widths of 4.542 and 2.504 km/s. All these runs give zero for `capture_unsampled`.
 
 ## How the two populations are constructed
 

@@ -5,18 +5,20 @@ from functools import partial
 from types import SimpleNamespace
 import unittest
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
+from dust_inputs import plasma
 from examples.capture_lobe import lines, lobe
 from examples.selective_capture import accrete, exact
-from rincewind import radhydro as rh
+from rincewind import dust, radhydro as rh
 from rincewind.cloud_moments import CloudEnsemble
 from rincewind.cloud_sources import CP, exchange_cells
 from rincewind.clouds import Clouds, Exchange, Sizes
 from rincewind.cold_flow import velocity
-from rincewind.radhydro import capture
+from rincewind.radhydro import capture, interface
 from rincewind.radiation.atoms import K_B
 
 
@@ -119,6 +121,32 @@ class CaptureTests(unittest.TestCase):
         self.assertLess(b.retained_mass.sum(), 1.)
         self.assertTrue(np.all((b.retained_mass>=0.) & (b.retained_mass<=c[..., 0])))
         self.assertTrue(np.all(c[..., 5:7]>=0.))
+
+    def test_cloud_grains_and_mixed_temperature_light(self):
+        # Only the original gas carries grains. Give the mixed gas a
+        # constant photon yield to isolate the prompt energy budget.
+        net = plasma()
+        net = net._replace(impact=net.impact.copy(), alpha=net.alpha.copy())
+        net.impact[:, 0], net.alpha[:, 1] = 1.e-13, 1.e-13
+        net.power[:, :2] = 1.e-23
+        net.bands[:, :2, 1] = .2*net.power[:, :2]/net.photon[1]
+        sizes = Sizes([1.e29], [1.]).resolve_velocity([1.e6])
+        clouds = replace(self.model, mass=sizes, temperature=8.e11)
+        model = rh.Medium(clouds=clouds, dust=dust.mixture(net, sizes=2), selective_capture=self.rule)
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model)
+        s = w.initial(.2, 1.e6, 1.e7, clouds=rh.CloudSeed([[1.e-25], [0.]]))
+        step = jax.jit(interface.exchange, static_argnames="opt")
+        dt = .02
+        u, ions, extra, loss, _, _ = step(w.inputs, w.options, w.grid(s), s.U, s.ions, s.medium, 0., dt)
+        after = s._replace(U=u, ions=ions, medium=extra)
+        self.assertGreater(w.transfers(after)["capture_spread"], 0.)
+        assert_allclose(dt*(extra.interface @ net.photon).sum(), .2*loss, rtol=1.e-13)
+        before, q = w.phases(s), w.phases(after)
+        self.assertTrue(np.all(q["mass"]>0.))
+        assert_allclose(q["elements"]/q["mass"][..., None], 1., rtol=1.e-13)
+        for key in ("dust_mass", "grain_count"):
+            initial = before[key][:, 1]/before["mass"][:, 1, None]
+            assert_allclose(q[key][:, 1:], extra.retained_mass.T[..., None]*initial[:, None])
 
     def test_no_supported_paths_and_vanishing_slip(self):
         rule = partial(rh.SelectiveCapture.cooling(), window=lambda s, gain: (0., 0.))
@@ -234,3 +262,13 @@ class CaptureTests(unittest.TestCase):
         dim, bright = cases
         self.assertGreater(bright[1, 0], 10.*dim[1, 0])  # Larger H II column
         self.assertGreater(dim[1, 1], 3.*bright[1, 1])   # Faster H II
+
+    def test_cooling_inferred_cloud_speeds(self):
+        w, s = lobe(16, 0., nodes=32, span=40.)
+        neutral, ionized = lines(w, s)
+        self.assertGreater(ionized[1], 2.*neutral[1])
+        self.assertGreater(ionized[2], 4.)
+        t = w.transfers(s)
+        self.assertEqual(t["capture_unsampled"], 0.)
+        self.assertLess(t["projection_loss"]/t["capture_spread"], .001)
+        assert_allclose(w.residuals(s)["energy"]/s.initial[2], 0., atol=1.e-12)

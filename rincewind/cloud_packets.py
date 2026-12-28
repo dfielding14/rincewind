@@ -35,7 +35,7 @@ class SelectiveCapture:
             raise ValueError("Need 0 < fraction < 1 and 0 <= variance < fraction*(1-fraction)")
 
     @classmethod
-    def cooling(cls, nodes=16, max_fraction=.5):
+    def cooling(cls, nodes=32, max_fraction=.5):
         """Infer encounter moments from blends that cool before eddy escape."""
         return cls(None, nodes=nodes, max_fraction=max_fraction)
 
