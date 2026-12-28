@@ -1,5 +1,6 @@
 """Ground-term cooling and grain heating by lines inside a static cloud."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -82,13 +83,10 @@ def radiation(lines, T, at, colliders, column, width, dust=0.):
                     power, power*absorbed, reference)
 
 
-def clouds(p, model, a, extra, diameter, at, number, ne):
-    """Line powers per ion and ion counts weighted by the table taper."""
+def broadening(p, model, a, extra, T, dx):
+    """Local 1D rms widths [cm/s] and grain optical depths over dx [cm]."""
     net, grains = p.plasma, p.medium.grains
     lines = net.fine_structure
-    T, at, collider, taper = fine.conditions(net, at, number, ne)
-    dx = jnp.pad(diameter.T, ((0, 0), (1, 0))).ravel()
-    dx = jnp.where(taper > 0., dx, 0.)
     m = a.mass.ravel()
     volume = m/a.density.ravel()
     width2 = model.line_width**2
@@ -102,6 +100,71 @@ def clouds(p, model, a, extra, diameter, at, number, ne):
         _, state = matter.unpack(net, a.material)
         surface = dx*state.mass.sum(-1).ravel()/jnp.where(volume > 0., volume, 1.)
         dust = surface[:, None, None]*grains.ir_kappa*(.05*lines.energy/HC)**grains.ir_beta
+    return width, dust
+
+
+def clouds(p, model, a, extra, diameter, at, number, ne):
+    """Line powers per ion and ion counts weighted by the table taper."""
+    net = p.plasma
+    lines = net.fine_structure
+    T, at, collider, taper = fine.conditions(net, at, number, ne)
+    dx = jnp.pad(diameter.T, ((0, 0), (1, 0))).ravel()
+    dx = jnp.where(taper > 0., dx, 0.)
+    volume = a.mass.ravel()/a.density.ravel()
+    width, dust = broadening(p, model, a, extra, T, dx)
     ions = number[:, lines.index]
     s = radiation(lines, T, at, collider, dx[:, None]*ions, width, dust)
     return s, (taper*volume)[:, None]*ions
+
+
+@partial(jax.jit, static_argnames="model")
+def layered(p, model, a, extra, diameter, at, number, ne):
+    """Extensive powers [erg/s] in diffuse gas and each concentric layer."""
+    from . import layers, shell_lines
+
+    lines = p.plasma.fine_structure
+    weights = model.layers
+    rays, speeds = model.line_samples
+    T, at, collider, taper = fine.conditions(p.plasma, at, number, ne)
+    up, down, reference = fine.collisions(lines, T, at, collider)
+    dx = jnp.repeat(diameter.T, len(weights), axis=1)
+    dx = jnp.pad(dx, ((0, 0), (1, 0))).ravel()
+    width, dust = broadening(p, model, a, extra, T, dx)
+    dust = jnp.broadcast_to(dust, up.shape)
+    ions = number[:, lines.index]*taper[:, None]
+    volume = (a.mass/a.density).ravel()
+    count = volume[:, None]*ions
+
+    def sphere(size, vol, u, d, n, sigma, continuum):
+        grid = layers.geometry(vol, rays, xp=jnp)
+        solve = partial(shell_lines.solve, grid, order=speeds)
+        per_ion = jax.vmap(solve, in_axes=(0, 0, 0, 1, 1, 1, 1, 1), out_axes=1)
+        s = per_ion(lines.A, lines.energy, lines.ratio, u, d, size*n, sigma, continuum)
+        area = vol.sum()/size
+        return s._replace(escaped=area*s.escaped, destroyed=area*s.destroyed,
+                          cooling=area*s.cooling)
+
+    def occupied(z):
+        size, _, u, _, n, _, _ = z
+        zero = jnp.zeros_like(u)
+        dark = shell_lines.Result(zero, zero, zero, zero, zero)
+        return jax.lax.cond((size > 0.) & jnp.any(n > 0.), lambda: sphere(*z), lambda: dark)
+
+    def streams(x):
+        cells = x.reshape(*a.mass.shape, *x.shape[1:])
+        return cells[:, 1:].reshape(-1, len(weights), *x.shape[1:])
+
+    clouds = diameter.T.ravel(), *map(streams, (volume, up, down, ions, width, dust))
+    cold = jax.lax.map(occupied, clouds)
+    # Diffuse gas has no local absorption of sub-band photons.
+    hot = slice(None, None, a.mass.shape[1])
+    levels = fine.populations(up[hot], down[hot]+lines.A)
+    thin = count[hot, :, None]*levels[..., UPPER]*lines.A*lines.energy
+    zero = jnp.zeros_like(thin)
+    diffuse = shell_lines.Result(levels, zero, thin, zero, thin)
+
+    def stack(h, c):
+        cells = c.reshape(len(h), -1, *h.shape[1:])
+        return jnp.concatenate((h[:, None], cells), axis=1).reshape(up.shape)
+
+    return jax.tree.map(stack, diffuse, cold), dust, count*reference

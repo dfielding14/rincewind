@@ -1,5 +1,6 @@
 """Line loss, grain heating and energy closure in pressure-confined clouds."""
 
+from dataclasses import replace
 import unittest
 
 import jax
@@ -11,7 +12,7 @@ from rincewind.cascade import Cascade
 from rincewind.clouds import Clouds, Sizes
 from rincewind.geometry import Flared
 from rincewind.radhydro import CloudSeed, CloudTurbulence, Medium, StrippedGas, Wind
-from rincewind.radhydro import charge, cii, fine, plasma, trapping
+from rincewind.radhydro import charge, cii, fine, matter, plasma, trapping
 from rincewind.radiation.atoms import K_B, M_H
 from rincewind.radiation.clouds import sphere_weights
 from test_radhydro_fine import example
@@ -124,15 +125,56 @@ class LineCooling(unittest.TestCase):
         assert_allclose(end.energy[0], end.floor_heat, rtol=1.e-7)
         assert_allclose(end.photons, 0.)
         assert_allclose(w.residuals(end)['energy']/s.initial[2], 0., atol=1.e-13)
+        # A single layer always uses the original uniform-sphere solver.
+        model = replace(model, line_samples=(2, 8))
+        check = Wind([0., 1.e20, 2.e20], 1.e20, net, medium=model).phases(end)
+        for key in ("line_depth", "line_escaped", "line_destroyed"):
+            np.testing.assert_array_equal(phase[key], check[key])
 
     def test_layers_and_cie(self):
         c = Clouds(0., 0., 1.e38, 1.e12)
         with self.assertRaisesRegex(ValueError, 'single-layer'):
             Medium(clouds=c, layers=3, line_width=1.e5)
+        for invalid in ((1, 12), (4, 1), (2.5, 12), 4):
+            with self.assertRaisesRegex(ValueError, 'line_samples'):
+                Medium(clouds=c, line_width=1.e5, line_samples=invalid)
         rates, powers, data = example()
         net = plasma(rates, powers, fine_structure=data)
         with self.assertRaisesRegex(ValueError, 'ground terms'):
             Wind([0., 1., 2.], 1., net, medium=Medium(clouds=c, line_width=0.), mode='cie')
+
+    def test_skin_warms_core(self):
+        rates, powers, data = example()
+        net = plasma(rates, powers, fine_structure=data)
+        x = np.zeros(len(net.weight))
+        x[[0, 2, 6]] = 1.
+        grains = dust.mixture(net, sizes=1, cooling=0., pe=0., sticking=0., sputter=0.)
+        model = Medium(clouds=Clouds(0., 0., 1.e38, 1.e12), dust=grains, cloud_ions=tuple(x),
+                       layers=(.5, .5), line_width=1.e5, line_samples=(3, 16), implicit=True)
+        w = Wind([0., 1.e20, 2.e20], 1.e20, net, medium=model)
+        s = w.initial(500., 1.e4, ions=net.electrons == 0.,
+                      clouds=CloudSeed(1.e-22, temperature=150.))
+        # Redistribute enthalpy at fixed total energy. Core 50 K, skin 250 K.
+        C = s.medium.cold
+        layer = matter.layers(C[..., 5:], model.layers)
+        layer = layer.at[..., -1].multiply(np.array([1., 5.])/3.)
+        C = C.at[..., 5:].set(layer.reshape(C[..., 5:].shape))
+        s = s._replace(medium=s.medium._replace(cold=C))
+        dt = 1.e9
+        end, error, valid = react(w.inputs, w.options, s, dt)
+        self.assertTrue(valid and error <= w.options.field_tol)
+        p = w.phases(end)
+        gas = p["line_cooling"].sum((2, 3))
+        self.assertLess(gas[0, 1], 0.)
+        self.assertGreater(p["temperature"][0, 1], 50.)
+        self.assertLess(p["temperature"][0, 2], 250.)
+        final = matter.layers(end.medium.cold[..., 5:], model.layers)
+        assert_allclose((layer-final)[0, :, :, -1], dt*gas[:, 1:], rtol=2.e-6)
+        ir = w.transfers(end)["infrared"]
+        self.assertGreater(ir, 0.)
+        assert_allclose(ir, dt*p["line_destroyed"].sum(), rtol=2.e-6)
+        assert_allclose(end.energy[0]-ir, dt*p["line_escaped"].sum(), rtol=2.e-6)
+        assert_allclose(w.residuals(end)["energy"]/s.initial[2], 0., atol=1.e-13)
 
     def test_cooling_and_compression(self):
         rates, powers, data = example()

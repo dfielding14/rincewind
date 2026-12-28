@@ -91,8 +91,10 @@ def emission(lines, pressure, theta, electrons, abundance=None):
     temperature. Abundances are gas fractions relative to the input mixture.
     """
     k = lines.coefficients.shape[-1]
-    n = lines.hydrogen*jnp.asarray(pressure)[..., None, None]/theta[..., None, :k]
-    x = electrons[..., None, :k]/lines.hydrogen
+    H = 1. if abundance is None else abundance[..., 0, None, None]
+    hydrogen = H*lines.hydrogen
+    n = hydrogen*jnp.asarray(pressure)[..., None, None]/theta[..., None, :k]
+    x = electrons[..., None, :k]/hydrogen
 
     def polynomial(c):
         # Divide each nonconstant quadratic by n, using x = n_e / n_H.
@@ -102,7 +104,7 @@ def emission(lines, pressure, theta, electrons, abundance=None):
     c = lines.coefficients
     power = polynomial(c[:5])/(1.+n*polynomial(c[5:]))
     if abundance is not None:
-        power *= abundance[..., lines.element, None]
+        power *= H*abundance[..., lines.element, None]
     total = power.sum(-2)
     hot = jnp.zeros((*total.shape[:-1], theta.shape[-1]-k))
     return jnp.concatenate((total, hot), -1)

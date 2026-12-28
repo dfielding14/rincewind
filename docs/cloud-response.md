@@ -86,7 +86,7 @@ These equations give heating at fixed volume when $a\to0$ and pressure balance w
 
 - At fixed ion and grain inventories, optically thin absorption and the ensemble mean ion column are independent of radius. Thick clouds intercept light in proportion to $\pi R^2$. Compressing a uniform cloud to half its radius quadruples its individual column and quarters its thick absorption area. Recombination and the subsequent ensemble mean column can change.
 - Drag uses the current radius and mean internal density. [Skin exchange](cloud-skin.md) uses the actual surface density. Densities are frozen during the mass-transfer step. Newly condensed gas enters in balance at the receiving thermal temperature. Stripping returns the donor's actual energy and volume work. Pressure disequilibrium changes this return by $(P-p_l)V_l$ relative to returning $\gamma E_l$.
-- [Detached gas](stripped-gas.md) carries the donor volumes. Bulk motion lost during mixing supplies heat and any prescribed turbulent driving at fixed volume. [Line trapping](line-trapping.md) is available for uniform clouds.
+- [Detached gas](stripped-gas.md) carries the donor volumes. Bulk motion lost during mixing supplies heat and any prescribed turbulent driving at fixed volume. [Line trapping](line-trapping.md) is available for uniform and layered clouds.
 - [Clouds that split or merge](cloud-collisions.md) share their volume by layer. Merger stirring takes place at fixed volume before the pressure adjusts.
 
 ## When to use it

@@ -11,12 +11,13 @@ from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, coupling, exchange
+from .composition import mass_fractions
 
 CP = GAMMA/(GAMMA-1.)
 
 
 class Sample(NamedTuple):
-    """Kinetic temperature [K] and ion fractions per element after depletion."""
+    """Kinetic temperature [K] and ion gram equivalents per gram of mixture."""
 
     temperature: float
     ions: np.ndarray
@@ -104,6 +105,7 @@ def _rhs(y, net, P, light, h0, span, solid, erosion):
     rho = CP*P/h
     ne = rho*(x @ net.electrons)
     number = rho*(x*net.weight)
+    nH = number[0]+number[1]
     at = charge.interval(net.logT, T[None])
     ion, auger = charge.photo(net, light)
     up = ne*charge.linear(net.impact, at)[0] + ion
@@ -124,13 +126,13 @@ def _rhs(y, net, P, light, h0, span, solid, erosion):
     heat = absorbed - escaped - dx @ net.binding
     if solid is not None:
         model, grains, power = solid
-        added, ir = dust.exchange(model, grains, power, light, ne, rho*net.nuclei[0], T)
+        added, ir = dust.exchange(model, grains, power, light, ne, nH, T)
         absorbed += power.sum()
         escaped += ir
         heat += added
     dE = jnp.stack((heat, absorbed, escaped))/h0
     if erosion is not None:
-        speed = dust.sputtering(model, rho*net.nuclei[0], T)
+        speed = dust.sputtering(model, nH, T)
         dx = jnp.concatenate((dx, speed*erosion))
     return span*jnp.concatenate((dE, dx))
 
@@ -160,7 +162,12 @@ def follow(net, pressure, sample, *, target, limit, flux=0., grains=None,
     flux = np.broadcast_to(flux, net.photon.shape)
     if x.shape != net.weight.shape or np.any(x < 0.) or not np.isfinite(x).all():
         raise ValueError("Expected nonnegative fractions for each charge")
-    if (np.any(x @ net.members > 1.+1.e-8) or _thermal(net, x) <= 0. or
+
+    def mass(elements):
+        # Legacy plasmas without atomic weights require reference abundances.
+        return elements if net.atomic_weight is None else elements @ mass_fractions(net)
+
+    if (np.any(mass(x @ net.members) > 1.+1.e-8) or _thermal(net, x) <= 0. or
             np.any(flux < 0.) or not np.isfinite(flux).all()):
         raise ValueError("Check the gas-phase abundances and radiation field")
     if not (0. < limit < np.inf and 0. < pressure < np.inf and 0. < tol < 1.):
@@ -180,7 +187,7 @@ def follow(net, pressure, sample, *, target, limit, flux=0., grains=None,
                        or np.min(a) < 0. for a in population)):
             raise ValueError("Use one grain distribution with matching photon bands")
         inventory = x @ net.members + np.asarray(dust.solid(model, net, population))
-        if np.max(abs(inventory-1.)) > 1.e-8:
+        if np.max(abs(mass(inventory)-1.)) > 1.e-8:
             raise ValueError("Gas and grains must partition the same gram of material")
         power = dust.opacities(model, population).absorption*flux*net.photon
         solid = model, population, power

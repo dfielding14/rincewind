@@ -82,13 +82,13 @@ class CoolingLines(unittest.TestCase):
         grid = capture.table(net)
         rest, lines = line_cooling.prepare(net, grid)
         # Include a tapered interval, uncorrected hot knots and depleted C.
-        abundance = np.array([[1., 1., .2], [1., 1., 1.], [1., 1., 0.]])
+        abundance = np.array([[1., 1., .2], [1., 1., 1.], [.98, .98, 4.], [1., 1., 0.]])
         theta = abundance @ grid.theta.T
         electrons = abundance @ grid.electrons.T
-        P = K_B*np.array([1., 1.e10, 1.e5])
+        P = K_B*np.array([1., 1.e10, 1.e4, 1.e5])
         new = jax.jit(line_cooling.emission)(lines, P, theta, electrons, abundance)
         def loss(g):
-            return (abundance @ g.power.T)*electrons + abundance @ g.neutral.T
+            return (abundance @ g.power.T)*electrons + abundance[:, :1]*(abundance @ g.neutral.T)
         at = charge.interval(net.logT, 10.**grid.logT)
         ions = net.weight*np.array([1., 0., 1., 0., 0., .5, .5, 0., 0., 0., 0., 0.])
         for i, metals in enumerate(abundance):
