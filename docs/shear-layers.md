@@ -125,7 +125,7 @@ $$
  = 1+\frac{2(1-2k)q+q^2}{1-\beta^2},\qquad
 \tau_{\rm thin}(\beta)=(1-\beta^2)\tau_{\rm thin}(0).
 $$
-Use `front.cloud_time`, `wind_time` and `volume` on each solution. The [fast tests of material supply](layer-limits.md) and the stability criterion below assume $\beta=0$.
+Use the same `to_cloud` in the [fast tests of material supply](layer-limits.md). Compare the bounds with `front.cloud_time`, `wind_time` and `volume` on each solution. The stability criterion below assumes $\beta=0$.
 
 ## Can a temperature disturbance grow?
 

@@ -36,6 +36,8 @@ class ShearLayers(unittest.TestCase):
         for b in (-.1, 1., np.nan):
             with self.assertRaisesRegex(ValueError, "to_cloud"):
                 layers([0., 1.], 1., 1., cold=0., hot=1., slip=0., to_cloud=b)
+            with self.assertRaisesRegex(ValueError, "to_cloud"):
+                limits([0., 1.], 1., 1., cold=0., hot=1., slip=0., to_cloud=b)
 
     def test_minimum_heat_to_cross_a_gap(self):
         data = ([0., .1, .8], 1., [0., 0., 5.])
@@ -49,6 +51,87 @@ class ShearLayers(unittest.TestCase):
         assert_allclose(front.light[gap], 0.)
         assert_allclose(front.light.sum(), .6)
 
+    def test_finite_heat_limits_for_constant_loss(self):
+        # Energy conservation fixes the time even on a returning path.
+        for k in (0., .35, .5, .92):
+            for beta in (1.e-8, .17, .77, np.nextafter(1., 0.)):
+                b = limits([0., 1.], 1., 1., cold=0., hot=1.-k,
+                           slip=np.sqrt(2.*k), to_cloud=beta)
+                tau = 2.*(1.-beta)
+                assert_allclose([b.time, b.volume, b.cloud_time, b.wind_time],
+                                [tau, tau/2., tau/3., tau/6.])
+                assert_allclose(b.thin_time, (1.-beta)*(1.+beta)/(2.*(1.-k)))
+
+    def test_finite_heat_limits_for_vanishing_cold_loss(self):
+        # The known solution is sinh(8Y)/sinh(8), with tau=1.
+        b = limits([0., 1.], 1., [0., 64.], cold=0., hot=1., slip=0.,
+                   to_cloud=8./np.sinh(8.))
+        self.assertTrue(.9 < b.time <= 1.)
+        data = ([0., .1, .8], 1., [0., 0., 5.])
+        cfg = dict(cold=0., hot=.8, slip=np.sqrt(.4))
+        with self.assertRaisesRegex(ValueError, "gap"):
+            limits(*data, **cfg, to_cloud=.2)
+        with self.assertRaisesRegex(ValueError, "gap"):
+            limits(*data, cold=0., hot=.8, slip=0., to_cloud=.1)
+        b = limits(*data, **cfg, to_cloud=.4)
+        front, = layers(*data, **cfg, to_cloud=.4)
+        self.assertTrue(0. < b.time <= front.time)
+        self.assertEqual(b.thin_time, front.thin_time)
+
+    def test_finite_heat_limits_on_returning_path(self):
+        # All cooling occurs close to the cloud. The wind-edge moment
+        # then forces the time close to the thin estimate despite k>.5.
+        h = [0., .002, .003, .12, .25, .3, .35]
+        density = np.array([4., 7., 2., 5., 1., 9., 3.])
+        for p in (.5, 1., 1.5):
+            loss = [1., 1., 0., 0., 0., 0., 0.] * density**(p-1.)
+            opts = dict(cold=0., hot=.25, slip=np.sqrt(1.5), exponent=p, to_cloud=.01)
+            b = limits(h, density, loss, **opts)
+            front, = layers(h, density, loss, **opts)
+            self.assertGreater(front.maximum, .25)
+            self.assertGreater(b.time / b.thin_time, .97)
+            self.assertLessEqual(b.time, front.time*(1.+1.e-10))
+            self.assertLessEqual(b.volume, front.volume.sum()*(1.+1.e-10))
+            self.assertLessEqual(b.cloud_time, front.cloud_time)
+            self.assertLessEqual(b.wind_time, front.wind_time)
+
+    def test_finite_heat_thin_light_shortfall(self):
+        # Check the incident-power units, including subtraction of
+        # the heat conducted to the cloud from both spectra.
+        h = [0., .5, 1.]
+        loss = [1., 1., 101.]
+        beta = .2
+        opts = dict(cold=0., hot=1., slip=0., to_cloud=beta)
+        b = limits(h, 1., loss, **opts)
+        front, = layers(h, 1., loss, **opts)
+        predicted = np.sqrt(beta**2 + (1.-beta**2)/52.) - beta
+        assert_allclose(b.light_error, .5 - beta - predicted)
+        observed = front.light[front.enthalpy < .5].sum()
+        self.assertGreaterEqual(observed - predicted, b.light_error)
+
+    def test_first_crossing_slope_strengthens_light_limit(self):
+        # E=d sinh(wY)/sinh(w) is rising. Its steep slope raises
+        # the bound on flux through the middle knot from 2 sqrt(k e)
+        # to e+k.
+        k, d, w, e = .4, .6, 20., .12
+        beta = d*w/np.sinh(w)
+        h = np.array([0., e, d])
+        b = limits(h, 1., 2.*k+w*w*h, cold=0., hot=d,
+                   slip=np.sqrt(2.*k), to_cloud=beta)
+        area = e*(4.*k+w*w*e)/(d*(4.*k+w*w*d))
+        predicted = np.sqrt(beta**2+(1.-beta**2)*area)
+        assert_allclose(b.light_error, e+k-predicted)
+
+    def test_cloud_tangent_requires_mass_above_the_wind_enthalpy(self):
+        # The cold heat flux forces a temperature overshoot through
+        # the high-density part of the table.
+        data = ([0., .1, .18, .3], [1., 1., 100., 100.], 1.)
+        opts = dict(cold=0., hot=.1, slip=np.sqrt(1.8), to_cloud=.9)
+        b = limits(*data, **opts)
+        front, = layers(*data, **opts)
+        self.assertTrue(10.*front.time < b.cloud_time <= front.cloud_time)
+        self.assertTrue(8.*front.time < b.wind_time <= front.wind_time)
+
     def test_constant_loss(self):
         front, = layers([1., 4.], 1., 2., cold=np.float32(1.),
                         hot=np.float32(4.), slip=np.float32(2.))
@@ -59,6 +142,7 @@ class ShearLayers(unittest.TestCase):
         assert_allclose([front.wind_time, front.cloud_time], [5./6., 5./3.])
         assert_allclose([front.width(.2), front.speed(.2)], [.5, .2])
         b = limits([1., 4.], 1., 2., cold=1., hot=4., slip=2.)
+        self.assertEqual(b, limits([1., 4.], 1., 2., cold=1., hot=4., slip=2., to_cloud=0.))
         assert_allclose([b.time, b.volume, b.cloud_time, b.wind_time],
                         [5., 2.5, 5./3., 5./6.])
         self.assertEqual(b.light_error, 0.)
