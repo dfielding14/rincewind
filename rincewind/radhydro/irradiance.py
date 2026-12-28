@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from .. import dust
 from ..radiation.clouds import sphere_weights
-from . import charge, composition, coupling, layers, matter, rays, scattered, trapping
+from . import charge, composition, coupling, interface_cx, layers, matter, rays, scattered, trapping
 
 
 class Sources(NamedTuple):
@@ -68,6 +68,9 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     area = gas.reshape(grain.shape)+grain
     extinction = area if scatter is None else area+scatter
     lost = (pairs*charge.linear(net.power, at)).sum(axis=1)
+    if extra.cx_rate is not None:
+        power = extra.cx_rate[..., interface_cx.POWER].sum(1)
+        lost = lost.at[::a.mass.shape[1]].add(power)
     number *= a.density.ravel()[:, None]
     line_dust = None
     if opt.medium.line_width is None:
@@ -90,6 +93,9 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     emitted = jnp.zeros_like(grain)
     if opt.self_light:
         emitted = charge.spectrum(net, at, pairs).reshape(grain.shape)
+        if extra.cx_rate is not None:
+            prompt = interface_cx.spectrum(p.medium.interface_cx, extra.cx_rate)
+            emitted = emitted.at[:, 0].add(prompt)
     eta, own = jnp.ones_like(grain), jnp.zeros_like(grain)
     if opt.medium.clouds is not None:
         f, local = exposure(opt.medium.layers, volume, diameter, paths,

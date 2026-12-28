@@ -32,6 +32,7 @@ Masses are in solar masses. They include the photoionized skins. The change on t
 | Grain growth and erosion | Build `dust.mixture(net, sizes=8, mixing=True)` with a metal network. Pass the result as `dust` in `Medium`. The initial depletion factors `ambient_dust`, `wind_dust` and `cloud_dust` default to 0, 0 and 1. |
 | Scattering | `scattering=True` includes [transport scattering by dust](dust-scattering.md) and tracks the work of the force on each phase. |
 | Charge and heat | `mode="nei"` follows charge in time. `Medium(implicit=True)` solves for heat, charges and the radiation field at the end of each chemistry step. Use `Wind(change=.05)` to check the default `.1`. |
+| Returning oxygen | [Interface charge exchange](interface-cx.md) follows diffuse O through finite neutral surface columns. Supply `interface_cx=InterfaceCX(...)` with H-donor cross sections and cascade yields. |
 
 **Check the units of cloud temperature.** `Clouds.temperature` is $P/\rho$ in erg/g at injection. For gas fractions $x$ this equals `K_B*T*(x @ (net.weight + net.electrons))`. Use `Medium(cloud_ions=...)` to change the initially neutral stage distribution. `CloudSeed.temperature`, `Medium.cloud_floor` and the temperatures in `wind.phases` are in kelvin. `CloudSeed.density` is stream mass divided by shell volume.
 
@@ -58,6 +59,8 @@ By default the cloud shares incoming material and supplies stripped gas across a
 With per-ion emission tables, `state.medium.interface` gives the prompt photon rate by shell and band, averaged over the last accepted step. `radhydro.intensity` includes it in the wind spectrum even with `self_light=False`. In that case the evolution omits wind photons from both the radiation field and `state.photons`. Set `Medium(interface_light=False)` to omit the prompt spectrum from the evolution and sightlines. Both switches leave the bolometric interface loss in the gas energy budget.
 
 The default estimates this spectrum at one mixed temperature. Set `interface_light="path"` with `CloudTail` or a `MixingParcel` cooling path to [integrate the band yields](parcel-cooling.md#which-photons-does-the-layer-emit) across the temperatures visited before capture or escape.
+
+The optional [oxygen capture spectrum](interface-cx.md) has a separate budget. `interface_light` controls mixing emission only. `self_light` controls feedback from both sources.
 
 ## Close the budgets
 
