@@ -160,8 +160,8 @@ class Medium:
             if not (isinstance(law, CloudTail) or
                     isinstance(law, MixingParcel) and capture.enabled(law) and law.deterministic):
                 raise ValueError("capture_dust requires CloudTail or a deterministic MixingParcel path")
-            if skin or self.clouds.sectional or self.stripped is not None:
-                raise ValueError("capture_dust requires independent whole cloud streams")
+            if skin or self.stripped is not None:
+                raise ValueError("capture_dust requires whole cloud streams without a stripped carrier")
         if (not 0. <= self.slip_heat <= 1. or
                 (self.slip_heat and not capture.enabled(law))):
             raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")

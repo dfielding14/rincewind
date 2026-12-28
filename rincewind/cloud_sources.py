@@ -669,8 +669,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     if stir is not None:
         geom["stir"] = stir
     if erode is not None:
-        if track is None or skin is not None or model.sectional:
-            raise ValueError("Grain passages require tracked, whole cloud streams")
+        if track is None or skin is not None or binary:
+            raise ValueError("Grain passages need whole, tracked streams and separate binary events")
         geom["erode"] = erode
     if retained_mass is not None:
         R = jnp.asarray(retained_mass)
