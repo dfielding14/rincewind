@@ -281,7 +281,9 @@ class CloudTail:
     donors among cooling paths. With postshock=True the hot donor
     passes through an unresolved shock. Use annuli > 1 to integrate
     oblique shocks on a spherical head and shock_pressure=True to cool
-    before the mixture decompresses. donor_ratio chooses which contrast
+    before the mixture decompresses. With EntropyDrive and annuli > 1
+    only the supersonic windward face sees the shock. See
+    docs/windward-cloud.md. donor_ratio chooses which contrast
     sets the mass of cloud gas mixed with each gram of wind.
     See docs/cloud-mixtures.md.
     The supply option accounts for hot gas cooling in other parcels.
@@ -460,6 +462,11 @@ class CloudTail:
             cool = 1./jnp.where(travel > 0., travel, jnp.inf)
 
         speed, escaped = self.contributions(s, cool)
+        windward = self.annuli > 1 and getattr(s, "shock_variance", None) is not None
+        if windward and self.bow_shock:
+            # Only wind captured through the projected supersonic cap
+            # pays part of the pressure impulse on the head.
+            incident = speed[1:].sum(0)
         if self.n_paths > 1:
             escaped = escaped.sum(0)
             if self.supply == "unlimited":
@@ -481,7 +488,8 @@ class CloudTail:
             # Capture brings the full incident momentum. Discount at most
             # that impulse from pressure above one ambient pressure on A.
             ambient = .25*scale*head**2*(cs2/GAMMA)
-            force = jnp.maximum(force-grow*jnp.abs(s.slip), jnp.minimum(force, ambient))
+            direct = model.f_cool*scale*self.exposed(s)*incident if windward else grow
+            force = jnp.maximum(force-direct*jnp.abs(s.slip), jnp.minimum(force, ambient))
         return Exchange(grow, loss, jnp.sign(s.slip)*force)
 
 

@@ -68,3 +68,9 @@ $$
 Use the smaller of this bound and $Q$, allowing for turns as before. In each interval with endpoint speeds $u$ and $v$ at $T$, the contribution to $G$ is $2(b-a)/(u+v)$. Its derivative follows by differentiating the two square roots. The solver chooses $T$ near the thin estimate if the losses concentrate at the cold edge and closer to $Q$ otherwise. The choice affects how tight the bound is.
 
 [Calculation](../rincewind/layer_depth.py) · [Tests](../tests/test_layer_depth.py)
+
+The bound can be loose when much of the temperature interval radiates
+very little. Near the minimum heat needed to cross such a gap, the
+allowed uptake can be orders of magnitude below that of an individual
+steady solution. Compare with `p.layers(slip, to_cloud=beta)` before
+inferring a physical suppression of growth.

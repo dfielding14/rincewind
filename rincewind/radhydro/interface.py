@@ -73,12 +73,17 @@ def cooling_times(p, opt, s):
 
 def _emit(p, opt, s, book):
     """Keep photons a surviving cloud can retain separate until the last substep."""
+    entropy = isinstance(opt.medium.shear_drive, entropy_drive.EntropyDrive)
+    if entropy and opt.medium.clouds.law.n_paths > 1 and s is not None and book.stirring is not None:
+        heat = entropy_drive.light(opt.medium, s, book)
+        photons, _ = capture.combine(p, opt, s, heat)
+        return photons
     full, escaped = book.radiation-book.partial, book.partial
     if opt.medium.skin_heat or book.stirring is not None:
         donor = jnp.maximum(full-book.eddy_loss, 0.)
         stir = 0. if book.stirring is None else book.stirring
         reserve = stir + opt.medium.skin_heat*(donor-stir)
-        if isinstance(opt.medium.shear_drive, entropy_drive.EntropyDrive) and book.stirring is not None:
+        if entropy and book.stirring is not None:
             reserve = stir+book.surface_heat
         elif opt.medium.shear_drive is not None:
             # This model drives motions from the heat already sent to the cloud.

@@ -417,8 +417,15 @@ def fields(p, opt, s, *, hot_fraction=None):
         s = s._replace(shock_variance=entropy_drive.wind_variance(opt.medium, s))
     blend = cloud_ratios.blends(s, clouds)
     if hot_fraction is None and getattr(clouds.law, "n_paths", 1) > 1:
-        return jax.lax.map(lambda item: _fields(p, opt, s, item), blend)
-    fields = _fields(p, opt, s, blend, hot_fraction)
+        fields = jax.lax.map(lambda item: _fields(p, opt, s, item), blend)
+        if supported_shock:
+            # The head intercepts a finite flow through its projected
+            # disk. Path 0 draws from the side and the wake.
+            mu, _ = cloud_ratios.windward(s, clouds.law)
+            limit = jnp.minimum(fields["capture_limit"][1:], mu[1:]*jnp.abs(s.slip))
+            fields["capture_limit"] = fields["capture_limit"].at[1:].set(limit)
+    else:
+        fields = _fields(p, opt, s, blend, hot_fraction)
     if supported_shock:
         fields["shock_variance"] = s.shock_variance
     return fields

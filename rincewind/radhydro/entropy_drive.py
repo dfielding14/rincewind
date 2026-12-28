@@ -169,18 +169,39 @@ def flux(model, path, cold, slip, marker, radius, inverse):
     return jnp.where(p.ok & (marker > 0.), result, 0.)
 
 
-def retain(model, s, book):
-    """Budget stirring, heat and the random enthalpy arriving with captured gas."""
+def _partition(model, s, book, released):
+    """Total release, energy reaching the surface and incoming eddies by path."""
     from ..cloud_ratios import blends
 
+    law = model.clouds.law
+    weight = law.shares(s) if law.n_paths > 1 else 1.
     blend = blends(s, model.clouds)
     _, cloud, wind = edges(model, s, blend)
     imported = jnp.minimum(CP*wind*book.grow, book.eddy_loss)
     carried = jnp.minimum(CP*cloud*book.grow, imported)
-    donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
+    donor = jnp.maximum(released-book.eddy_loss, 0.)
     net = imported-carried
     through = model.skin_heat*(donor+net)
+    return weight*released, weight*through, weight*carried
+
+
+def retain(model, s, book):
+    """Budget stirring, heat and the random enthalpy arriving with captured gas."""
+    _, through, carried = _partition(model, s, book, book.radiation-book.partial)
     # Compression by cooling gas can supply random motions even at
     # negligible shear. Split only the energy the wind actually released.
     power = jnp.clip(s.layer_drive, 0., 1.)*through
+    if model.clouds.law.n_paths > 1:
+        power, through, carried = power.sum(0), through.sum(0), carried.sum(0)
     return power, through-power, carried[..., None]*jnp.asarray(model.layers)
+
+
+def light(model, s, book):
+    """Prompt and reserved heat on each patch after remnant loss."""
+    kept = book.carried.sum(-1)
+    released = book.radiation+kept-book.partial
+    full, reserve, eddies = _partition(model, s, book, released)
+    incoming = eddies.sum(0)
+    fraction = kept/jnp.where(incoming > 0., incoming, 1.)
+    prompt = jnp.maximum(full-reserve-fraction*eddies, 0.)
+    return jnp.stack((prompt, reserve), axis=1)

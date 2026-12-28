@@ -23,10 +23,35 @@ def _annuli(mach2, n):
     return jnp.concatenate((.5*edge[None], u)), jnp.concatenate((edge[None], area))
 
 
+def windward(s, law):
+    """Shocked part of a head with upstream turbulent pressure.
+
+    Return normal direction cosine and area in units of the whole head
+    sphere. Integrate d(cos theta) on the supersonic cap. The first
+    entry represents the unshocked surface, including a lateral wake.
+    """
+    cs2 = GAMMA*(s.pressure/s.rho+s.shock_variance)
+    edge = jnp.sqrt(cs2/jnp.maximum(cs2, s.slip**2))
+    x, w = np.polynomial.legendre.leggauss(law.annuli-1)
+    shape = (law.annuli-1,)+(1,)*edge.ndim
+    mu = edge+(1.-edge)*(.5*(1.+x)).reshape(shape)
+    area = (1.-edge)*(.25*w).reshape(shape)
+    normal = jnp.concatenate((jnp.zeros_like(edge)[None], mu))
+    return normal, jnp.concatenate((.5*(1.+edge)[None], area))
+
+
 def weights(s, law):
     """Fractions of hot and resident material allocated to each encounter."""
     if getattr(law, "annuli", 1) == 1:
         return law.ratios.weights(s.M.ndim)
+    if getattr(s, "shock_variance", None) is not None:
+        # Material can escape across the head. Wind enters across
+        # the larger surface of the head and accessible tail.
+        _, head = windward(s, law)
+        exposed = law.exposed(s)
+        fraction = jnp.cbrt(s.retained)**2/jnp.where(exposed > 0., exposed, 1.)
+        mixing = (head*fraction).at[0].add(1.-fraction)
+        return mixing, head
     _, area = _annuli(s.slip**2/(GAMMA*s.pressure/s.rho), law.annuli)
     return area, area
 
@@ -39,7 +64,9 @@ def _shock(s, law):
     upstream = s.pressure if stress is None else s.pressure+s.rho*stress
     mach2 = s.slip**2/(GAMMA*upstream/s.rho)
     annuli = getattr(law, "annuli", 1)
-    z = 1. if annuli == 1 else _annuli(mach2, annuli)[0]
+    z = 1.
+    if annuli > 1:
+        z = _annuli(mach2, annuli)[0] if stress is None else windward(s, law)[0]**2
     q = jnp.maximum(1., z*mach2)
     b = .25 + .75/q
     # The shock slows only the normal component of the incident velocity.

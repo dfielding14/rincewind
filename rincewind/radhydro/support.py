@@ -34,8 +34,9 @@ def cloud_rates(wind, state):
 
     Return clouds.Local and clouds.Rates, before donor limits, collisions
     and remnant destruction. Rates have axes (stream, radial cell). The
-    inverse cooling times in Local.inv_capture can have a leading path
-    axis. For the amounts transferred over time use wind.transfers(state).
+    inverse cooling times in Local.inv_capture, limits in capture_limit
+    and turbulent shares in layer_drive can have a leading path axis.
+    For amounts transferred over time use wind.transfers(state).
     """
     cfg = wind.options.medium
     if cfg is None or cfg.clouds is None or cfg.stripped is not None:
@@ -192,12 +193,17 @@ def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0.,
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 
-def _driven(wind, state, cell, stream):
+def _blend(local, model, path):
+    v = cloud_ratios.blends(local, model.clouds)
+    return jax.tree.map(lambda x: x[path], v) if model.clouds.law.n_paths > 1 else v
+
+
+def _driven(wind, state, cell, stream, path=0):
     """Read the wind's offer to one supported surface and its loss table."""
     model = wind.options.medium
     if model is None or model.shear_drive is None:
         raise ValueError("Choose a wind with ShearDrive or EntropyDrive")
-    args, rate = _conditions(wind, state, cell, stream, 0, driven=True)
+    args, rate = _conditions(wind, state, cell, stream, path, driven=True)
     local = args[2]
     point = stream, cell
     if rate.grow[point] <= 0.:
@@ -208,10 +214,19 @@ def _driven(wind, state, cell, stream):
     # Use the same area as the mass source, without evaluating radiation
     # and all the other phase diagnostics again for each surface.
     spheres = 4.*np.pi*local.radius[point]**2*local.N[point]
-    area = spheres*model.clouds.law.exposed(local)[point]
+    law = model.clouds.law
+    area = spheres*law.exposed(local)[point]
     uptake = float(rate.grow[point])
+    if law.n_paths > 1:
+        area *= cloud_ratios.weights(local, law)[0][path][point]
+        uptake *= float(law.shares(local)[path][point])
+        if uptake <= 0. or area <= 0.:
+            raise ValueError("Select a path with positive uptake")
+        local = local._replace(inv_capture=local.inv_capture[path],
+                               capture_limit=local.capture_limit[path],
+                               layer_drive=local.layer_drive[path])
     flux = float(uptake/area)
-    marker = float(cloud_ratios.blends(local, model.clouds).hot[point])
+    marker = float(_blend(local, model, path).hot[point])
     return local, uptake, flux, marker, data
 
 
@@ -234,7 +249,7 @@ def _local_loss(wind, curve, electrons, z):
         return line_cooling.variable_density(lines, h, rho, power, electrons, z)
 
 
-def _supported(wind, local, point, data, refine=0):
+def _supported(wind, local, point, data, refine=0, path=0):
     """Solve the supported isobar independently of the wind's estimate."""
     from .. import layer_entropy
 
@@ -247,14 +262,14 @@ def _supported(wind, local, point, data, refine=0):
             return density**2*np.interp(energy, h, power/rho**2)
 
     model = wind.options.medium
-    blend = cloud_ratios.blends(local, model.clouds)
+    blend = _blend(local, model, path)
     edge = entropy_drive.edges(model, local, blend)
     P, low, high = (float(x[point]) for x in edge)
     return layer_entropy.table(h, theta, cooling, cold=cold, hot=hot, logT=logT,
                                pressure=P, cold_variance=low, hot_variance=high, refine=refine)
 
 
-def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
+def forming_layer(wind, state, cell, ages, *, fraction, stream=0, path=0, cells=256,
                   time=None, step=.01, supply=None, entry=1.):
     """Expose a fraction of one cloud to fresh wind. Ages in seconds.
 
@@ -270,7 +285,7 @@ def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
 
     if not 0. < fraction <= 1.:
         raise ValueError("Choose a fraction of cloud mass in (0, 1]")
-    local, uptake, flux, marker, data = _driven(wind, state, cell, stream)
+    local, uptake, flux, marker, data = _driven(wind, state, cell, stream, path)
     curve, variance, pressure, electrons, z = data
     _, cold, hot, slip, h, rho, power, logT = curve
     point = stream, cell
@@ -278,11 +293,11 @@ def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
         time = 1./float(local.inv_capture[point])
 
     if isinstance(wind.options.medium.shear_drive, entropy_drive.EntropyDrive):
-        path = _supported(wind, local, point, data)
-        available = path.hot+.5*slip**2
-        maximum = path.enthalpy[-1]
-        density = path.state(path.hot).density
-        properties = path.properties(available)
+        isobar = _supported(wind, local, point, data, path=path)
+        available = isobar.hot+.5*slip**2
+        maximum = isobar.enthalpy[-1]
+        density = isobar.state(isobar.hot).density
+        properties = isobar.properties(available)
     else:
         cooling = _local_loss(wind, curve, electrons, z)
         available = hot-cold+.5*slip**2
@@ -305,7 +320,7 @@ def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
         marker=marker, cells=cells, step=step, supply=supply, entry=entry))
 
 
-def driven_limits(wind, state, cell, *, stream=0, strength=None, pivot=.01, refine=1):
+def driven_limits(wind, state, cell, *, stream=0, path=0, strength=None, pivot=.01, refine=1):
     """Lower bounds on the six inventory checks in driven_layer.
 
     No steady profile needs to be computed. Use the wind's pressure law
@@ -315,19 +330,19 @@ def driven_limits(wind, state, cell, *, stream=0, strength=None, pivot=.01, refi
     """
     from .._driven_limits import budgets
 
-    local, uptake, flux, marker, data = _driven(wind, state, cell, stream)
+    local, uptake, flux, marker, data = _driven(wind, state, cell, stream, path)
     model, point = wind.options.medium, (stream, cell)
     curve, _, pressure, electrons, z = data
     _, cold, hot, slip, h, rho, power, _ = curve
     if isinstance(model.shear_drive, entropy_drive.EntropyDrive):
         if strength is not None or pivot != .01:
             raise ValueError("Only ShearDrive uses strength and pivot")
-        path = _supported(wind, local, point, data, refine)
-        b = shear.limits(path.enthalpy, path.density, path.loss, cold=0., hot=path.hot,
+        isobar = _supported(wind, local, point, data, refine, path=path)
+        b = shear.limits(isobar.enthalpy, isobar.density, isobar.loss, cold=0., hot=isobar.hot,
                          slip=slip, to_cloud=model.skin_heat)
         # Correct a linear density chord to bound the curved isobar.
         # Density decreases, so it is never below the right endpoint.
-        ratio = np.min(path.density[1:]/path.density[:-1])
+        ratio = np.min(isobar.density[1:]/isobar.density[:-1])
         resident = ratio*(1.-marker)*b.cloud_time
         captured = ratio*(b.wind_time+marker*b.cloud_time)
         return _inventory(state, local, point, uptake, flux, b.volume, resident, captured, b.time)
@@ -361,29 +376,31 @@ def _entropy_profile(path, slip, flux, beta, branch, refine):
                                    dissipation, dy, slip, flux)
 
 
-def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
+def driven_layer(wind, state, cell, *, stream=0, path=0, branch=0, tol=1.e-5, refine=1):
     """Resolve a steady ShearDrive or EntropyDrive layer [cgs].
 
     Hold the incident abundance blend fixed. Reevaluate line quenching
     at the local density throughout the layer. Return a Profile so
     the caller can check dissipation, stress, material and depth. The
     diagnostic leaves the state unchanged. With EntropyDrive, refine
-    subdivides every enthalpy bin and tol is unused. See docs/shear-drive.md.
+    subdivides every enthalpy bin and tol is unused. For an oblique
+    shock, path=0 gives the unshocked area and path>0 selects one
+    shocked annulus. See docs/windward-cloud.md.
     """
     from .. import shear_pressure
 
-    local, uptake, flux, marker, data = _driven(wind, state, cell, stream)
+    local, uptake, flux, marker, data = _driven(wind, state, cell, stream, path)
     model, point = wind.options.medium, (stream, cell)
     curve, variance, pressure, electrons, z = data
     _, cold, hot, slip, h, rho, power, logT = curve
     strength = float(local.layer_drive[point])
     entropy = isinstance(model.shear_drive, entropy_drive.EntropyDrive)
     if entropy:
-        path = _supported(wind, local, point, data, refine)
-        profile = _entropy_profile(path, slip, flux, model.skin_heat, branch, refine)
+        isobar = _supported(wind, local, point, data, refine, path=path)
+        profile = _entropy_profile(isobar, slip, flux, model.skin_heat, branch, refine)
         layer = profile.layer
-        variance = path.variance[0]
-        strength = path.share
+        variance = isobar.variance[0]
+        strength = isobar.share
     else:
         cooling = _local_loss(wind, curve, electrons, z)
 
@@ -409,21 +426,21 @@ def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
         surface_rms=surface_rms, dissipation_min=np.min(profile.dissipation)/layer.available,
         power_deficit=profile.dy @ np.maximum(-profile.dissipation, 0.)/layer.available)
     if entropy:
-        ram = flux**2*np.abs(1./profile.density - 1./layer.hot_density)/path.pressure
-        blend = cloud_ratios.blends(local, model.clouds)
+        ram = flux**2*np.abs(1./profile.density - 1./layer.hot_density)/isobar.pressure
+        blend = _blend(local, model, path)
         u = float(local.slip[point])
         theta = float(local.pressure[cell]/local.rho[cell])+.5*(u*u-slip**2)/capture.CP
-        raw = capture.CP*(theta-float(local.temperature[point])) + .5*slip**2 + path.imported
-        capacity = layer_depth.capacity(path.enthalpy, path.loss, 0., path.hot, slip, model.skin_heat)
+        raw = capture.CP*(theta-float(local.temperature[point])) + .5*slip**2 + isobar.imported
+        capacity = layer_depth.capacity(isobar.enthalpy, isobar.loss, 0., isobar.hot, slip, model.skin_heat)
         head = float(local.radius[point]*jnp.cbrt(local.retained[point]))
         depth = flux/(head*capacity) if capacity > 0. else np.inf
         face = float(local.cold_pressure[point]*jnp.sqrt(local.face_variance[point]))
-        checks.update(share=strength, imported=path.imported, ram=ram.max(),
+        checks.update(share=strength, imported=isobar.imported, ram=ram.max(),
                       depth_bound=depth,
                       face_rms=flux*model.skin_heat*(1.-strength)*raw/(capture.CP*face),
                       share_error=float(local.layer_drive[point])-strength,
                       hot_density_ratio=layer.hot_density*theta/float(blend.pressure[point]),
-                      cold_density_ratio=path.density[0]*float(local.temperature[point]/
+                      cold_density_ratio=isobar.density[0]*float(local.temperature[point]/
                                                                local.cold_pressure[point]),
                       energy_ratio=layer.available/raw if raw > 0. else np.nan)
     return replace(profile, layer=layer, checks=checks)

@@ -162,3 +162,61 @@ class EntropyDriveTest(unittest.TestCase):
         assert_allclose(stir+heat, .2*energy)
         assert_allclose(stir, s.layer_drive*.2*energy)
         self.assertTrue(np.all(stir > .5*s.slip**2))
+
+    def test_windward_areas_and_energy(self):
+        first, _ = example(shock=True)
+        gas = first.options.medium
+        law = replace(gas.clouds.law, annuli=3, bow_shock=True)
+        cfg = replace(gas, clouds=replace(gas.clouds, law=law), skin_heat=.03)
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, rh.hydrogen([13.6, 54.4, 500.]), medium=cfg)
+        start = w.initial(1., 1.e6, np.array([5.e7, 1.e6]), ions=[0., 1.],
+                          eddies=(3.e6, 1.e17), clouds=rh.CloudSeed(1.e-25, temperature=1.5e4))
+        s, rates = rh.cloud_rates(w, start)
+        mu, head = cloud_ratios.windward(s, law)
+        beta = 5./3.*(s.pressure/s.rho+s.shock_variance)/s.slip**2
+        projected = np.maximum(1.-beta, 0.)
+        assert_allclose(4.*(head*mu).sum(0), projected)
+        assert_allclose(head.sum(0), 1.)
+        tail = s._replace(shape=50.*s.shape)
+        area, _ = cloud_ratios.weights(tail, law)
+        assert_allclose(area.sum(0), 1.)
+        assert_allclose(area[1:]*law.exposed(tail), head[1:]*s.retained**(2./3.))
+        f = law.shares(s)
+        assert_allclose(f.sum(0), 1.)
+        assert_allclose(f[1:, :, 1], 0.)
+        supply = s.N*np.pi*(s.radius*s.retained**(1./3.))**2*s.rho*np.abs(s.slip)
+        self.assertTrue(np.all(rates.grow*f[1:].sum(0) <= supply*projected))
+        # Pressure after the oblique shock includes the assigned
+        # wind stress. Angle integration recovers the disk flux.
+        blend = cloud_ratios.blends(s, cfg.clouds)
+        pressure, _, _ = entropy_drive.edges(cfg, s, blend)
+        upstream = s.pressure+s.rho*s.shock_variance
+        assert_allclose(pressure/upstream, (5.*np.maximum(1., mu**2/beta)-1.)/4.)
+
+        # A stream keeps only part of the eddies it just received if
+        # some of the captured material escapes in the same step.
+        book = SimpleNamespace(grow=1., radiation=np.full(f.shape[1:], 1.e14),
+                               eddy_loss=1.e13, partial=0.)
+        work, heat, eddies = entropy_drive.retain(cfg, s, book)
+        book.carried = .42*eddies
+        book.radiation = book.radiation - book.carried.sum(-1)
+        light = entropy_drive.light(cfg, s, book)
+        self.assertTrue(np.all(light >= 0.))
+        assert_allclose(light.sum((0, 1)), book.radiation)
+        assert_allclose(light[:, 1].sum(0), work+heat)
+
+        with self.assertRaisesRegex(ValueError, "positive uptake"):
+            rh.driven_layer(w, start, 1, path=2)
+        for path in [0, 2]:
+            layer = rh.driven_layer(w, start, 0, path=path)
+            self.assertEqual(layer.checks["power_deficit"], 0.)
+            self.assertLess(abs(layer.checks["share_error"]), 1.e-5)
+            bounds = rh.driven_limits(w, start, 0, path=path)
+            self.assertLessEqual(bounds["diffuse_fraction"], layer.checks["diffuse_fraction"])
+
+        end = w.advance(start, 1.e8)
+        self.assertGreater(w.transfers(end)["skin_heat"], 0.)
+        self.assertGreater(float(end.medium.interface.sum()), 0.)
+        assert_allclose(w.residuals(end)["energy"]/end.initial[2], 0., atol=1.e-10)
+        assert_allclose(w.residuals(end)["internal_energy"]/end.medium.cloud_K.sum(),
+                        0., atol=1.e-10)
