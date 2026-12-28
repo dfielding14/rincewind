@@ -92,3 +92,27 @@ print("Cloud mass to inspect [g]", mass[poor].sum())
 Each check is an array indexed by stream and shell. The first estimates $L|\partial_r\ln P|$ from the **local** gradient of total diffuse pressure. It can miss a shock farther along the tail. The second estimates the number of intersections with other clouds, assuming uncorrelated positions at the local number densities $n_j$. A tail of radius $R_h$ sweeps out $\pi L\sum_j n_j(R_h+R_j)^2$ expected encounters, where $R_j$ is the equal-volume radius from class $j$. The third is $L/r$, with height above the midplane for a disk. The ratios are undefined without a head.
 
 Values near one warrant inspection. Check tail lengths against the scale of variation of the radiation field and tube area as well. Compare results with `stretch=0.` and vary the cloud masses. Good energy conservation and spatial convergence alone cannot validate a local source acting over a very long distance.
+
+## Can a long tail keep capturing gas?
+
+Compare two optional changes to the model. Leave both off for the equations above.
+
+~~~python
+from dataclasses import replace
+from rincewind import radhydro as rh
+from rincewind.cloud_internal import CloudTurbulence
+from rincewind.cloud_laws import CloudTail
+
+def test_exposure(clouds_in_cgs):
+    law = CloudTail(bow_shock=True, dispersal=1.)
+    return rh.Medium(clouds=replace(clouds_in_cgs, law=law),
+                     internal=CloudTurbulence(capture=1.))
+~~~
+
+For `bow_shock=True`, the head sees the undisturbed flow. Multiply just the tail's contribution to $S$ by $(1+3/\max(1,\mathcal M^2))/4$, with $\mathcal M=|w|/c_h$. This is the ratio of downstream to upstream speeds for a normal shock. Here **we assume** that it approximates the fraction of the tail exposed to new gas. A normal shock alone conserves mass flux. There is no jump condition that determines this area. Compare `capture_area` with `interface_area` in `wind.phases(state)` to see the size of the correction.
+
+Condensation already delivers a momentum flux $G|w|$ relative to the cloud. The bow-shock option reduces the magnitude of the pressure force by $\min[G|w|,\max(0,|F|-P_h A)]$. It leaves weak pressure forces unchanged. This allowance for overlap between pressure and capture is also empirical. Stripping is unchanged.
+
+A tail loses coherence when internal motions displace gas laterally by a head radius. Assume two independent Gaussian transverse velocities with [1D cloud dispersion](cloud-internal.md) $\sigma_c$. The probability of that displacement during $L/|w|$ is $\exp[-(R_h w/(\sigma_c L))^2/2]$. For `dispersal` $=d>0$, multiply this probability by $d\,\sigma_c/R_h$ and add the result to the damping rate of $L/(2R)$. The rate vanishes if the tail, the surviving head or the internal dispersion vanishes. The damping removes excess **area**. It leaves mass, momentum and energy in the cloud.
+
+With constant radii and slip and ignoring dilution and stripping, $\ell=L\sigma_c/(R_h |w|)$ settles at $\ell\,e^{-1/(2\ell^2)}=$ `stretch` $\times\min(1,1/Z-1)/d$. The left side increases with length. For unit coefficients $\ell\leq 1.33$. Stronger internal motions can therefore shorten a tail even as they increase the cloud volume. Check crowding and the local pressure gradient in each run.

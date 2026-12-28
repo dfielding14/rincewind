@@ -145,6 +145,8 @@ class Medium:
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
         law = None if self.clouds is None else self.clouds.law
+        if isinstance(law, CloudTail) and law.stretch and law.dispersal and self.internal is None:
+            raise ValueError("CloudTail dispersal requires internal cloud turbulence")
         if self.interface_light not in (True, False, "path"):
             raise ValueError("Choose True, False or 'path' for interface_light")
         if self.interface_light == "path" and not (
@@ -418,20 +420,25 @@ def profile(p, model, g, s):
     if model.clouds is not None and model.clouds.stretching:
         spheres = sphere_measure(s.medium.cold)
         shape = jnp.maximum(1., s.medium.surface/jnp.where(spheres > 0., spheres, 1.))
-    lengths = {}
+    cloud_shape = {}
     if s.medium.retained_mass is not None and hasattr(model.clouds.law, "mixing_area"):
         fraction = retained_fraction(s.medium.cold, s.medium.retained_mass)
-        if isinstance(model.clouds.law, CloudTail):
-            lengths["cloud_head_radius"] = radius*jnp.cbrt(fraction)
-            lengths["cloud_tail_length"] = 2.*radius*(shape-1.)
-        shape = model.clouds.law.mixing_area(fraction, shape)
+        law = model.clouds.law
+        if isinstance(law, CloudTail):
+            cloud_shape["cloud_head_radius"] = radius*jnp.cbrt(fraction)
+            cloud_shape["cloud_tail_length"] = 2.*radius*(shape-1.)
+            if law.bow_shock:
+                slip = a.velocity[:, 0]-a.velocity[:, 1::len(model.layers)].T
+                mach2 = slip**2 * a.density[:, 0]/(GAMMA*a.pressure[:, 0])
+                cloud_shape["capture_area"] = area*law.mixing_area(fraction, shape, mach2)
+        shape = law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
                   ions=ions, dust_mass=grains.mass, grain_count=grains.number,
                   cloud_radius=radius, interface_area=area*shape,
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
-    fields.update(lengths)
+    fields.update(cloud_shape)
     if s.medium.retained_mass is not None:
         fields["cloud_retained_mass"] = s.medium.retained_mass
     if model.internal is not None:
