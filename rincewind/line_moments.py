@@ -8,7 +8,8 @@ of temperature. The wind and its charge populations are unchanged.
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import ndtr
+from scipy.optimize import brentq
+from scipy.special import gammainc, gammaincc, gammaln, ndtr
 
 
 @dataclass(frozen=True)
@@ -97,16 +98,10 @@ class Fluctuations:
         of speed, fit the light as a sum of two positive distributions
         so every inferred rms is at most speed_limit. See docs/line-moments.md.
         """
-        grid, response = np.asarray(grid, float), np.asarray(response, float)
-        if grid.ndim != 1 or grid.size < 2 or not np.all(np.isfinite(grid) & (grid > 0.)):
-            raise ValueError("Supply a finite positive temperature grid")
+        grid, response = _check_table(grid, response, temperature, dispersion)
         x = np.log(grid)
-        if np.any(np.diff(x) <= 0.) or response.shape[:1] != grid.shape:
-            raise ValueError("Match the first response axis to an increasing grid")
-        if not np.all(np.isfinite(response) & (response >= 0.)):
-            raise ValueError("Line coefficients must be finite and nonnegative")
-        if not np.isfinite([temperature, dispersion]).all() or temperature <= 0. or dispersion < 0.:
-            raise ValueError("Supply a positive temperature and nonnegative dispersion")
+        if np.any(np.diff(x) <= 0.):
+            raise ValueError("The logarithms of the temperature grid must be distinct")
         if speed_limit is not None and (not np.isfinite(speed_limit) or speed_limit < dispersion):
             raise ValueError("The speed limit must be finite and at least the rms speed")
 
@@ -188,4 +183,111 @@ def _weights(x, center, scatter):
     fraction = np.clip(slope, 0., area)
     w[:-1] += area - fraction
     w[1:] += fraction
+    return w
+
+
+def _check_table(grid, response, temperature, dispersion):
+    grid, response = np.asarray(grid, float), np.asarray(response, float)
+    if grid.ndim != 1 or grid.size < 2 or not np.all(np.isfinite(grid) & (grid > 0.)):
+        raise ValueError("Supply a finite positive temperature grid")
+    if np.any(np.diff(grid) <= 0.) or response.shape[:1] != grid.shape:
+        raise ValueError("Match the first response axis to an increasing grid")
+    if not np.all(np.isfinite(response) & (response >= 0.)):
+        raise ValueError("Line coefficients must be finite and nonnegative")
+    if not np.isfinite([temperature, dispersion]).all() or temperature <= 0. or dispersion < 0.:
+        raise ValueError("Supply a positive temperature and nonnegative dispersion")
+    return grid, response
+
+
+_GAMMA = 5./3.
+
+
+@dataclass(frozen=True)
+class Compression:
+    """Estimate light from adiabatic compressions in monatomic gas.
+
+    recoverable is the fraction of *thermal* energy that can be returned
+    to motions by adiabatic expansion to uniform pressure at fixed volume.
+    longitudinal is the fraction of *kinetic* energy in compressive modes.
+    Density has a gamma distribution. See docs/line-moments.md.
+    """
+
+    recoverable: float
+    longitudinal: float = 0.
+
+    def __post_init__(self):
+        if not (0. <= self.recoverable < 1. and 0. <= self.longitudinal <= 1.):
+            raise ValueError("Require recoverable in [0, 1) and longitudinal in [0, 1]")
+
+    @property
+    def variance(self):
+        """Volume variance of density divided by the squared volume mean."""
+        A = -np.log1p(-self.recoverable)
+        if A < 1.e-12:
+            return 2.*A/(_GAMMA*(_GAMMA-1.))
+
+        def residual(x):
+            return _log_moment(np.exp(x), _GAMMA) - A
+
+        return np.exp(brentq(residual, -32., 64.))
+
+    def line(self, grid, response, *, temperature, dispersion=0.):
+        """Fold an optically thin line table through the density distribution.
+
+        Temperature and dispersion are mass weighted. Dispersion is the
+        rms random speed along the line of sight. Interpolate coefficients
+        linearly in temperature, counting zero light outside the grid.
+        """
+        grid, response = _check_table(grid, response, temperature, dispersion)
+        u = self.variance
+        g = _GAMMA - 1.
+        # A weight rho**z shifts the shape of the gamma distribution by z.
+        light = _gamma_weights(grid, temperature, u, 2.)
+        hot = _gamma_weights(grid, temperature, u, 2.+g)
+        speed = _gamma_weights(grid, temperature, u, 2.-g)
+        f = self.longitudinal
+        L = (1.+u)*light
+        T = (1.+_GAMMA*u)*hot
+        K = (1.-f)*L + f*(1.+(1.-g)*u)*speed
+        coverage = min(light.sum(), hot.sum(), K.sum()/(1.+(1.-f*g)*u))
+        flux, heat, motion = np.tensordot([L, T, K], response, (1, 0))
+        divisor = np.where(flux > 0., flux, np.nan)
+        return Line(flux, temperature*(heat/divisor),
+                    dispersion*np.sqrt(motion/divisor), coverage)
+
+
+def _log_moment(variance, z):
+    """Log of the order-z moment of unit-mean gamma density."""
+    u = variance
+    if u < 1.e-3:
+        # The asymptotic gamma ratio avoids subtracting two large numbers.
+        return z*(z-1.)*u*(.5 + u/12.*(1.-2.*z + u*z*(z-1.)))
+    shape = 1./u
+    return gammaln(shape+z) - gammaln(shape) + z*np.log(u)
+
+
+def _gamma_weights(grid, temperature, variance, z):
+    """Linear interpolation weights for the normalized order-z distribution."""
+    g = _GAMMA - 1.
+    if variance < 1.e-12:
+        # Weak compressions are Gaussian to leading order in the rms width.
+        return _weights(grid, temperature, g*np.sqrt(variance)*temperature)
+
+    shape = 1./variance
+    A = _log_moment(variance, _GAMMA)
+    y = shape*((grid/temperature)*np.exp(A))**(1./g)
+
+    def mass(power):
+        # Subtract probabilities in the nearer tail for faint lines.
+        cdf = gammainc(shape+power, y)
+        tail = gammaincc(shape+power, y)
+        return np.where(cdf[:-1] > .5, -np.diff(tail), np.diff(cdf))
+
+    area = mass(z)
+    log_mean = _log_moment(variance, z+g) - _log_moment(variance, z) - A
+    first = (temperature*np.exp(log_mean))*mass(z+g)
+    right = np.clip((first - grid[:-1]*area)/np.diff(grid), 0., area)
+    w = np.zeros_like(grid)
+    w[:-1] = area - right
+    w[1:] += right
     return w

@@ -5,8 +5,9 @@ import unittest
 import numpy as np
 from numpy.testing import assert_allclose
 from scipy.integrate import quad
+from scipy.special import gamma
 
-from rincewind.line_moments import Fluctuations
+from rincewind.line_moments import Compression, Fluctuations
 
 
 class LineMoments(unittest.TestCase):
@@ -119,3 +120,66 @@ class LineMoments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remaining light"):
             Fluctuations(2., 2., 2.).line([.5, 2.], [1., 1.], temperature=1.,
                                          dispersion=1., speed_limit=1., speed_weighted=Fluctuations())
+
+
+class CompressiveLight(unittest.TestCase):
+    def test_smooth_and_weak_limits(self):
+        grid = [1., 3., 9.]
+        for b in (0., 1.e-15, 1.e-9, 1.e-5):
+            gas = Compression(b, .7)
+            line = gas.line(grid, grid, temperature=3., dispersion=20.)
+            assert_allclose(line.coefficient, 3.*(1.+5./3.*gas.variance))
+            self.assertAlmostEqual(line.coverage, 1.)
+        dark = Compression(0.).line(grid, grid, temperature=10.)
+        self.assertEqual(dark.coefficient, 0.)
+        self.assertTrue(np.isnan(dark.temperature))
+
+    def test_analytic_moments(self):
+        g = 2./3.
+        for b in (.02, .4, .9, 1.-1.e-12):
+            gas = Compression(b, 1.)
+            u = gas.variance
+            line = gas.line([1.e-10, 100.], [1., 1.], temperature=1., dispersion=1.)
+            assert_allclose(line.coefficient, 1.+u)
+            assert_allclose(line.temperature, 1.+g*u/(1.+u))
+            assert_allclose(line.dispersion**2, 1.-g*u/(1.+u))
+            assert_allclose(line.coverage, 1.)
+
+    def test_integrate_individual_emitter_speeds(self):
+        # Exponential density of mean one gives a gamma shape of one.
+        g, f = 2./3., .41
+        grid = np.array([.1, .75, 1.4, 2.])
+        response = [.2, 4., 7., .3]
+        gas = Compression(1.-1./gamma(2.+g), f)
+        assert_allclose(gas.variance, 1., rtol=2.e-12)
+        q = gas.line(grid, np.column_stack([response, np.zeros(4)]),
+                     temperature=gamma(2.+g), dispersion=1.)
+
+        def total(s):
+            def integrand(r):
+                return r**s * np.exp(-r) * np.interp(r**g, grid, response)
+            edges = grid**(1./g)
+            return quad(integrand, edges[0], edges[-1], points=edges[1:-1])[0]
+
+        light = total(2.)
+        speed = 1.-f + f*total(2.-g)/gamma(2.-g)/light
+        assert_allclose(q.coefficient, [light, 0.], rtol=2.e-12)
+        assert_allclose(q.temperature[0], total(2.+g)/light, rtol=2.e-12)
+        assert_allclose(q.dispersion[0]**2, speed, rtol=2.e-12)
+        self.assertTrue(0. < q.coverage < 1.)
+        self.assertTrue(np.isnan(q.dispersion[1]))
+
+    def test_faint_hot_tail(self):
+        # Under exponential density, the tail integral of r² has a closed form.
+        T = gamma(8./3.)
+        r = np.array([55., 58.])
+        grid = r**(2./3.)
+        q = Compression(1.-1./T).line(grid, [1., 1.], temperature=T)
+        tail = np.exp(-r)*(r*r + 2.*r + 2.)
+        assert_allclose(q.coefficient, tail[0]-tail[1], rtol=5.e-10, atol=0.)
+        self.assertTrue(grid[0] < q.temperature < grid[1])
+
+    def test_bounds(self):
+        for b, f in [(-.1, .5), (1., .1), (np.nan, 0.), (.1, 1.1)]:
+            with self.assertRaises(ValueError):
+                Compression(b, f)
