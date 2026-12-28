@@ -1,0 +1,79 @@
+[Turbulent pressure](cascade.md) · [Emission from a wind](emission.md)
+
+# Which part of a turbulent wind supplies the photons?
+
+A wind profile gives the mean density, thermal pressure and random speed in a shell. The bright parts can have different temperatures and speeds from the bulk of the mass. Use this **analysis of a saved state** to estimate the bias. It changes neither the wind nor its radiation field.
+
+## Try equal pressure and equal entropy
+
+Suppose density fluctuations double $\langle \rho^2\rangle$ at the same mean density and pressure. Take a line whose emission coefficient is constant over the relevant temperature range. Which temperature do its photons sample?
+
+```python
+from rincewind.line_moments import Fluctuations
+
+for exponent in (0., 1., 5/3):
+    gas = Fluctuations.polytrope(2., exponent)
+    line = gas.line([1.e2, 1.e10], [1., 1.], temperature=1.e6)
+    print(exponent, line.coefficient, line.temperature)
+```
+
+Each line has twice the smooth luminosity. At constant pressure its photons sample an average of $5\times10^5$ K. At constant temperature they sample $10^6$ K. At constant entropy they sample $1.59\times10^6$ K. All three gases have the same mass-weighted temperature. A real line can favor a much narrower range of temperatures.
+
+Supply `grid` with increasing temperatures in the same units as `temperature`. The `response` has the temperature axis first. It can contain a column per line. The code integrates the linear interpolant of the coefficients in $\ln T$ and sets them to zero outside the table. `coverage` is the smallest retained probability among the three weights used to calculate the line. Even excellent coverage does not guarantee accuracy for rare ions. Check the range and spacing of the atomic data.
+
+## Predict two diagnostics from three gas moments
+
+Suppose $P=\rho k_B T/(\mu m_H)$ with constant $\mu$. The local photon production rate per volume is $n_e n_H \ell(T)$, with both number densities proportional to $\rho$. Angle brackets denote a volume average. The inputs are
+
+$$ c=\frac{\langle\rho^2\rangle}{\langle\rho\rangle^2},
+\qquad p=\frac{\langle P^2\rangle}{\langle P\rangle^2},
+\qquad z=\frac{\langle\rho P\rangle}{\langle\rho\rangle\langle P\rangle}.$$
+
+Use `Fluctuations(clumping=c, pressure2=p, density_pressure=z)`. The mean pressure divided by mean density gives the **mass-weighted** temperature $T_M$ up to a unit conversion. Weighting by the local emission measure ($n_e n_H\,dV$) gives two exact moment relations.
+
+$$ \langle T\rangle_{\rm EM}=T_M z/c,\qquad
+   \langle T^2\rangle_{\rm EM}=T_M^2 p/c.$$
+
+Approximating the shape of the distribution allows us to estimate the light in a general line. Model $\ln T$ under emission measure weighting by a normal variable with variance $s^2=\ln(cp/z^2)$ and mean $\ln(T_M z/c)-s^2/2$. This matches both temperature moments exactly. It does not require the **joint** distribution of pressure and density to be lognormal. For a spectral application of lognormal temperatures see [Wang et al. on M83](https://arxiv.org/abs/2110.06995).
+
+Multiply `line.coefficient` by $\langle n_e\rangle\langle n_H\rangle V$ for the luminosity from a shell of volume $V$. `line.temperature` is the temperature weighted by the emitted photons. Neither this temperature nor the temperature at the peak of the distribution is generally equal to a single temperature fitted to a pair of line intensities. If the table gives zero light, the temperature and dispersion are undefined.
+
+## Infer the width
+
+Let $v$ be the velocity relative to the bulk motion in **one** direction. Supply the mass-weighted rms value of $v$ as `dispersion`. If the motions are isotropic, its square is $2k/3$ for specific turbulent energy $k$. These formulas give the second moment about the bulk velocity. If the photons select one side of the flow, their centroid can shift and the actual variance around it can be smaller. Add thermal and instrumental broadening separately.
+
+In a numerical experiment measure the correlation of $v^2$ with density and pressure. The following example uses $P/\rho$ as the temperature unit.
+
+```python
+import numpy as np
+from rincewind.line_moments import Fluctuations
+
+rho = np.array([.7, 1.3, 1., .9])
+p = np.array([2., 3., 2., 4.])
+v2 = np.array([3., 4., 2., 10.])
+volume = np.array([.5, .4, .3, 1.2])
+gas = Fluctuations.from_samples(rho, p, speed2=v2, weight=volume)
+fast = Fluctuations.from_samples(rho, p, weight=volume*v2)
+
+grid = np.geomspace(.01, 100., 401)
+line = gas.line(grid, grid, temperature=(volume @ p)/(volume @ rho),
+                dispersion=np.sqrt(np.average(v2, weights=volume*rho)),
+                speed_weighted=fast)
+print(line.dispersion**2, np.average(v2, weights=volume*rho*p))
+```
+
+Here the coefficient is proportional to $T$, so the light is proportional to density times pressure. The two answers should agree to the precision of the interpolation. Try coefficients $1$, $T^2$ and $T^3$. Which powers are determined by the measured moments?
+
+The additional moments in `fast` are $c,p,z$ calculated with $v^2 dV$ as the weight. In that ensemble the mean density and pressure change by factors
+$$a=\frac{\langle\rho v^2\rangle}{\langle\rho\rangle\langle v^2\rangle},
+\qquad b=\frac{\langle P v^2\rangle}{\langle P\rangle\langle v^2\rangle}.$$
+The new mass-weighted temperature is $T_M b/a$. Reuse the two temperature identities to integrate the same line coefficient in this ensemble. This gives a second estimate of the light, weighted by $v^2$. Divide it by the ordinary luminosity to find the line's mean squared speed.
+
+If you only know $a,b$, set `density_speed2=a, pressure_speed2=b`. Omitting `speed_weighted` assumes the same normalized $c,p,z$ with either weighting. This holds for jointly lognormal thermodynamic variables if the conditional mean squared speed is a product of powers of density and pressure. With no velocity information assume $a=b=1$ and no additional weighting. Every line then has the supplied width.
+
+## When would this fail?
+
+- The wind's specific turbulent energy alone does not fix the variance of density, the variance of pressure or their correlation. State the moments or polytropic response you assume.
+- Unmixed hot and cold phases can give two narrow peaks. Apply the calculation to each phase separately. The assumed shape can otherwise create light at temperatures absent from both phases.
+- At fixed temperature, density, irradiation, optical depth and ionization history can all change the spectrum. Compare different [ion populations](radhydro.md) before interpreting a line.
+- Counting extra photons from fluctuations does not take energy out of the gas. If the change in cooling is dynamically important, follow it in a new calculation.

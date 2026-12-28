@@ -4,6 +4,8 @@
 
 How much stellar power must go into random motions to sustain a broad line? What changes when the wind also spends energy accelerating and stripping clouds?
 
+Before comparing the predicted gas speed to a measured width, [check the bias from unresolved fluctuations](line-moments.md). Each line can select a different part of the velocity distribution.
+
 Use `turbulence=Cascade(...)` for an independent turbulent kinetic energy. Its decay heats the gas. Its isotropic stress pushes on the flow during expansion and receives work during compression. At fixed density, radiating thermal energy leaves the random speed unchanged. This is a different experiment from the [contact model](turbulence-models.md), which derives a random speed from the temperature and an evolved Mach variance. That model remains the choice for `turbulence=True`.
 
 ## Start with a steady wind
