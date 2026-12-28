@@ -400,6 +400,7 @@ class Local(NamedTuple):
     capture_limit: jax.Array | None = None  # flux per area / ambient density
     layer_drive: jax.Array | None = None    # fraction of interface heat in motions
     shock_variance: jax.Array | None = None # incoming normal stress / density
+    face_variance: jax.Array | None = None  # participating cloud layer, one direction
 
 
 def sphere_measure(C):
@@ -490,12 +491,13 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     if skin is not None:
         bulk, T = cloud_skin.temperatures(C, skin, model.temperature)
     cold_pressure = None
+    face_variance = None
     if cloud_K is not None:
         specific = (GAMMA-1.)*cloud_K/safe[..., None]
         support = specific.sum(-1)
         bulk = bulk + support
-        face = support if skin is None else specific[..., -1]/skin[-1]
-        cold_pressure = confining*(T/(T+face))
+        face_variance = support if skin is None else specific[..., -1]/skin[-1]
+        cold_pressure = confining*(T/(T+face_variance))
     rho_cl = jnp.where(present, confining/bulk, 1.)
     if cloud_density is not None:
         # Independent layer volumes. Use the participating material's
@@ -540,7 +542,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
               C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None,
               confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure,
               hot_mass=hot_mass, f_cool=model.f_cool,
-              retained=retained,
+              retained=retained, face_variance=face_variance,
               cold_sigma=None if cloud_K is None else jnp.sqrt(jnp.maximum(support, 0.)))
     supply_rate = getattr(model.law, "supply_rate", None)
     if fields is None and supply_rate is None:

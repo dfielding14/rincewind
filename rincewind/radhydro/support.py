@@ -54,8 +54,10 @@ def _donors(cfg, s, stream, cell, path):
                    slip=s.slip[at], temperature=s.temperature[at], sigma=s.sigma[at],
                    passive_hot=s.passive_hot[cell], passive_cold=s.passive_cold[at])
     if cfg.layer_support:
+        face = s.face_variance[at]
+        sigma = s.cold_sigma[at] if cfg.shear_drive is None else jnp.sqrt(face)
         s = s._replace(confining=s.confining[cell], cold_pressure=s.cold_pressure[at],
-                       cold_sigma=s.cold_sigma[at])
+                       face_variance=face, cold_sigma=sigma)
     return s, blend
 
 
@@ -203,8 +205,10 @@ def _driven(wind, state, cell, stream):
     data = jax.device_get(_shear_curve(*args, None, driven=True))
     if not data[0][0]:
         raise ValueError("Select an active cloud inside the temperature table")
-    phases = wind.phases(state)
-    area = phases.get("capture_area", phases["interface_area"])[point]
+    # Use the same area as the mass source, without evaluating radiation
+    # and all the other phase diagnostics again for each surface.
+    spheres = 4.*np.pi*local.radius[point]**2*local.N[point]
+    area = spheres*model.clouds.law.exposed(local)[point]
     uptake = float(rate.grow[point])
     flux = float(uptake/area)
     marker = float(cloud_ratios.blends(local, model.clouds).hot[point])

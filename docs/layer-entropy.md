@@ -178,7 +178,10 @@ energy changes rapidly. The independent surface solver can test this.
 
 Also limit the current of resident gas returning from the cloud.
 As in [the shear model](shear-drive.md), require
-$(4+f)(1-f)(j\Theta_c/(fP))^2\le S_c$. Limit thickness using the
+$(4+f)(1-f)(j\Theta_c/(fP))^2\le S_c$. Repeat this test using
+the density and velocity variance of the participating cloud gas
+before compression. In a layered cloud with surface exchange, use
+the variance in the outermost layer. Limit thickness using the
 estimated front time. Set `correlation=.15`, `width=.5` and `ram=.03`
 to recover the defaults. The last constraint bounds $j^2
 |\Theta-\Theta_h|/P^2$ using $d\Theta/db\le 2/5$ even if shear heats
@@ -190,10 +193,20 @@ The energy actually lost by the wind sets the budget. Preserve up to
 $5 S_c/2$ of random enthalpy per newly captured gram. Add the rest of
 the assigned eddy energy to the released gas enthalpy and recoil.
 The cloud receives `skin_heat` of this sum. Send a fraction $\lambda$
-to its internal motions, limited by the available recoil and eddy
-energy. Send the rest to the outer layer as heat. Charge states keep
+to its internal motions. Send the rest to the outer layer as heat. Charge states keep
 their binding energy during capture. Charge populations in the wind
 can evolve even though this surface spectrum assumes equilibrium.
+
+The cooling gas can do work on the motions even at negligible slip.
+Let $A$ be the available energy per gram, $B$ the tangential recoil
+energy and $N=5(S_h-S_c)/2$ the net random enthalpy carried in.
+The pressure work on the eddies along the isobar is
+$-\int_c^h\Theta\,dp=\lambda(A-B)-N$. Thus shear, eddies and work
+together supply $(1-\lambda)B+\lambda A$. After dissipation the
+energy per incident gram left for stirring is $\lambda\beta A$,
+where $\beta$ is `skin_heat`. In the wind calculation use the
+actual available energy for $A$. This assumes the same turbulent
+share when the charge states depart from equilibrium.
 
 Unused eddy power leaves promptly with the rest of the interface light.
 Dissolving remnants cannot retain heat. Use `wind.transfers(state)`

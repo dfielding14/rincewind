@@ -159,6 +159,12 @@ $\eta=\max(g,s_0^2/(B+E))$. Then $s^2\ge\eta(1-y)P/\rho$.
 | Eddy travel within the layer | $4(j/P)^2(B+27E/256)\le\eta$ |
 | Cloud gas crossing the surface in both directions | $(jB/P)^2(4+f)(1-f)\le f^2s_0^2$ |
 
+Both drives also enforce the last limit at the cloud itself. Use the
+actual surface density and rms normal speed in place of $P/B$ and
+$s_0$. A shock can raise the adopted pressure and density of the
+cooling layer far above those of the participating cloud gas. A quiet
+surface can limit capture even if the interior is turbulent.
+
 For the second row require $(j/\rho)^2(1-Z)/Z\le s^2$ everywhere.
 For the third require $D/s$ to fit inside the layer, or
 $2(j/\rho)(1-y)^2\le s$. The maximum of $y(1-y)^3$ is $27/256$.

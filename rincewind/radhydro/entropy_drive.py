@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from ..physics import GAMMA
+from .shear_drive import limit_circulation
 
 CP = GAMMA/(GAMMA-1.)
 
@@ -16,8 +17,8 @@ CP = GAMMA/(GAMMA-1.)
 class EntropyDrive:
     """Assume a constant turbulent share of isobaric heat exchange.
 
-    Match both edge dispersions. Limit the shear correlation, depth
-    in head radii and normal ram pressure change relative to pressure.
+    Match both edge dispersions. Limit the shear correlation, estimated
+    depth in head radii and normal ram pressure change relative to pressure.
     iterations controls the approximation to the supported isobar.
     """
 
@@ -64,7 +65,7 @@ def edges(model, s, blend):
     shocked = s.pressure/s.rho + .5*(1.-blend.speed_ratio**2)*s.slip**2/CP
     pressure = blend.pressure*(1.+wind/shocked)
     cloud = s.temperature*jnp.maximum(0., pressure/s.cold_pressure-1.)
-    cloud = jnp.minimum(cloud, jnp.minimum(s.cold_sigma**2, wind))
+    cloud = jnp.minimum(cloud, jnp.minimum(s.face_variance, wind))
     return pressure, cloud, wind
 
 
@@ -157,9 +158,7 @@ def flux(model, path, cold, slip, marker, radius, inverse):
     shear = model.correlation*p.support/jnp.where(slip != 0., jnp.abs(slip), 1.)
     limit = jnp.where(slip != 0., jnp.minimum(limit, shear), limit)
     # Cloud material passes in both directions. Count both crossings.
-    factor = (4.+marker)*(1.-marker)
-    rms = jnp.sqrt(p.variance/jnp.where(marker < 1., factor, 1.))
-    limit = jnp.where(marker < 1., jnp.minimum(limit, marker*rms/p.start), limit)
+    limit = limit_circulation(limit, 1./p.start, p.variance, marker)
     # Isobaric error due to the neglected normal acceleration.
     k = .5*slip**2/jnp.where(excess > 0., excess, 1.)
     above = jnp.maximum(2.*k-1., 0.)**2/jnp.where(k > 0., 4.*k, 1.)
@@ -181,8 +180,7 @@ def retain(model, s, book):
     donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
     net = imported-carried
     through = model.skin_heat*(donor+net)
-    # The charge states in the live wind can differ from the equilibrium
-    # curve. Spend no more than the actual tangential recoil and eddies.
-    recoil = .5*book.grow*(blend.speed_ratio*(book.hstar-book.cstar))**2
-    power = jnp.minimum(s.layer_drive*through, recoil+net)
+    # Compression by cooling gas can supply random motions even at
+    # negligible shear. Split only the energy the wind actually released.
+    power = jnp.clip(s.layer_drive, 0., 1.)*through
     return power, through-power, carried[..., None]*jnp.asarray(model.layers)
