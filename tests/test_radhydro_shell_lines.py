@@ -88,6 +88,25 @@ class ShellLines(unittest.TestCase):
         reciprocal = pair*grid.fraction[:, None, None]/width[None, :, None]
         assert_allclose(reciprocal, reciprocal.swapaxes(0, 1), rtol=1.e-12)
 
+    def test_weak_amplification_in_an_oxygen_skin(self):
+        # The warm 1% by volume inverts the 145 micron line. Even the
+        # longest chord through that skin spans only 8.2% of a diameter.
+        grid = layers.geometry([.99, .01])
+        T = np.array([50., 2300.])
+        A = np.array([8.91e-5, 1.34e-10, 1.75e-5])
+        E = K_B*np.array([227.7, 326.6, 98.9])
+        g = np.array([.6, .2, 1./3.])
+        down = 1.e-6*np.array([[3., 2.8, 2.5], [9.7, 8.1, 11.4]])
+        up = down*g*np.exp(-E/(K_B*T[:, None]))
+
+        N = np.full(2, 1.3e19)
+        width = 1.e5*np.array([2., 2.2])
+        q = solve(grid, A, E, g, up, down, N, width, np.zeros_like(up))
+        self.assertLess(q.depth[1, 2], -.83)
+        self.assertGreater(q.depth[1, 2]*np.sqrt(1.-.99**(2/3)), -.15)
+        self.assertTrue(np.isfinite(q.cooling).all())
+        assert_allclose(q.cooling.sum(0), q.escaped.sum(0), rtol=1.e-10)
+
     def test_reject_strong_inversion(self):
         # Collisions pump level 2. Level 1 decays rapidly to ground.
         A = np.array([1.e-3, 1.e-10, 1.e-6])
