@@ -11,7 +11,7 @@ from rincewind.cascade import Cascade
 from rincewind.clouds import Clouds
 from rincewind.geometry import Flared
 from rincewind.radhydro import (CloudSeed, Medium, Molecular, Wind, capture, charge,
-                                hydrogen, interface, rotation)
+                                hydrogen, inflow, interface, rotation)
 from rincewind.radiation.atoms import K_B, M_H
 
 
@@ -31,6 +31,13 @@ class MolecularTransport(unittest.TestCase):
         # Split the seed into remnants below 1% of the launch mass.
         cold = s.medium.cold.at[..., 4].multiply(200.)
         cls.start = s._replace(medium=s.medium._replace(cold=cold))
+
+    def test_atomic_halo_inflow_with_molecular_table(self):
+        # The halo supplies atomic gas even if the wind transports H₂.
+        T = np.array([1.e4, 1.e5, 1.e6])
+        atomic = inflow._cie(hydrogen([16., 22.]), T)
+        extended = inflow._cie(self.wind.inputs.plasma, T)
+        assert_allclose(extended, atomic, rtol=2.e-14)
 
     def test_capture_path_preserves_molecular_binding(self):
         # Use two neutral atomic H knots with no ionization energy.
