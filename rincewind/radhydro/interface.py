@@ -98,6 +98,9 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     """Account for detached gas before applying drag and remnant loss."""
     material = jnp.concatenate((ions, extra.grains), axis=-1)
     state = stripped.State(U, material, extra.cold, extra.KL, extra.cloud_K, extra.cloud_V)
+    initial = None
+    if model.displacement and model.turbulence is not None:
+        initial = occupied.intrinsic(g, U, extra.cold, True)
     new, b, received, peak, *source = stripped.transfer(
         g, model, state, dt, track, wake_source=extra.axial is not None or model.cascade_delay)
     if model.cascade_delay:
@@ -112,8 +115,9 @@ def _stream(p, model, g, U, ions, extra, dt, track):
         J = entropy_mixing.dilute(extra.J, extra.KL, new.KL, keep, axial=old_axial, next_axial=extra.axial)
         extra = extra._replace(J=J)
     elif model.turbulence is not None and model.turbulence.flux_memory:
+        rho = U[:, 0]/initial[0].volume if extra.log_open is not None else None
         J = flux_memory.exchange(extra.J, U[:, 0], new.hot[:, 0],
-                                 b.entrained.sum(0), b.dispersed.sum(0))
+                                 b.entrained.sum(0), b.dispersed.sum(0), density=rho, KL=extra.KL)
         extra = extra._replace(J=J)
     ni = len(p.plasma.weight)
     extra = extra._replace(cold=new.cold, KL=new.KL, cloud_K=new.cloud_K, cloud_V=new.cloud_V,
@@ -128,9 +132,8 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     if extra.cloud_V is not None:
         from .multifluid import compress
         hot, extra = compress(g, hot, extra, buoyancy.pressure(g, U), model)
-    elif model.displacement and model.turbulence is not None:
+    elif initial is not None:
         from .multifluid import exchange_work
-        initial = occupied.intrinsic(g, U, state.cold, True)
         hot, extra = exchange_work(g, initial, hot, extra, model, b.entrained, b.dispersed)
     return hot, new.material[:, :ni], extra, peak
 
@@ -251,8 +254,9 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         J = entropy_mixing.dilute(extra.J, KL, book.KL, 1.-removed, axial=old_axial, next_axial=extra.axial)
         extra = extra._replace(J=J)
     elif KL is not None and model.turbulence.flux_memory:
+        rho = U[:, 0]/g.volume if extra.log_open is not None else None
         J = flux_memory.exchange(extra.J, U[:, 0], after[:, 0],
-                                 book.grow.sum(0), book.loss.sum(0))
+                                 book.grow.sum(0), book.loss.sum(0), density=rho, KL=KL)
         extra = extra._replace(J=J)
     material = matter.layers(after[:, 4:], weights)[..., :-1].sum(-2)
     if stir is not None:

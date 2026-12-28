@@ -9,7 +9,7 @@ from .. import bands, cascade, cold_flow, dust, flux_memory
 from ..clouds import pack_moments, split_moments
 from ..physics import GAMMA
 from . import (buoyancy, charge, composition, entropy_mixing, families, gas, grain_budget, interface, internal,
-               matter, medium, occupied, pairing, response, stress)
+               matter, medium, occupied, pairing, pores, response, stress)
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -155,6 +155,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
     before = kl
     mixing_work = 0.
+    moved = None
     if entropy:
         new, kl, J, _, mixing_work, heat, *direction = entropy_mixing.step(
             model, h, new, kl, J, dt, axial=axial)
@@ -167,16 +168,22 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         if model.ejecta_drag:
             J = flux_memory.pressure_limit(J, advected, drag_heat)
         J = flux_memory.pressure_limit(J, kl, limited)
-        new, kl, J, moved, heat = flux_memory.step(model, h, new, kl, J, dt, axial=axial)
+        if extra.log_open is None:
+            new, kl, J, moved, heat = flux_memory.step(model, h, new, kl, J, dt, axial=axial)
+        else:
+            # Apply the fluxes after adiabatic transport in the open area.
+            heat = 0.
+            z = pores.advect(extra.log_open, U[:, 0], u[:, 0], new[:, 0], dt*flow, dt*flow2)
+            extra = extra._replace(log_open=z)
         extra = extra._replace(J=J)
     else:
         new, kl, moved, heat = cascade.step(model, h, new, kl, dt)
-    if axial is not None and model.mixing and not entropy:
+    if axial is not None and model.mixing and moved is not None:
         axial = stress.mix(model, new[:, 0], before, axial, moved, dt)
     if f is not None:
         f = jnp.where(before[:, ::2, None] > 0., f, 0.)
         extra = extra._replace(KL=before, stages=f)
-        if model.mixing and not entropy:
+        if model.mixing and moved is not None:
             extra = _carry_stages(model, extra, moved)
     extra = medium.record(extra, dissipated=heat+drag_heat, ejecta_drag=drag_heat,
                           stellar_K=2*source, eddy_limited=limited,
@@ -251,12 +258,23 @@ def exchange_work(g, original, U, extra, model, growth, shedding):
 
 
 def _mix_eddies(model, g, U, extra, dt):
-    """Diffuse heat and K through open faces with work during the transfer."""
+    """Move heat and K through open faces with work during the transfer."""
     law, mass = model.turbulence, U[:, 0]
     hot, E = occupied.intrinsic(g, U, extra.cold, True, extra.cloud_V)
     P = buoyancy.pressure(hot, E)
     KL, first = cascade.decay(law, mass, extra.KL, .5*dt)
-    flux, mixed = cascade.diffuse(law, occupied.open_area(g, hot), E, KL, dt)
+    opened = occupied.open_area(g, hot)
+    if law.flux_memory:
+        J = flux_memory.decayed(extra.J, extra.KL, KL)
+        alpha = hot.volume/g.volume
+        k, length = cascade.fields(mass, KL)
+        lag = pores.lag(model.displacement, g, hot, E, extra.cold, extra.cloud_V, k)
+        z = pores.relax(law.mixing, lag, extra.log_open, alpha, k, length, dt)
+        _, mixed, J, flux = flux_memory._transport(law, opened, E, KL, J, dt, None,
+                                                   offset=jnp.log(alpha)-z)
+        extra = extra._replace(J=J, log_open=z)
+    else:
+        flux, mixed = cascade.diffuse(law, opened, E, KL, dt)
     extra = _carry_stages(law, extra, flux)
     Q = -jnp.diff(flux.sum(1))
     weight = (occupied.heat_weight(P, g.volume, hot.volume, Q)
@@ -269,6 +287,8 @@ def _mix_eddies(model, g, U, extra, dt):
     extra = medium.record(extra, eddy_work=work)._replace(KL=KL)
     U, extra = compress(g, U.at[:, 2].add(Q), extra, P, model, initial=extra)
     KL, last = cascade.decay(law, mass, extra.KL, .5*dt)
+    if law.flux_memory:
+        extra = extra._replace(J=flux_memory.decayed(extra.J, extra.KL, KL))
     return U, medium.record(extra, dissipated=first+last)._replace(KL=KL)
 
 
@@ -282,7 +302,9 @@ def _displaced_eddies(model, g, s, h, U, stages, predict, extra, mass, power, dt
         mid, u = occupied.interior(mid, u, predict(mid))
     hot, E = occupied.intrinsic(h, U, extra.cold, True, extra.cloud_V)
     law = model.turbulence
-    stirring = replace(law, decay=0., growth=0., mixing=0.) if law.mixing else law
+    stirring = law
+    if law.mixing and not law.flux_memory:
+        stirring = replace(law, decay=0., growth=0., mixing=0.)
     _, extra = _cascade(stirring, old, before, hot, E, (mid, u, flow, flow2),
                         extra, mass, power, dt)
     if law.mixing:
@@ -334,15 +356,14 @@ def wave_limit(p, opt, g, s, motion):
         source = cold_flow.injection(clouds, g, p.medium.radius, geometry=opt.geometry)
         injected = cold_flow.wave_limit_grid(source, g, motion, opt.cfl, linear=linear)
         limit = jnp.minimum(limit, injected)
-    if s.medium.cloud_V is not None:
-        V = s.medium.cloud_V
-        proxy = occupied.full(g, s.U, C, opt.medium.displacement, V)
-        if opt.medium.displacement:
-            limit = jnp.minimum(limit, opt.cfl*occupied.crossing(g, s.U, C, motion, V))
-        return jnp.minimum(limit, opt.cfl*response.limit(g, proxy, C, V))
-    proxy = occupied.full(g, s.U, C, opt.medium.displacement)
+    V = s.medium.cloud_V
+    proxy = occupied.full(g, s.U, C, opt.medium.displacement, V)
     if opt.medium.displacement:
-        limit = jnp.minimum(limit, opt.cfl*occupied.crossing(g, s.U, C, motion))
+        signal = flux_memory.SIGNAL if s.medium.log_open is not None else 1.
+        crossing = occupied.crossing(g, s.U, C, motion, V, signal=signal)
+        limit = jnp.minimum(limit, opt.cfl*crossing)
+    if V is not None:
+        return jnp.minimum(limit, opt.cfl*response.limit(g, proxy, C, V))
     return jnp.minimum(limit, opt.cfl*buoyancy.limit(g, proxy, C))
 
 
