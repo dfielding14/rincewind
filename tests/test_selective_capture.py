@@ -1,9 +1,10 @@
 """Physical velocity dispersion from capture and numerical bin averaging."""
 
 from dataclasses import dataclass, replace
+from functools import partial
+from types import SimpleNamespace
 import unittest
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
@@ -15,6 +16,8 @@ from rincewind.cloud_moments import CloudEnsemble
 from rincewind.cloud_sources import CP, exchange_cells
 from rincewind.clouds import Clouds, Exchange, Sizes
 from rincewind.cold_flow import velocity
+from rincewind.radhydro import capture
+from rincewind.radiation.atoms import K_B
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,11 @@ class CaptureTests(unittest.TestCase):
         for cfg in (dict(layers=2), dict(response=1./3.), dict(internal=rh.CloudTurbulence())):
             with self.assertRaisesRegex(ValueError, "one dilute layer"):
                 rh.Medium(clouds=self.model, selective_capture=self.rule, **cfg)
+        with self.assertRaisesRegex(ValueError, "cooling path"):
+            rh.Medium(clouds=self.model, selective_capture=rh.SelectiveCapture.cooling())
+        for args in ((2, .5), (5.5, .5), (16, 0.), (16, 1.01)):
+            with self.assertRaisesRegex(ValueError, "cooling nodes"):
+                rh.SelectiveCapture.cooling(*args)
 
     def test_three_moments(self):
         y = np.array([1.e-24, 1.e-8, .03, .12, .4])
@@ -110,6 +118,66 @@ class CaptureTests(unittest.TestCase):
         self.assertLess(b.retained_mass.sum(), 1.)
         self.assertTrue(np.all((b.retained_mass>=0.) & (b.retained_mass<=c[..., 0])))
         self.assertTrue(np.all(c[..., 5:7]>=0.))
+
+    def test_no_supported_paths_and_vanishing_slip(self):
+        rule = partial(rh.SelectiveCapture.cooling(), window=lambda s, gain: (0., 0.))
+        _, c, b = self.exchange(self.model, rule)
+        assert_allclose(b.capture_unsampled, b.grow)
+        assert_array_equal(b.capture_spread, 0.)
+        assert_array_equal(c[1], 0.)
+        _, c, b = self.exchange(replace(self.model, law=Gain(.8)), rule)
+        assert_allclose(b.capture_unsampled.sum(), (c[..., 0]-b.retained_mass).sum())
+        self.assertLess(b.capture_unsampled.sum(), b.grow.sum())
+        # Keep the mass gain fixed and reduce both initial velocities.
+        v = jnp.array([0., 1.e-20, 1.e-10])
+        u = jnp.tile(jnp.array([10., 0., 150., 10., 0.]), (3, 1))
+        u = u.at[:, 1].set(10.*v).at[:, 2].add(5.*v**2)
+        seed = jnp.tile(jnp.array([1., 0., CP, 0., 1., CP]), (3, 1))
+        seed = seed.at[:, 1].set(-v).at[:, 2].add(.5*v**2)
+        cold = jnp.stack((seed, jnp.zeros_like(seed)))
+        _, _, b, _ = exchange_cells(u, cold, jnp.ones(3), 0., .02, self.model, temperature=1.,
+                                     binary=False, selective=self.rule, retained_mass=cold[..., 0])
+        self.assertEqual(b.capture_spread[0, 0], 0.)
+        assert_allclose(b.capture_spread[0, 1]/b.capture_spread[0, 2], 1.e-20, rtol=1.e-13)
+
+    def test_quadrature_of_survival_probability(self):
+        rule = rh.SelectiveCapture.cooling(64)
+        a, b = capture._moments(rule, lambda x: jnp.array([0., 1.e4+(x/.01)**2, jnp.inf]))
+        # Uniform, a narrow half-Gaussian and no supported blend.
+        assert_allclose(a, [.25, .01/np.sqrt(np.pi), 0.], rtol=2.e-10)
+        assert_allclose(b, [.25/3., .01**2/2., 0.], rtol=2.e-10)
+
+    def test_isobaric_time_to_the_cold_cutoff(self):
+        net = rh.hydrogen()
+        net = net._replace(impact=np.zeros_like(net.impact))
+        rule = rh.SelectiveCapture.cooling(24)
+        clouds = replace(self.model, law="cloud-tail")
+        model = rh.Medium(clouds=clouds, selective_capture=rule, slip_heat=1.)
+        L, P = 1.e-22, 1.e-10
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model, mode="cie",
+                    cie_curve=([1.e4, 1.e9], [L, L]))
+        c = K_B*net.nuclei[0]*1.e4
+        m = jnp.ones(2)
+        T = jnp.array([c, .999*c])
+        ions = jnp.array([[1., 0., 0.]]*2)
+        s = SimpleNamespace(M=m, present=m>0., active=m>0., slip=1.e7*m,
+                            radius=1.e17*m, retained=m/8., chi=100.*m, pressure=P*m,
+                            temperature=T, rho=P/(100.*c), temperature_ratio=100.*c/T,
+                            passive_hot=ions, passive_cold=ions)
+        a, b = capture.window(w.inputs, w.options, s, m)
+        # At constant Lambda the isobaric cooling time is quadratic in
+        # the initial P/rho. The second cloud lies below the curve cutoff.
+        x = (np.arange(10000)+.5)*.5/10000
+        initial = c*(1.+99.*x)+.5*x*(1.-x)*1.e14/CP
+        tau = CP*(initial**2-c**2)/(2.*P*net.nuclei[0]**2*L)
+        survival = np.exp(-tau/(.5*1.e17*11./1.e7))
+        assert_allclose(a, [np.average(x, weights=survival), 0.], rtol=1.e-4)
+        assert_allclose(b, [np.average(x*x, weights=survival), 0.], rtol=1.e-4)
+        # With no relative motion, every finite path survives.
+        s.slip = jnp.zeros(2)
+        a, b = capture.window(w.inputs, w.options, s, m)
+        assert_allclose(a, [.25, 0.], rtol=1.e-13)
+        assert_allclose(b, [.25/3., 0.], rtol=1.e-13)
 
     def test_geometry_scaling(self):
         # Shell integrals can cover one steradian or the whole sphere.

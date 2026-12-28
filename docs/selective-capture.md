@@ -35,6 +35,20 @@ model = rh.Medium(clouds=clouds, implicit=True, slip_heat=1., interface_light="p
 
 The default `selective_capture=None` shares the mass gain uniformly in each bin. To describe unequal capture, define $X$ as the fraction of new mass in an individual encounter. Each gram of new mass meets $(1-X)/X$ grams of resident gas. Weight encounters by the **new** mass. Set `fraction` to $a=\langle X\rangle$ and `variance` to $b-a^2$, where $b=\langle X^2\rangle$. For finite clouds require $0<a<1$ and $a^2\le b<a$. A pure wind cohort would carry mass with zero cloud count. The rate law determines how many grams are captured. These two parameters describe how they are shared.
 
+## Estimate the encounter sizes from cooling
+
+Try `selective_capture=rh.SelectiveCapture.cooling(nodes=16, max_fraction=.5)` with a cloud law that follows a [cooling path](parcel-cooling.md). For each trial blend with new fraction $X$, calculate its isobaric time $\tau(X)$ to reach the law's cooling criterion. Use the local pressure, donor composition and the specified `slip_heat`. Adopt a flat incident distribution per gram of wind and an exponential distribution of residence times with mean
+
+$$
+t_e=\frac{(1+\sqrt\chi)R_h}{|v_h-v_c|}.
+$$
+
+Here $\chi$ is the cloud to diffuse density ratio. For a law tracking the surviving head, use its radius $R_h=R(M_o/M)^{1/3}$. Otherwise use the whole cloud radius $R$. The calculation uses the current velocity and composition in each bin. The conditional probability of return for a blend is $q(X)=\exp[-\tau(X)/t_e]$. Estimate $a$ and $b$ by integrating $Xq$ and $X^2 q$ and dividing each by the integral of $q$. At zero slip every supported path has unit weight and no slip energy is available.
+
+The integration range defaults to $0<X<1/2$. This avoids counting mostly hot gas as returning cloud material when the diffuse gas cools rapidly on its own. Try `max_fraction=1.` as a sensitivity test. These assumptions determine the distribution of successfully captured material. The chosen growth law still sets the mass gain. The reference blend determines the spectrum, with its normalization reduced by the kinetic energy of the spread.
+
+Repeat `python examples/capture_lobe.py --nodes 16` with 32 and 64 nodes. Quadrature in $\sqrt X$ gives extra resolution to weak encounters. A cooling cutoff or a mismatch between the actual ionization energy and the equilibrium endpoint can leave only a narrow interval of supported fractions. If no sample has a finite return time, share that gain uniformly and record its surviving mass in `wind.transfers(state)["capture_unsampled"]` in grams. Check this account and vary the node count even if it vanishes.
+
 ## Which gas is ionized?
 
 ```sh

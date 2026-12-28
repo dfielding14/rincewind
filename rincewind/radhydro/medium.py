@@ -146,6 +146,8 @@ class Medium:
                     self.displacement or self.source_fraction or getattr(self, "capture_dust", False)):
                 raise ValueError("Selective capture requires one dilute layer in thermal pressure "
                                  "balance without deferred heating or grain passage")
+            if self.selective_capture.nodes and not capture.enabled(self.clouds.law):
+                raise ValueError("SelectiveCapture.cooling requires a cloud cooling path")
         if self.line_width is not None and (self.clouds is None or len(weights) != 1
                                             or not 0. <= self.line_width < np.inf):
             raise ValueError("Line trapping requires single-layer clouds and a nonnegative width")
@@ -219,7 +221,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
           "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat",
-          "dissolved", "capture_spread")
+          "dissolved", "capture_spread", "capture_unsampled")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
             "internal_drive", "internal_work", "internal_decay", "internal_capture", "internal_collision")

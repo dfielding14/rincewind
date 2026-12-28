@@ -1,6 +1,7 @@
 """Two cloud populations representing uneven capture of a common donor."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from numbers import Integral
 
 import jax.numpy as jnp
 
@@ -15,17 +16,35 @@ class SelectiveCapture:
     concentration. The mass and velocity grid limits the surviving spread.
     """
 
-    fraction: float
+    fraction: float | None
     variance: float = 0.
+    nodes: int = field(default=0, kw_only=True)
+    max_fraction: float = field(default=.5, kw_only=True)
 
     def __post_init__(self):
         a = self.fraction
+        if a is None:
+            if not isinstance(self.nodes, Integral) or self.nodes < 3 or not 0. < self.max_fraction <= 1.:
+                raise ValueError("Use at least three cooling nodes and 0 < max_fraction <= 1")
+            if self.variance != 0.:
+                raise ValueError("The cooling times determine both moments")
+            return
+        if self.nodes or self.max_fraction != .5:
+            raise ValueError("Use SelectiveCapture.cooling for a cooling time distribution")
         if not (0. < a < 1. and 0. <= self.variance < a*(1.-a)):
             raise ValueError("Need 0 < fraction < 1 and 0 <= variance < fraction*(1-fraction)")
 
-    def offsets(self, y):
+    @classmethod
+    def cooling(cls, nodes=16, max_fraction=.5):
+        """Infer encounter moments from blends that cool before eddy escape."""
+        return cls(None, nodes=nodes, max_fraction=max_fraction)
+
+    def offsets(self, y, moments=None):
         """Distances below and above mean donor fraction y at the two nodes."""
-        a, b = self.fraction, self.fraction**2+self.variance
+        if moments is None:
+            a, b = self.fraction, self.fraction**2+self.variance
+        else:
+            a, b = moments
         r, t = 1.-y, -jnp.log1p(-y)
         u = jnp.expm1(a*t)
         var = r*r*u
@@ -41,7 +60,7 @@ class SelectiveCapture:
         hi = jnp.minimum(r-jnp.finfo(var.dtype).eps, jnp.where(skew>=0., far, near))
         return lo, hi
 
-    def redistribute(self, model, M, C, old, hot, original, book):
+    def __call__(self, mid, model, M, C, old, hot, original, book, *, window=None):
         """Partition one accepted exchange, then pool by mass and velocity.
 
         M is the initial stream mass. C contains the shared-capture result.
@@ -53,7 +72,14 @@ class SelectiveCapture:
         # incoming material can leave again during simultaneous stripping.
         live = book.grow*(ac/jnp.where(ac>0., ac+book.loss, 1.))
         y = live/jnp.where(mass>0., mass, 1.)
-        lo, hi = self.offsets(y)
+        parameters = None
+        missed = jnp.zeros_like(y)
+        if self.nodes:
+            if window is None:
+                raise ValueError("Cooling-weighted capture requires a radiating wind")
+            parameters = window(mid, live)
+            missed = jnp.where(parameters[0]>0., 0., live)
+        lo, hi = self.offsets(y, parameters)
         w = lo/jnp.where(hi+lo>0., hi+lo, 1.)
         mean = cold_flow.velocity(C)
         slip = (book.hstar-mean)/(1.-y)
@@ -84,6 +110,6 @@ class SelectiveCapture:
         both = jnp.concatenate((cohort(1.-w, -lo), cohort(w, hi)), axis=0)
         combined, loss = kinetic.rebin(both, model)
         cold, moments = clouds.split_moments(combined, model, projected=True)
-        book = book._replace(radiation=book.radiation-kept, capture_spread=kept,
+        book = book._replace(radiation=book.radiation-kept, capture_spread=kept, capture_unsampled=missed,
                              projection_loss=loss, **moments)
         return cold, book

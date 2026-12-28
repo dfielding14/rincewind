@@ -45,6 +45,7 @@ class Ledger(NamedTuple):
     photons: jax.Array | None = None  # optional integrated photon counts
     stirring: jax.Array | None = None  # portion of radiation available to a surviving cloud
     capture_spread: jax.Array | None = None  # capture slip energy in resolved cloud velocities
+    capture_unsampled: jax.Array | None = None  # surviving gain with no supported trial blend
 
 
 def _sum_classes(y):
@@ -495,7 +496,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         old = jnp.concatenate((zc[..., None], c[..., :-1]), axis=-1)
         material = jnp.column_stack((donor, hot_donor[:, :-1]))
         cold = cold.at[..., -1].set(cold[..., 0]*hc)
-        cold, ledger = selective.redistribute(model, Mc, cold, old, material, original, ledger)
+        cold, ledger = selective(mid, model, Mc, cold, old, material, original, ledger)
     if stir is not None:
         ledger = ledger._replace(stirring=stir(mid, ledger))
     if emit is not None:
@@ -523,7 +524,7 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
     if geom.get("stir") is not None:
         empty = empty._replace(stirring=z)
     if geom.get("selective") is not None:
-        empty = empty._replace(capture_spread=z)
+        empty = empty._replace(capture_spread=z, capture_unsampled=z)
     if geom.get("emit") is not None:
         empty = empty._replace(photons=geom["emit"](None, empty))
 

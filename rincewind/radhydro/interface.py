@@ -146,6 +146,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     skin = weights if model.exchange_depth < 1. else None
     track = None if p.medium.grains is None else partial(grain_budget.layers, p)
     selective = model.selective_capture
+    if selective and selective.nodes:
+        selective = partial(selective, window=partial(capture.window, p, opt))
     emit = None
     if model.interface_light == "path" or (selective and model.interface_light and p.curve is None):
         emit = partial(_emit, p, opt)
@@ -245,7 +247,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                           collision_loss=book.collision_loss,
                           projection_loss=book.projection_loss, wake=book.wake_energy,
                           dropout=book.dropout, skin_heat=retained,
-                          capture_spread=0. if selective is None else book.capture_spread)
+                          capture_spread=0. if selective is None else book.capture_spread,
+                          capture_unsampled=0. if selective is None else book.capture_unsampled)
     ni = len(net.weight)
     if skin is None and gap is None:
         cold = matter.partition(g, cold, weights)

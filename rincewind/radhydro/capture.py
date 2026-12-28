@@ -227,7 +227,7 @@ def spectral_weights(energy, rate, first, last, escape=None, deterministic=False
     return full, assign(lost, lost.sum(-1), jnp.clip(shift, 0., .5))
 
 
-def _mixture(p, opt, s):
+def _mixture(p, opt, s, hot_fraction=None):
     """Energy, cooling power and abundances along the mixed donor's path."""
     net, model, grid = p.plasma, opt.medium, p.medium.capture
     ni = len(net.weight)
@@ -238,7 +238,8 @@ def _mixture(p, opt, s):
     # Use the same hot and cold feed rates as MixingParcel.
     clouds = model.clouds
     norm = clouds.f_cool + clouds.f_mix*jnp.sqrt(s.temperature_ratio)
-    f = clouds.f_cool/jnp.where(norm > 0., norm, 1.)
+    f = (clouds.f_cool/jnp.where(norm > 0., norm, 1.) if hot_fraction is None
+         else jnp.broadcast_to(hot_fraction, s.M.shape))
     mixed = f[..., None]*hot + (1.-f[..., None])*cold
     first = CP*(f*(s.pressure/s.rho)+(1.-f)*s.temperature)
     first += .5*model.slip_heat*f*(1.-f)*s.slip**2
@@ -274,13 +275,13 @@ def _mixture(p, opt, s):
     return T, supported, first, last, energy, loss/theta, electrons, loss, abundance
 
 
-def fields(p, opt, s):
+def fields(p, opt, s, *, hot_fraction=None):
     """Time to reach the cloud kinetic temperature and optional escaped heat."""
     clouds, grid = opt.medium.clouds, p.medium.capture
-    T, supported, first, last, energy, rate, *_ = _mixture(p, opt, s)
+    T, supported, first, last, energy, rate, *_ = _mixture(p, opt, s, hot_fraction)
     law = clouds.law
     escape = None
-    if getattr(law, "partial_cooling", False):
+    if hot_fraction is None and getattr(law, "partial_cooling", False):
         escape = law.escape_rate(s, clouds)/s.pressure
     # A rate that vanishes at thermal equilibrium can give infinite
     # time to remove the last infinitesimal excess. A cloud law may
@@ -308,6 +309,40 @@ def fields(p, opt, s):
     if release is not None:
         rates["release"] = jnp.where(supported, release, 0.)
     return rates
+
+
+def _moments(rule, depth):
+    """Survival-weighted mean and mean square of the incident hot fraction."""
+    # A uniform prior per gram of new gas in X. Integrate in sqrt(X)
+    # to resolve a narrow return window near the cold endpoint.
+    z, w = np.polynomial.legendre.leggauss(rule.nodes)
+    u = .5*(z+1.)
+    x, dx = rule.max_fraction*u**2, w*u
+    tau = jax.lax.map(depth, jnp.asarray(x))
+    # Only relative probabilities enter. Stalled paths have infinite depth.
+    first = tau.min(0)
+    survival = jnp.exp(jnp.where(jnp.isfinite(first), first, 0.)-tau)
+    norm, a, b = jnp.tensordot(np.stack((dx, dx*x, dx*x*x)), survival, axes=1)
+    mass = jnp.where(norm>0., norm, 1.)
+    return a/mass, b/mass
+
+
+def window(p, opt, s, live):
+    """Event moments conditional on cooling before eddy escape in each bin."""
+    def evaluate():
+        head = s.radius if s.retained is None else s.radius*jnp.cbrt(s.retained)
+        scale = head*(1.+jnp.sqrt(s.chi))
+        escape = jnp.abs(s.slip)/jnp.where(scale>0., scale, 1.)
+
+        def depth(x):
+            rate = fields(p, opt, s, hot_fraction=x)["inv_capture"]
+            valid = (rate>0.) & (scale>0.) & (live>0.)
+            return jnp.where(valid, escape/jnp.where(valid, rate, 1.), jnp.inf)
+
+        return _moments(opt.medium.selective_capture, depth)
+
+    zero = jnp.zeros_like(live)
+    return jax.lax.cond(jnp.any(live>0.), evaluate, lambda: (zero, zero))
 
 
 def spectrum(p, opt, s, full=1., partial=0.):
