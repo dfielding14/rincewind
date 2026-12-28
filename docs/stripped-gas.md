@@ -73,6 +73,107 @@ Only the first sum can heat or stir the gas at birth. The second remains in rela
 
 For more groups, `rh.MixingRatios.lognormal(sigma=1.3, groups=4)` samples a continuous hot-to-stripped mass ratio $(H/C)\exp(\sigma z-\sigma^2/2)$. Per gram of stripped material, $z$ is standard normal. Between two cuts the fractions drawn from the donors are $\Delta\Phi(z)$ and $\Delta\Phi(z-\sigma)$ respectively, where $\Phi$ is the normal cumulative distribution. The cuts are quantiles of a normal centered halfway between 0 and $\sigma$. This gives exact donor mass fractions at any group count. Vary the width and double the group count to test sensitivity. Neither the distribution nor its width has been established for actual interfaces.
 
+## How fast can the mixtures form?
+
+The default rates above can demand more momentum transfer than either donor can support. To test this, keep both mixtures from the last example. Supply both phases with random motions and enable `SurfaceFeed`.
+
+~~~python
+from rincewind.cascade import Cascade
+
+exchange = rh.StrippedGas(ratios=ratio, stirring=.2, support=.2,
+                         surface=rh.SurfaceFeed(correlation=.15, annuli=5))
+gas = rh.Medium(clouds=clouds, stripped=exchange, implicit=True,
+                turbulence=Cascade(.1, R/10), internal=rh.CloudTurbulence(3.e5))
+wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(), medium=gas,
+               photons=1.e41, self_light=True)
+start = wind.initial(.1, 1.e6, 5.e7, ions=[0., 1.], eddies=(3.e6, R/10), clouds=seed)
+rates = rh.stripped_rates(wind, start)
+for name in ("entrained", "direct", "stripped", "slip_energy", "drift_energy"):
+    print(name, rates[name].sum(1))
+print(wind.transfers(wind.advance(start, 1.e9))["parcel_returned"])
+~~~
+
+`stripped_rates` gives rates per stream and shell, before donor and timestep limits. `direct` is the part of `entrained` coming through the supersonic head (g/s). `slip_energy` and `drift_energy` are the two sums above (erg/s). The tangential part of `slip_energy`, `shear_energy`, can stir either phase. Normal braking heats the mixture. Set `surface=None` to recover the original rates or `annuli=1` to treat the whole cloud as sheltered. Try 5, 9 and 17 annuli to test angular resolution. Set `capture=0` and use `c_drag` between 0 and 2.
+
+### Momentum shared inside a moving mixture
+
+Write $f=H/(C+H)$, $f_i=H_i/(C_i+H_i)$ and $w=|u_h-u_c|$. The new gas in stream $i$ moves at $u_c+f_i(u_h-u_c)$. Measure the variance of $f_i$ with weights $(C_i+H_i)/(C+H)$. The fraction of wind momentum transferred to peeled cloud material at birth, in the parent frame, is
+$$
+\psi=\sum_i\frac{H_i}{H}(1-f_i)=1-f-\frac{\mathrm{Var}(f_i)}{f}.
+$$
+Heat and stirring together can receive $H\psi w^2/2$. More variation in composition lets the wind keep more of its kinetic energy in moving streams. One consequence is **faster admission with less heating per gram** when shear limits the supply. A cold stream that keeps nearly all its original material can move much slower than the wind-rich one.
+
+### Surface forces
+
+Take a [spherical cloud head](windward-cloud.md) of radius $R$, with a subsonic and sheltered part drawing unshocked wind from the sides. On its directly exposed supersonic cap let $\mu$ be the direction cosine. For offered wind flux $j$ per unit area per second, the shared momentum per unit area per second is $F=\psi jw$. Two contributors can support this transfer.
+
+* An oblique shock can supply normal pressure up to $D=2\rho_h [w^2\mu^2-c_s^2]_+/(\gamma+1)$. For all sheltered patches put $\mu=D=0$.
+* Eddies can supply stress up to $\tau=$ `correlation` $\times\min(\rho_h\sigma_h^2,\rho_c\sigma_c^2)$. Here $\sigma$ is a one-dimensional dispersion. For a directional wake use only the variance present along every direction and the greatest compressive wave speed. This is a conservative approximation to the shock.
+
+
+Require the stress to cover all tangential momentum and any normal momentum that pressure cannot carry,
+$$
+F^2(1-\mu^2)+[F\mu-D]_+^2\le\tau^2.
+$$
+The largest allowed $F$ is $\tau/\sqrt{1-\mu^2}$ if pressure suffices for its normal component. Otherwise it is $D\mu+\sqrt{\tau^2-D^2(1-\mu^2)}$. Limit the resident supply by $\rho_c \sigma_c$ and the sheltered wind supply by $\rho_h\sigma_h$. On the direct cap, reserve $c_{\rm drag}/2$ of the incident wind flux $\rho_h w \mu$ for drag. Thus capture through the head and drag together cannot exceed the incident momentum flux through the projected disk. Transfer of momentum within a new mixture gives **no additional impulse** to the wind or cloud left behind.
+
+At each angle reduce both offered mass rates by the same factor. Integrate over the true surface and assign the fraction $1-\mu^2$ of the local loss of bulk kinetic energy to shear. The ratio $C_i/H_i$ is independent of angle, so combining angles within one mixture dissipates no further bulk energy.
+
+These are assumed transport capacities. A resolved stress depends on the actual correlation of normal and tangential velocities. An undisturbed isotropic gas has zero mean shear. This model assumes the interface can develop shear up to the prescribed bound. Cooling, radiation and grain processing occur **after** the new gas enters its streams. Gas arriving at different times but with the same mixture label in a shell shares one velocity and chemical state. This pooling can itself produce heat. Compare several daughter masses and mixture widths. With no turbulent support one or both donors may stop contributing.
+
+[Surface calculation](../rincewind/radhydro/surface_feed.py) · [Tests including a dusty flared wind and restart](../tests/test_surface_feed.py)
+
+### An upper limit independent of the mixtures
+
+At fixed stress the shared momentum never exceeds $\tau/\sqrt{1-\mu^2}$ per unit area. Thus for supersonic slip, with rim $\mu_0=c_s/w$ and total cloud area $A$, the total kinetic power released is bounded by
+$$
+\dot E_{\rm slip}\ \le\ \frac{A\tau w}{2}\,
+\frac{1+\mu_0+\arccos\mu_0}{2}.
+$$
+The angle factor is at most $1/2+\pi/4\simeq1.285$. Even arbitrarily strong normal pressure can raise the bound for a fully sheltered sphere by at most 29%. For the **shear power** the factor is at most one, since each patch contributes another $1-\mu^2$. The same shear bound holds for other shapes of equal area. These limits hold for fixed turbulent stress and exclude all power transported as enthalpy. They do not bound the total cooling light.
+
+### Choosing the mixtures by their velocities
+
+Many grains, ions and radiation groups make each new layer expensive. If the quantity
+of interest is kinetic energy, choose layers that preserve the first few moments of
+the speed at birth. Set the expected hot fraction by **mass**, $f=H/(C+H)$.
+
+```python
+fine = rh.MixingRatios.lognormal(sigma=1.5, groups=512, stretch=2.5)
+ratio = fine.compress(3, hot_fraction=.013)
+exchange = rh.StrippedGas(ratios=ratio, stirring=.2, support=.2,
+                         surface=rh.SurfaceFeed())
+```
+
+This is [Gaussian quadrature](https://dlmf.nist.gov/3.5#v) in the mixture speed
+measured relative to the cloud, in units of the signed slip. This speed is
+$x=f_i$, with mass weight $p_i=(C_i+H_i)/(C+H)$. The new weights and speeds
+match mass-weighted moments through order $2n-1$ for $n$ layers. Two or more
+therefore preserve $\psi$ and the spread in velocity at the specified $f$.
+
+The error when the donor ratio changes has a useful sign. Multiply $H/C$ by $s>0$.
+Each speed changes to $sx/[1+(s-1)x]$ and each unnormalized weight gains a factor
+$1+(s-1)x$. Hence the new shared momentum factor is
+
+$$
+\psi(s)=\frac{1}{f}\sum_i p_i\,g(x_i),
+\qquad g(x)=\frac{x(1-x)}{1+(s-1)x}.
+$$
+
+Even derivatives of $g$ of order $2n$ are
+$-(2n)!\,s(s-1)^{2n-2}/[1+(s-1)x]^{2n+1}$.
+The quadrature error (fine minus reduced) thus has nonpositive sign.
+Compression **overestimates the prompt loss of bulk kinetic energy per unit
+wind mass** and underestimates energy retained in differences between streams.
+This bound holds for fixed offered donor fractions and velocities.
+
+For the example above at $H/C=0.003,\,0.04,\,0.30$, three layers retain
+99.6%, 99.6% and 83.5% of the kinetic energy in differences between streams
+in the 512-layer distribution. Six retain 100%, 100% and 98.8% to the
+precision shown. Inspect the fastest and slowest mixtures separately.
+A weak line can come almost entirely from one of them, and its strength
+has no such bound.
+
 ## Will the gas come back?
 
 Use subscript $s$ for stripped gas. The proposed return law tolerates some excess enthalpy and velocity offset. Define $e = [h_s + (u_s-u_c)^2/2]/h_c$. Take $a=1$ for $e\le 1$, falling linearly to zero at `contrast`. In a cell without parents, $a=0$. Material can
