@@ -99,6 +99,44 @@ The code checks that the proposed slow weight has nonnegative moments and a posi
 
 In a $128^3$ test of freely decaying motions with initial Mach number 3.3 and compressive forcing at launch, we compared the estimated Fe XXV width with a sum over all cells. We used the speed squared divided by three to average over viewing directions. At an initial energy scale corresponding to $kT=4.22$ keV, the photon-weighted rms error in the width fell from about 12% to 2.5% with the additional speed moments. Adding the measured limit changed this error by less than 0.1 percentage point. Its main benefit is the bound for every line. Vary the limit when the largest speed is unknown.
 
+## Estimate fluctuations from stored compressive energy
+
+Suppose a parcel expands adiabatically, returning energy to the flow. What fraction of the thermal energy of a region could be recovered by letting every parcel expand or contract to a common pressure at fixed total volume?
+
+For a monatomic gas, $\gamma=5/3$. At the final pressure $P_*$ each element takes up $(P/P_*)^{1/\gamma}$ times its initial volume. Hence $P_*=\langle P^{1/\gamma}\rangle^\gamma$ and the recoverable fraction is $b=1-P_*/\langle P\rangle$. The brackets denote a volume average. This result holds even if the gas has a range of entropies. **A wind's mean thermal and kinetic energies do not specify $b$.** Vary it or measure it within a resolved region.
+
+Try a synthetic line that favors gas near 4 keV. Both temperature inputs here are in keV and the output dispersion is in km/s.
+
+```python
+import numpy as np
+from rincewind.line_moments import Compression
+
+grid = np.geomspace(.01, 100., 1001)
+response = np.exp(-.5*(np.log(grid/4.)/.25)**2)
+for b in (0., .05, .2):
+    patch = Compression(recoverable=b, longitudinal=.5)
+    line = patch.line(grid, response, temperature=2., dispersion=500.)
+    print(line.coefficient, line.temperature, line.dispersion)
+```
+
+The additional assumptions are equal entropy and a **gamma distribution** for the volume occupied by gas at density $r=\rho/\langle\rho\rangle$. It has mean one and variance $1/a$. The available energy specifies its shape $a$,
+
+$$
+\frac{1}{1-b}=\langle r^\gamma\rangle
+=\frac{\Gamma(a+\gamma)}{a^\gamma\Gamma(a)}.
+$$
+
+For $0<b<1$ the right side decreases from infinity to one as $a$ increases. At $b=0$ the model gives a smooth flow. The temperature is $T=T_M(1-b)r^{\gamma-1}$, where $T_M$ is the mass-weighted mean. Set `longitudinal` to the **kinetic** fraction $f$ in compressive motion. Assign this part of the speed in proportion to the size of an element at fixed mass, as in homologous motion at a fixed strain rate. Keep the rest uniform per mass. The conditional mean squared speed is then
+
+$$
+\sigma^2(r)=\sigma_M^2\left[1-f+
+f\,r^{-2/3}/\langle r^{1/3}\rangle\right].
+$$
+
+Both energies are preserved under mass weighting. For a constant coefficient over all temperatures the enhancement is $1+1/a$. The mean photon temperature is $T_M[1+(2/3)/(a+1)]$ and the squared width is $\sigma_M^2[1-(2/3)f/(a+1)]$. For a general table the calculation integrates the **linear interpolant in temperature** using gamma probabilities. Use separate populations if the eddies have different ages. Sum photon counts and photon-weighted first and second velocity moments before calculating a width.
+
+This is a proposed model of the bright gas. It has no maximum speed at very low density for $f>0$. Use measured speed moments and a limit if they are available. Entropy variations also matter. In a strongly shocked patch the line intensity can differ substantially from this estimate even when both the energy fractions are known.
+
 ## When would this fail?
 
 - The wind's specific turbulent energy alone does not fix the variance of density, the variance of pressure or their correlation. State the moments or polytropic response you assume.
