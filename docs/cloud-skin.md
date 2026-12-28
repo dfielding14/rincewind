@@ -2,6 +2,8 @@
 
 # Which part of a cloud mixes with the wind?
 
+[Try turbulent transport between cloud layers](cloud-interior.md) if the surface exchanges heat or material with a sheltered core.
+
 An ionized surface and a sheltered interior can have different heat content and depletion of metals into grains. By default `Medium(exchange_depth=1.)` uses a cloud average for the interface and exchanges material throughout the cloud. To restrict growth and shedding to a single stirred outer layer, choose its **fraction of the cloud mass**. This is a model parameter. It is independent of the optical depth and the number of interior layers.
 
 ## Compare two donors on the same grid
