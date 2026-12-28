@@ -49,6 +49,11 @@ class FormationTest(unittest.TestCase):
         self.assertEqual(end.rates["captured"], 0.)
         self.assertGreater(end.rates["heat"], 0.)
 
+    def test_almost_pure_wind_keeps_finite_current(self):
+        q, = slab([80.], marker=1.)
+        assert_allclose(q.origin, 1., atol=1.e-12)
+        self.assertLess(q.checks["origin"], 1.e-8)
+
     def test_rapid_mixing_saturates_the_delivery_limit(self):
         options = dict(step=.005, cells=24)
         slow, = slab([.1], **options)

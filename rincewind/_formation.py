@@ -79,7 +79,7 @@ def _cool(matrix, rhs, e, loss, at_cloud, dt):
 
 def _step(dm, previous, K, loss, at_cloud, k, f, u, dt):
     """Advance tangential velocity, wind origin and excess enthalpy together."""
-    y, z, e = previous
+    y, z, cloud, e = previous
     a, d = _transport(dm, K, u, dt)
     feed = dt*u/dm[-1]
     rhs = y.copy()
@@ -89,12 +89,16 @@ def _step(dm, previous, K, loss, at_cloud, k, f, u, dt):
     # Inward material at u/f samples the surface composition. The
     # returning material contains no newly supplied wind.
     out = u+d[0]
-    collect = u*out/(u+f*d[0]) if u > 0. else 0.
+    returning = u*(1.-f)*d[0]/(u+f*d[0]) if u > 0. else 0.
+    collect = u+returning
     mix = a.copy()
     mix[1, 0] = 1.+dt/dm[0]*(collect+d[1])
-    rhs = z.copy()
-    rhs[-1] += feed
-    Z = _solve(mix, rhs)
+    # Evolve both labels with one factorization. In almost pure wind
+    # the small cloud fraction would be lost by subtracting Z from 1.
+    rhs = np.column_stack((z, cloud))
+    rhs[-1, 0] += feed
+    rhs[0, 1] += dt*returning/dm[0]
+    Z, C = _solve(mix, rhs).T
 
     # The same transport acts on H = e + k y². Expand the kinetic
     # terms in differences to keep the irreversible heating positive.
@@ -109,24 +113,26 @@ def _step(dm, previous, K, loss, at_cloud, k, f, u, dt):
     E, L = _cool(a, rhs, e, loss, at_cloud, dt)
     incoming = np.array([u, out*Y[0], collect*Z[0],
                          out*(E[0]+k*Y[0]**2), dm @ L])
-    return np.array([Y, Z, E]), incoming, d, L
+    return np.array([Y, Z, C, E]), incoming, d, L
 
 
 def _tests(state, d, rates, density, variance, slip, flux):
     """Infer required turbulent correlations from fluxes at zone centers."""
-    y, z, _ = state
+    y, z, cloud, _ = state
     u = rates[0]
 
-    def diffusion(x, cloud):
-        faces = np.r_[cloud, u*x[1:]+d[1:]*np.diff(x), u]
-        return (.5*(faces[1:]+faces[:-1])-u*x)*flux/density
+    def diffusion(x, rest, lower):
+        slope = np.where(x[1:]+x[:-1] > 1., -np.diff(rest), np.diff(x))
+        left = np.r_[lower-u*x[0], d[1:]*slope]
+        right = np.r_[(u+d[1:])*slope, u*rest[-1]]
+        return (.5*(left+right))*flux/density
 
     def ratio(a, b):
         bad = np.where(a == 0., 0., np.inf)
         return np.divide(np.abs(a), b, out=bad, where=b > 0.).max()
 
-    return dict(correlation=ratio(slip*diffusion(y, rates[1]), variance),
-                origin=ratio(diffusion(z, rates[2]), np.sqrt(variance*np.maximum(0., z*(1.-z)))))
+    return dict(correlation=ratio(slip*diffusion(y, 1.-y, rates[1]), variance),
+                origin=ratio(diffusion(z, cloud, rates[2]), np.sqrt(variance*z*cloud)))
 
 
 def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
@@ -149,9 +155,10 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
         return dict(incoming=rate*x[0], momentum=rate*slip*x[1], captured=rate*x[2],
                     heat=rate*energy*x[3], light=rate*energy*x[4])
 
-    state = np.zeros((3, cells))
+    state = np.zeros((4, cells))
+    state[2] = 1.
     total = np.zeros(5)
-    T, r, variance, loss = properties(state[0], state[2])
+    T, r, variance, loss = properties(state[0], state[-1])
     at_cloud = loss/(r*energy)
     t = 0.
     delivery_limit = 0.
@@ -172,9 +179,10 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
             entered = dt*u
             delivery_limit += entered*(total[0]-delivery_limit)/(marker*mass/rate+entered)
             t += dt
-            T, r, variance, loss = properties(state[0], state[2])
+            T, r, variance, loss = properties(state[0], state[-1])
 
-        y, z, e = state
+        y, z, cloud, e = state
+        z = np.where(z > .5, 1.-cloud, z)
         H = e+k*y**2
         stored = np.array([y, z, H]) @ dm
         residual = stored + total[1:4] + [0., 0., total[4]] - total[0]
