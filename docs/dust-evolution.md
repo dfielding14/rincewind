@@ -43,7 +43,7 @@ $$
 \sqrt{\frac{8k_{\rm B}T}{\pi m_j}}\right].
 $$
 
-This extends the [key-element prescription of Hirashita (2012), Section 2.1](https://arxiv.org/pdf/1202.1345#page=2) and [Choban et al. (2026), Eq. 9](https://doi.org/10.1093/mnras/stag1020) by selecting the constituent that can supply the **least solid mass per unit area and time**. A heavy element can limit growth even if it is more abundant than a lighter one. A missing constituent stops growth of that material. The model treats gas-phase metals as free atoms and neglects grain charging, sequestration in molecules, coagulation and shattering. Unit sticking with all gas shielded is an optimistic case for neutral grains.
+This extends the [key-element prescription of Hirashita (2012), Section 2.1](https://arxiv.org/pdf/1202.1345#page=2) and [Choban et al. (2026), Eq. 9](https://doi.org/10.1093/mnras/stag1020) by selecting the constituent that can supply the **least solid mass per unit area and time**. A heavy element can limit growth even if it is more abundant than a lighter one. A missing constituent stops growth of that material. This growth law treats gas-phase metals as free atoms. It omits sequestration in molecules. [Grain charging](grain-charge.md) and [coagulation and shattering](grain-collisions.md) are separate options. Unit sticking with all gas shielded is an optimistic case for neutral grains.
 
 ## Shared elemental budgets
 

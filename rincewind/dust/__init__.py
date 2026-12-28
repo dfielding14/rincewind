@@ -7,3 +7,4 @@ from .coupling import erode, exchange, react, seed, solid
 from .infrared import emission, emission_opacity, temperature
 from .optics import CrossSections, Optics, opacities
 from .sizes import surface
+from .pairs import Collisions, collide, stokes

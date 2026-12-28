@@ -12,12 +12,13 @@ from .change import sputtering as thermal
 from .thermal import M_E
 
 
-def stopping_time(radius, density, nH, T, slip=0., *, nHe, ne=0.):
+def stopping_time(radius, density, nH, T, slip=0., *, nHe, ne=0., nH2=0.):
     """Instantaneous w/|dw/dt| [s] for a compact, neutral sphere.
 
     Radius [cm], solid density [g/cm³], gas densities [cm⁻³], T [K]
-    and slip [cm/s] broadcast together. H, He and electrons transfer
-    their full incident momentum. A vacuum gives infinite stopping time.
+    and slip [cm/s] broadcast together. H, H₂, He and electrons transfer
+    their full incident momentum. nH excludes hydrogen in molecules.
+    A vacuum gives infinite stopping time.
     """
     heat = (128.*K_B/(9.*np.pi))*jnp.asarray(T)
     w2 = jnp.square(slip)
@@ -26,6 +27,7 @@ def stopping_time(radius, density, nH, T, slip=0., *, nHe, ne=0.):
         return m*jnp.sqrt(w2 + heat/m)
 
     rate = nH*momentum(M_H) + nHe*momentum(4.*M_H) + ne*momentum(M_E)
+    rate += nH2*momentum(2.*M_H)
     column = (4./3.)*jnp.asarray(radius)*density
     return jnp.where(rate > 0., column/jnp.where(rate > 0., rate, 1.), jnp.inf)
 

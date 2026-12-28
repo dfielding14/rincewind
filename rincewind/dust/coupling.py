@@ -27,6 +27,11 @@ def _deplete(net, ions, available, taken):
     return ions*fraction[..., net.element]
 
 
+def _neutral(net, nuclei):
+    returned = jnp.maximum(nuclei, 0.)/jnp.where(net.nuclei > 0., net.nuclei, 1.)
+    return jnp.where(net.electrons == 0., returned[..., net.element], 0.)
+
+
 def seed(model, net, ions, fraction=1.):
     """Partition undepleted ion inventories into gas ions and seed grains.
 
@@ -50,9 +55,7 @@ def erode(model, net, ions, state, decrement):
     extensive in gram equivalents. Erosion stores no ionization energy.
     """
     after, loss = _shrink(model, state, jnp.maximum(decrement, 0.))
-    returned = jnp.maximum(loss @ model.nuclei, 0.)/jnp.where(net.nuclei > 0., net.nuclei, 1.)
-    neutral = jnp.where(net.electrons == 0., returned[..., net.element], 0.)
-    return ions+neutral, after
+    return ions+_neutral(net, loss @ model.nuclei), after
 
 
 def react(model, net, ions, state, dt, nH, T, cold=0., *, flux=None):
@@ -82,9 +85,7 @@ def _react(model, net, ions, state, dt, nH, T, cold, flux, defer):
     captured = _deplete(net, ions, gas, taken)
     if c is not None:
         captured = captured + loss
-    returned = jnp.maximum(delta, 0.)/jnp.where(net.nuclei > 0., net.nuclei, 1.)
-    neutral = jnp.where(net.electrons == 0., returned[..., net.element], 0.)
-    return ions-captured+neutral, state, captured @ net.binding, rates
+    return ions-captured+_neutral(net, delta), state, captured @ net.binding, rates
 
 
 def exchange(model, state, absorbed, flux, ne, nH, T, work=0., *, line_dust=None):
