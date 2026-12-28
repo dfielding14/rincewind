@@ -45,7 +45,9 @@ drag = plasma_drag.coefficients(grains, net, state, supply, flux, T, n)
 st = dust.stokes(grains, state, sigma, radius, T, nH, nHe, ne, plasma=drag)
 ```
 
-Refine the timestep until the results converge. `transfers.change` gives the largest requested fraction of any parent cohort removed in the step. **Retry with smaller dt if it exceeds one.** The returned step in that phase has duration `dt / transfers.change` to keep both inventories positive. The wind automatically rejects steps that exceed its change tolerance.
+Refine the timestep until the results converge. `transfers.change` gives the largest requested fraction of any parent cohort removed in the step. **Retry with smaller dt if it exceeds one.** The returned step in that phase has duration `dt / transfers.change` to keep both inventories positive.
+
+The wind limits the mass coagulated, ejected or returned to gas per donor to its `change` tolerance. It allows a larger fraction of that donor's grains to migrate between bins, up to one. When `cloud_trace` is enabled, both error checks use the same stream weight as the gas chemistry. Very tenuous streams may then take a shortened collision step. Their material budgets still close.
 
 ## Encounter speeds and outcomes
 
