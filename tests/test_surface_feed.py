@@ -152,3 +152,23 @@ class SurfaceFeedTests(unittest.TestCase):
             fine.compress(3, hot_fraction=0.)
         with self.assertRaisesRegex(ValueError, "identical|distinct"):
             rh.MixingRatios.lognormal(0., 8).compress(3, hot_fraction=.5)
+
+    def test_velocities_at_multiple_donor_ratios(self):
+        fine = rh.MixingRatios.lognormal(1.4, 256, stretch=2.)
+
+        def moments(r, f):
+            h = f*np.asarray(r.hot)
+            mass = h + (1.-f)*np.asarray(r.cold)
+            return [mass @ (h/mass)**k for k in (2, 3)]
+
+        sites = (.005, .02, .3, .98)
+        for anchors in (sites, sites[::-1]):
+            few = fine.compress(5, hot_fraction=anchors)
+            for f in sites:
+                assert_allclose(moments(few, f), moments(fine, f),
+                                atol=1.e-14, rtol=2.e-11)
+            for f in np.geomspace(.0005, .99, 47):
+                self.assertLessEqual(moments(few, f)[0], moments(fine, f)[0]+1.e-13)
+        for bad in ((), (.2, .1, .05), (.01, np.nan)):
+            with self.assertRaisesRegex(ValueError, "fraction"):
+                fine.compress(3, hot_fraction=bad)

@@ -174,6 +174,41 @@ precision shown. Inspect the fastest and slowest mixtures separately.
 A weak line can come almost entirely from one of them, and its strength
 has no such bound.
 
+### What if the donor ratio changes a lot?
+
+Give `compress` several target hot fractions. The same $n$ streams
+then match the velocity variance **and** third moment at up to $n-1$
+fractions. For example,
+
+```python
+ratio = fine.compress(6, hot_fraction=(.013, .20975, .4065, .60325, .8))
+```
+
+Why trade the higher moments at a single speed for this? As the density
+contrast and supply change, the mixture speeds change nonlinearly. Even
+on a single surface the hot end of the distribution can accelerate
+differently from the cloud end. For the `fine` distribution above, six
+streams chosen at $f=.013$ preserve only 37% of the velocity variance
+in the worst case over $10^{-3}\le H/C\le30$. With these five targets
+they retain about 96% or more (400 test points uniform in log ratio).
+
+The construction is a [Gaussian rule for rational functions](https://arxiv.org/abs/math/9307223).
+Use the first fraction for $x,p_i$ and form $Q(x)$ from the product of
+$1+(s_j-1)x$ for the remaining targets. Project multiplication by $x$
+on polynomials of degree less than $n$ divided by $Q$. This integrates
+$P(x)/Q(x)^2$ exactly for polynomials $P$ through degree $2n-1$.
+At each new ratio the mass-weighted third speed moment contains
+$x^3/[1+(s_j-1)x]^2$. The two powers in the denominator explain
+why the variance and third moment are both preserved.
+
+The kinetic bound above still holds at every other ratio. For $s\ne1$
+divide $Q^2g$ by its linear denominator. The polynomial part integrates
+exactly. The remainder has the sign of
+$Q(z)^2 z(1-z)\le0$, with $z=-1/(s-1)$ outside the speed interval.
+A Gaussian rule underestimates the integral of the positive reciprocal
+of a linear denominator. Multiplying that error by the nonpositive
+remainder gives the same bound as before.
+
 ## Will the gas come back?
 
 Use subscript $s$ for stripped gas. The proposed return law tolerates some excess enthalpy and velocity offset. Define $e = [h_s + (u_s-u_c)^2/2]/h_c$. Take $a=1$ for $e\le 1$, falling linearly to zero at `contrast`. In a cell without parents, $a=0$. Material can
