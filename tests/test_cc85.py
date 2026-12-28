@@ -9,6 +9,15 @@ from rincewind.cc85 import profile
 
 
 class SteadyWind(unittest.TestCase):
+    def test_mixing_slow_ejecta_sets_a_central_pressure_limit(self):
+        for efficiency in (0., .3, 1.):
+            model = Cascade(.75, .1, decay=0., ejecta_drag=efficiency)
+            q = profile(0., 1., 1., 2., model)
+            fraction = 1.-q["pressure"]/q["pressure_total"]
+            np.testing.assert_allclose(fraction, model.fraction*5./(5.+3.*efficiency))
+        with self.assertRaises(ValueError):
+            Cascade(ejecta_drag=1.01)
+
     def test_mass_power_and_sonic_point_in_cgs(self):
         R, mass, power = 6.e20, 4.e26, 7.e42
         r = R*np.array([.01, .5, 1., 3., 1.e5])

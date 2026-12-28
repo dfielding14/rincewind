@@ -18,13 +18,14 @@ edges = np.linspace(0., 2*R, 11)
 clouds = Clouds(0., 2.e6, 1.e29, 7.e11)
 
 
-def fixed_step(wind, s, dt, power=0.):
+def fixed_step(wind, s, dt, power=0., mass=0.):
     """Apply stirring and mixing with no gas advection or compression."""
     g, flow = wind.grid(s), np.zeros(len(edges))
     new = s.U.at[:, 2].add(dt*power*g.source)
+    new = new.at[:, 0].add(dt*mass*g.source)
     step = jax.jit(multifluid._cascade, static_argnames="model")
     U, extra = step(wind.options.medium.turbulence, g, s.U, g, new,
-                    (g, s.U, flow, flow), s.medium, 0., power, dt)
+                    (g, new, flow, flow), s.medium, mass, power, dt)
     return s._replace(U=U, medium=extra)
 
 
@@ -34,6 +35,23 @@ def energy(extra):
 
 
 class CascadeDelayTests(unittest.TestCase):
+    def test_slow_ejecta_heat_the_gas_without_a_cascade(self):
+        model = Cascade(.4, R/10, decay=0., ejecta_drag=1.)
+        wind = Wind(edges, R, hydrogen(), mode="cie",
+                    medium=Medium(turbulence=model, cascade_delay=True))
+        s = wind.initial(.2, 1.e6, eddies=(1.e6, R/20))
+        dt, power = 1.e10, 1.e34
+        after = fixed_step(wind, s, dt, power, mass=3.e21)
+        supplied = dt*power*model.fraction*np.asarray(wind.grid(s).source)
+        retained = np.asarray(s.U[:, 0]/after.U[:, 0])
+        expected = retained[:, None, None]*energy(s.medium)
+        expected[:, 0, 0] += .5*(1.+retained)*supplied
+        assert_allclose(energy(after.medium), expected, rtol=2.e-13)
+        heat = energy(s.medium).sum()+supplied.sum()-expected.sum()
+        self.assertGreater(heat, 0.)
+        assert_allclose(wind.transfers(after)["ejecta_drag"], heat, rtol=2.e-13)
+        assert_allclose(wind.transfers(after)["dissipated"], heat, rtol=2.e-13)
+
     def test_heating_lags_periodic_stellar_power(self):
         # A uniform, nonradiating source spanning the whole grid stays at rest.
         # Drive close to equilibrium and compare with the linear response.

@@ -23,6 +23,10 @@ $$
 
 Even if all the input is available for stirring, $f_0=1/2$ needs $L_0\geq0.576R$ when $C_D=0.5$. Here $L_0$ is the **evolved** central length. For positive $\eta$ and $C_D$ the second equation gives $L_d/L_0=1-f_0/(5\eta)-(C_L/2C_D)(1-f_0/\eta)$. For local dispersion $\sigma$ and temperature $T$ in kelvins, $f=\sigma^2/[\sigma^2+k_{\rm B}T/(\mu m_p)]$ with mean particle mass $\mu m_p$. The central bound applies to this local pressure fraction. It cannot be inferred from an unresolved line width alone.
 
+These estimates take `ejecta_drag=0.`. With [local mixing of new ejecta](cascade.md#do-new-ejecta-share-the-velocity-of-an-eddy) at efficiency $m$ and mass rate $q_M$ per volume, subtract $m q_M k$ and $m q_M k L$ from the two source terms. At the center $q_M=\rho_0\theta_0$. The required power becomes
+
+$$ \eta=(1+3m/5) f_0+1.629626\,C_D(R/L_0)f_0^{3/2}. $$
+
 Outside the source the elapsed time for decay in an expanding parcel becomes
 
 $$

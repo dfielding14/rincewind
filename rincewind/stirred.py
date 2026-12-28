@@ -25,6 +25,8 @@ def initial(state, src, model, mdot, pdot, power, clouds):
     drive = (model.fraction*free/mdot)*src[:, 0] if mdot else src[:, 0]
     src = jnp.column_stack((src, cascade.inject(drive, model.length, separate=model.separate_wakes)))
     columns = model.width + model.flux_width + (3 if clouds is None else 5)
+    if model.ejecta_drag:
+        columns += 1
     return state._replace(U=jnp.pad(state.U, ((0, 0), (0, columns))), out=jnp.zeros(6)), src
 
 
@@ -60,13 +62,20 @@ def advect(U, mid, final, x, trial, xn, src, F, G, gravity, geometry, reservoir,
     original = (g, U, KL)
     b, right, z = cascade.advect(h, mid, a, G[:, 0], 1., end.volume,
                                   original, added_mass=src[:, 0], **opts)
+    if model.ejecta_drag:
+        b, drag_heat = cascade.mix_ejecta(model, b, U[:, 0], final[:, 0], src[:, 0])
+    advected = b
     b, loss = cascade.pressure_limit((g, U, before), (end, final, b+drive),
                                      jnp.where(src[:, 4] > 0., model.fraction, 0.))
     J = U[:, start:work]
     if model.flux_memory:
         J = flux_memory.advect(J, U[:, 0], mid[:, 0], F[:, 0], G[:, 0], src[:, 0])
+        if model.ejecta_drag:
+            J = flux_memory.pressure_limit(J, advected, drag_heat)
         J = flux_memory.pressure_limit(J, b, loss)
     state = jnp.column_stack((final, b, J, U[:, work]+.5*(w+z), U[:, work+1:]))
+    if model.ejecta_drag:
+        state = state.at[:, work+1:work+3].add(drag_heat[:, None])
     return state.at[:, -1].add(loss), .5*(left+right)
 
 
@@ -103,12 +112,14 @@ def snapshot(state, q, model, drive, gravity, geometry):
     gas[:, 2] -= pressure
     start = 4+model.width
     work = start+model.flux_width
-    wakes, dropout = (0., 0.) if U.shape[1] == work+3 else U[:, -3:-1].sum(axis=0)
+    wakes, dropout = U[:, -3:-1].sum(axis=0) if U.shape[1] >= work+5 else (0., 0.)
     extra = {}
     if model.flux_memory:
         extra = jax.device_get(_relaxed(model, grid(state.x, gravity, geometry), U, KL, U[:, start:work]))
     elif model.mixing:
         extra = jax.device_get(_powers(model, grid(state.x, gravity, geometry), U, KL))
+    if model.ejecta_drag:
+        extra["turbulent_ejecta_drag"] = U[:, work+2].sum()
     if model.separate_wakes:
         for i, name in enumerate(("stellar", "wake")):
             energy, moment = KL[:, 2*i:2*i+2].T

@@ -18,7 +18,7 @@ def _center(model, length):
         k = 1.2*model.fraction*h
         a = _density(0.)*h*np.sqrt(2.*k)
         L = (5.*length + model.growth*a)/(5.-h)
-        return k, L, 5.*(1.-h) - 2.*model.decay*a/L
+        return k, L, 5.*(1.-h) - 3.*model.ejecta_drag*h - 2.*model.decay*a/L
 
     h = brentq(lambda h: state(h)[-1], 0., 1.)
     return state(h)[:2]
@@ -35,7 +35,8 @@ def _eddies(v, z, model, length):
         strain = (1.+2.*w)/3.
         travel = _density(v)*w*np.sqrt(2.*k)
         injection = 6.*w*model.fraction
-        return (injection-k*(3.*w+2.*strain+2.*model.decay*travel/L),
+        loading = (1.+model.ejecta_drag)*3.*w
+        return (injection-k*(loading+2.*strain+2.*model.decay*travel/L),
                 injection*(length-L)/k + strain*L+model.growth*travel)
 
     sol = solve_ivp(rhs, (-16., 0.), (k0, L0), method="Radau", dense_output=True,
