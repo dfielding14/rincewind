@@ -29,6 +29,19 @@ def _lines(x, b):
     return rate, 1 - absorbed
 
 
+def shielding(NH2, b=2.):
+    """Dissociation rate relative to its thin value behind NH2 molecules/cm².
+
+    Supply Doppler width b in km/s and apply dust attenuation separately.
+    This is the local rate at the end of a ray through cold H₂.
+    """
+    NH2, b = np.broadcast_arrays(NH2, b)
+    if (np.any(~np.isfinite(NH2) | (NH2 < 0.))
+            or np.any(~np.isfinite(b) | (b <= 0.))):
+        raise ValueError("Need finite NH2 >= 0 and b > 0")
+    return _lines(NH2/_N0, b)[0]/(_K*(.965 + _WING))
+
+
 def competition(NH2, tau, b=2., *, internal=False):
     """Return fractions absorbed by H₂, absorbed by continuum and escaping.
 

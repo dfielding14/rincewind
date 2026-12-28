@@ -195,7 +195,8 @@ For a longer calculation check three competing processes.
   rate with the proton and oxygen inventories as well as with H₂.
   Even a small loss of H₂ can change the electron density and [O I]
   cooling. Predicting [C II] or CO requires following carbon depletion
-  and conversion into molecules.
+  and conversion into molecules. Test these pathways in a
+  [cold parcel with carbon chemistry](carbon.md).
 - UV cascades and formation in excited states can populate levels that
   are nearly empty in thermal equilibrium. Compare their rates with
   collisional relaxation and the production rate of each line. Include
