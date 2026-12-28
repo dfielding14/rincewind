@@ -42,6 +42,31 @@ sightline. This prediction omits changes in the gas and radiation
 caused by the tracer itself. Advection across steep gradients can also
 spoil a comparison at fixed radius.
 
+### Bound the effect of unknown starting charges
+
+Suppose we know the gas trajectory and the light along it. Would a
+different mix of ions entering the halo change the O VII fraction at
+the end of the trip? Repeat the experiment above for **all** possible
+initial oxygen charges at once.
+
+```python
+U = expm(1.e7 * YEAR * Q)
+lower, upper = U[6].min(), U[6].max()
+print(lower, x10[6], upper)
+```
+
+Column $q$ of $U$ gives the outcome if every nucleus starts at charge
+$q$. The final O VII fraction is a weighted average of row 6, so
+it must be in the printed interval. Both extremes are attainable.
+For an earlier segment of duration `dt` with rates `Q_early`,
+extend the path with `U = U @ expm(dt * Q_early)`. Earlier segments
+go on the **right**. Each column in the new matrix averages old
+columns, so the possible range can only shrink. Try tracing a parcel
+upstream from the sonic point until the width falls below 0.01.
+This bounds only dependence on the initial charges at fixed electron
+density, light and gas trajectory. A pressure change far upstream
+can still alter that trajectory.
+
 ## Does the light slow the cooling?
 
 Photons can heat the gas directly. They can also remove ions that would

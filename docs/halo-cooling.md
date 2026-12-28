@@ -62,6 +62,22 @@ The default profiles give $R_s=2.12$ kpc, $V_{200c}=142.6$ km/s and a supply of 
 
 The outer boundary supplies the original mass rate and entropy while the flow there is inward. The pressure can change. By default the initial and fresh gas both have dark CIE ions. With `--initial supply`, arriving ions balance the unattenuated background. With `--initial sky`, the initial shell fractions also balance the attenuated sky at their original densities and pressures. Compare these choices for dilute gas with long recombination times. Vary `--sky-redshift` alone to isolate the effect of changing the background at fixed halo structure.
 
+## When can a change at the outer edge matter?
+
+Compare the instantaneous inward rate `-flow[0, 0]` and the cumulative
+mass `budget_boundary[0, 0]` delivered to the sink. If the two halos
+receive the same cumulative supply at the edge, a shortfall at the
+sink equals extra mass still inside the halo. A steady solution
+requires the same rate everywhere. Matching the original sonic radius
+in a new steady solution can require **changing the supply**.
+
+An inward pressure signal travels at $v_r-c_s$. To check whether the
+boundary could have influenced a feature, integrate $dr/dt=v_r-c_s$
+from the outer edge using the saved profiles. Before interpreting a
+late change, repeat with a different reservoir. Radiation in the
+default transfer calculation responds immediately, even at radii the
+sound wave has yet to reach.
+
 ## Read a snapshot
 
 `0.npz` is the initial state, `10.npz` is the last default snapshot and `checkpoint.npz` allows `model.resume(path)` with the same setup. Snapshot fields use cgs units except `mass_msun`, temperature in K and dimensionless labels. `flow[:, 0]` is the instantaneous **outward** mass rate at each face. `budget_boundary[:, 0]` records signed cumulative **exports** at the inner and outer faces. `budget_energy[:2]` contains emitted and absorbed energies in erg. The flux stored in each shell belongs to the last accepted step. At time zero it is the initial guess, which may omit self-light.
