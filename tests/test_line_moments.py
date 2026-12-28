@@ -136,7 +136,7 @@ class CompressiveLight(unittest.TestCase):
 
     def test_analytic_moments(self):
         g = 2./3.
-        for b in (.02, .4, .9, 1.-1.e-12):
+        for b in (5.e-5, 6.e-5, .02, .4, .9, 1.-1.e-12):
             gas = Compression(b, 1.)
             u = gas.variance
             line = gas.line([1.e-10, 100.], [1., 1.], temperature=1., dispersion=1.)
@@ -178,6 +178,53 @@ class CompressiveLight(unittest.TestCase):
         tail = np.exp(-r)*(r*r + 2.*r + 2.)
         assert_allclose(q.coefficient, tail[0]-tail[1], rtol=5.e-10, atol=0.)
         self.assertTrue(grid[0] < q.temperature < grid[1])
+
+    def test_weak_cold_tail(self):
+        gas = Compression(5.e-9, 1.)
+        u, g = gas.variance, 2./3.
+        sd = np.sqrt(u)
+
+        # Integrate in density, r = 1 + sd*x, between -6 and -5 rms.
+        def temp(x):
+            return (1. - gas.recoverable)*(1. + sd*x)**g
+
+        lo, hi = temp(-6.), temp(-5.)
+        line = gas.line([lo, hi], [1., 0.], temperature=1., dispersion=1.)
+
+        def light(x):
+            d = sd*x
+            pdf = np.exp((np.log1p(d)-d)/u - u/12.)/np.sqrt(2.*np.pi)
+            return (1.+d)*pdf * (hi-temp(x))/(hi-lo)
+
+        flux = quad(light, -6., -5.)[0]
+        mean = quad(lambda x: light(x)*temp(x), -6., -5.)[0]/flux
+        speed = quad(lambda x: light(x)*(1.+sd*x)**(-g), -6., -5.)[0]/flux
+        # E[r**(1-g)] = 1 - g*(1-g)*u/2 + O(u²).
+        speed /= 1. - g*(1.-g)*u/2.
+        assert_allclose([line.coefficient, line.temperature, line.dispersion**2],
+                        [flux, mean, speed], rtol=1.e-10, atol=0.)
+
+    def test_narrow_ramp_at_mean(self):
+        for b in (1.e-16, 5.56e-13):
+            gas = Compression(b, 1.)
+            hi = 1. + 2./3.*np.sqrt(gas.variance)
+            line = gas.line([1., hi], [0., 1.], temperature=1., dispersion=1.e-170)
+            self.assertTrue(1. < line.temperature < hi)
+            self.assertTrue(1.e-170/np.sqrt(hi) < line.dispersion < 1.e-170)
+            # In the weak limit the integral tends to phi(0)-phi(1).
+            assert_allclose(line.coefficient, -np.expm1(-.5)/np.sqrt(2.*np.pi), rtol=1.e-6)
+
+    def test_subnormal_and_dark_bands(self):
+        gas = Compression(5.e-13, .5)
+        grid = 1. + 2./3.*np.sqrt(gas.variance)*np.array([36.8, 37.8])
+        response = [[1., 1.e-24, 1.e-50]]*2
+        line = gas.line(grid, response, temperature=1., dispersion=1.)
+        self.assertTrue(0. < line.coefficient[1] < np.finfo(float).tiny)
+        self.assertTrue(grid[0] < line.temperature[1] < grid[1])
+        assert_allclose(line.temperature[1], line.temperature[0], rtol=1.e-12)
+        assert_allclose(line.dispersion[1], line.dispersion[0], rtol=1.e-12)
+        self.assertEqual(line.coefficient[2], 0.)
+        self.assertTrue(np.isnan(line.temperature[2]) and np.isnan(line.dispersion[2]))
 
     def test_bounds(self):
         for b, f in [(-.1, .5), (1., .1), (np.nan, 0.), (.1, 1.1)]:
