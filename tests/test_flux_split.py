@@ -60,6 +60,26 @@ class FluxSplit(unittest.TestCase):
         np.testing.assert_allclose(F[-1, 0], -1.6)
         np.testing.assert_allclose(extra, [[0., 0., 0., 0.], [0., -.8*speed**2, 0., 0.]])
 
+    def test_inner_reflection_does_not_switch_pressure_at_zero_mass_flux(self):
+        inward = jnp.array([1., -.5, .4])
+        reservoir = Reservoir(inward, inward, None, None)
+        area = jnp.ones(3)
+
+        def solve(v, p, index):
+            q = jnp.tile(jnp.array([1., v, p, 0., 1., index]), (2, 1))
+            F, extra = face_fluxes(q, q, area, 0.*area, 0.*area, reservoir, probes=jnp.array([0]))
+            return F[0], extra[0]
+
+        p = 1.+jnp.linspace(-1.e-13, 1.e-13, 32)
+        mirror = jax.jit(jax.vmap(solve, in_axes=(None, 0, None)))
+        for v, index in ((.06, GAMMA), (.06, 2.5), (5., GAMMA)):
+            F, extra = mirror(v, p, index)
+            base = np.maximum(1.-.5*(index-1.)*v/np.sqrt(index*p), 0.)
+            expected = p*base**(2.*index/(index-1.))
+            np.testing.assert_allclose(F[:, 1], expected, rtol=2.e-14)
+            np.testing.assert_array_equal(np.asarray(F)[:, [0, 2, 3]], 0.)
+            np.testing.assert_array_equal(extra, 0.)
+
     def test_conduction_integral_per_cell(self):
         x = jnp.linspace(1., 2., 5)
         T = jnp.array([.1, 1., 1.01, 5.])
