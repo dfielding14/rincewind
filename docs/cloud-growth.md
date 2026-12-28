@@ -128,3 +128,47 @@ Use `overlap="ray"` for independent patches on a tail. Use `overlap="head"` if a
 For uniform independent positions, the fraction of paths free of other clouds at distance $s$ is $e^{-\kappa s}$. A patch has $\kappa=\pi\sum_j n_jR_j^2$. Using the width of the entire head instead gives $\kappa=\pi\sum_j n_j(R_h+R_j)^2$. The corresponding values of $\kappa L$ are `tail_covering` and `tail_encounters` in the checks above. The sums include other clouds of the same class at their mean density in the **full** shell volume.
 
 Replace just the tail length in the capture area by $(1-e^{-\kappa L})/\kappa$, the expected distance to the first obstacle, truncated at $L$. Keep the full head area and apply the bow-shock factor separately. A tail many mean free paths long uses about $1/\kappa$ for entrainment. `interface_area` still shows its full surface. Compare this with `capture_area`. Obstruction alone leaves the underlying length unchanged. This assumes random neighbors and a locally uniform supply. Correlated wakes, changing ambient conditions along a tail and the dynamics of actual [cloud mergers](pair-law.md) may each give different results.
+
+For **disjoint spherical obstacles**, try `overlap="chord"`. A fraction $1-f$ of the total length of parallel rays is free when clouds occupy volume fraction $f$. There are $\kappa=\pi\sum_j n_jR_j^2$ cloud crossings per unit length. Thus the mean free interval counted per crossing is $\ell=(1-f)/\kappa$. Assume the intervals are exponentially distributed with this mean. The expected exposed length becomes $\ell(1-e^{-L/\ell})$. The change relative to independent rays at fixed cloud properties is bounded by $f$ as a fraction of the ray estimate. The tail loses exposure as the shell fills. The head remains accessible.
+
+See [Torquato and Lu (1993)](https://doi.org/10.1103/PhysRevE.47.2950) for chord statistics. The mean above assumes a homogeneous population with negligible edge effects. It does not fix the distribution of intervals or the length accessible from a particular cloud. Spatial correlations, wake alignment and distorted clouds can change that distribution. At high filling, a disjoint packing of the inferred spheres may even be impossible.
+
+### How much wind can cool at once?
+
+Let $G_i$ be the potential gross capture rate on each [cooling path](cloud-mixtures.md) of each stream in a shell, after allowing for obstructed area. Write $t_i$ for the adopted cooling time. A **steady** supply at rate $G_i$ would require $G_i t_i$ of wind material on that path at once. Compare the sum with the local diffuse mass $M_h$.
+
+$$
+\Lambda=\frac{\sum_i G_i t_i}{M_h},\qquad A=\frac{\sum_i G_i}{M_h}.
+$$
+
+The default `supply="unlimited"` leaves the rates unchanged. The numerical donor limit still protects the available mass in a timestep. If $\Lambda$ is large, try two hypotheses about the material involved in cooling.
+
+| Option | Assumption | Adjusted gross rate $G_i'$ |
+|---|---|---|
+| `supply="reserve"` | Only free gas can start an episode. A parcel remains committed for $t_i$ on average. | $G_i/(1+\Lambda)$ |
+| `supply="interrupt"` | A new contact can interrupt cooling and reassign the parcel. Contact and completion compete at rates $A$ and $1/t_i$. | $G_i/(1+A t_i)$ |
+
+In the first case the free fraction is $1-\sum_i G_i't_i/M_h$. Multiplying every potential rate by this fraction and solving gives the table entry. In the second case the probability of completion before the next contact is $1/(1+A t_i)$ for independent exponential waiting times. $G_i't_i$ then includes material in episodes that will be interrupted. Both rules keep $\sum_i G_i't_i\le M_h$. They agree for identical cooling times. Interruptions favor the faster paths. At fixed conditions their summed uptake is at least as fast as with reservation because $1/(1+x)$ is convex.
+
+**Check for cooling paths close to a stall.** With reservation a rare, slowly cooling path can suppress uptake by all the other clouds. When $G_i\propto t_i^{-1/2}$ the required inventory grows as $t_i^{1/2}$. A path that stalls completely has zero capture and reserves no gas. The reservation prescription is discontinuous at this limit. The interruption prescription varies continuously there.
+
+Inspect the estimated cooling inventory in a radiating wind. Use a cloud model with `law=CloudTail(overlap="chord", supply="interrupt")` to try both geometric obstruction and a finite supply.
+
+~~~python
+import numpy as np
+from rincewind.radhydro import cloud_rates
+
+s, rate = cloud_rates(wind, state)
+law = wind.options.medium.clouds.law
+growth = np.asarray(rate.grow * law.shares(s))
+clock = np.asarray(s.inv_capture)
+cooling = np.divide(growth, clock, out=np.zeros_like(growth), where=clock > 0.)
+fraction = cooling.reshape(-1, len(s.hot_mass)).sum(0) / s.hot_mass
+print("Largest fraction of wind undergoing cooling", fraction.max())
+~~~
+
+This diagnostic uses current rates before timestep limits. To recover $\Lambda$, evaluate the same conditions with the unlimited law. In stand-alone rate calculations supply `hot_mass` or a volume. The fallback wind mass is `s.rho*s.volume`. [Displacement](displacement.md) supplies the actual wind mass at each stage.
+
+Only successful captures transfer donor matter and momentum, fund cooling and reduce the bow impulse. The path weights for emission and grain processing follow those same captures. The [returning ion flux](interface-cx.md) subtracts the accepted condensation rate from the incident flux. Pressure forces and independent stripping still act on the head. A blocked or interrupted contact has no additional mass, heating or radiation term in this model.
+
+Both choices assume replenished material and steady statistics. No new mass reservoir evolves in time. The estimated time can differ from the actual duration of mixing, and the unrestricted speed already depends on cooling. These closures need calibration. A long path, repeated heating or substantial radiation during failed contacts may require explicit evolution of the mixed gas.

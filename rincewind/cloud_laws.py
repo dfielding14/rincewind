@@ -1,6 +1,6 @@
 """Alternative local rates for pressure-confined clouds (see docs/cloud-laws.md)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 
 import jax.numpy as jnp
@@ -251,6 +251,26 @@ def tail_encounters(radius, width, length, count, volume):
     return jnp.pi*length*cover
 
 
+def share_wind(grow, inverse_time, mass, policy):
+    """Steady rates of completed cooling across all paths in each shell."""
+    # The last axis labels shells. Others label streams and cooling paths.
+    mass = jnp.asarray(mass)
+    if mass.ndim and mass.shape != grow.shape[-1:]:
+        raise ValueError("Supply one hot mass per shell")
+    axes = tuple(range(grow.ndim-1))
+    grow = jnp.where(inverse_time == 0., 0., grow)
+    clock = jnp.where(inverse_time > 0., inverse_time, 1.)
+    if policy == "reserve":
+        # Commit each parcel until it cools. Only free material can enter.
+        waiting = (grow/clock).sum(axes)
+    elif policy == "interrupt":
+        # Compete each cooling rate with the frequency of new contacts.
+        waiting = grow.sum(axes)/clock
+    else:
+        raise ValueError("Choose 'reserve' or 'interrupt' to share the wind")
+    return grow*(mass/jnp.where(mass > 0., mass+waiting, 1.))
+
+
 @dataclass(frozen=True)
 class CloudTail:
     """Pressure on the surviving head and entrainment along a radiative tail.
@@ -261,7 +281,8 @@ class CloudTail:
     donors among cooling paths. With postshock=True the hot donor
     passes through an unresolved shock. Use annuli > 1 to integrate
     oblique shocks on a spherical head and shock_pressure=True to cool
-    before the mixture decompresses. See docs/cloud-mixtures.md.
+    before the mixture decompresses. The supply option accounts for
+    hot gas cooling in other layers. See docs/cloud-growth.md.
     """
 
     stretch: float = 1.
@@ -273,6 +294,7 @@ class CloudTail:
     ratios: MixingRatios = MixingRatios()
     annuli: int = 1
     shock_pressure: bool = False
+    supply: str = field(default="unlimited", kw_only=True)
     retained_mass = True
     cooling_path = True
 
@@ -285,8 +307,8 @@ class CloudTail:
             raise ValueError("bow_shock must be True or False")
         if not isfinite(self.dispersal) or self.dispersal < 0.:
             raise ValueError("dispersal must be nonnegative and finite")
-        if self.overlap not in ("none", "ray", "head"):
-            raise ValueError("Choose 'none', 'ray' or 'head' for cloud overlap")
+        if self.overlap not in ("none", "ray", "head", "chord"):
+            raise ValueError("Choose 'none', 'ray', 'head' or 'chord' for cloud overlap")
         if not isinstance(self.postshock, bool):
             raise ValueError("postshock must be True or False")
         if isinstance(self.ratios, dict):  # A serialized law
@@ -302,6 +324,8 @@ class CloudTail:
             raise ValueError("Annuli and shock pressure require postshock=True")
         if self.annuli > 1 and len(self.ratios.hot) > 1:
             raise ValueError("Choose annuli or a distribution of mass ratios")
+        if self.supply not in ("unlimited", "reserve", "interrupt"):
+            raise ValueError("Choose 'unlimited', 'reserve' or 'interrupt' for capture supply")
 
     @property
     def n_paths(self):
@@ -323,6 +347,14 @@ class CloudTail:
             L = 2.*radius*(shape-1.)
             width = radius*jnp.cbrt(retained) if self.overlap == "head" else 0.
             tau = tail_encounters(radius, width, L, count, volume)
+            if self.overlap == "chord":
+                # For disjoint spheres the mean open gap is the open
+                # length divided by the number of intercepted spheres.
+                filling = (4.*jnp.pi/3.)*count*radius**3/volume
+                if filling.ndim > 1:
+                    filling = filling.sum(0)
+                tau = tau/jnp.where(filling < 1., 1.-filling, 1.)
+                tau = jnp.where(filling < 1., tau, jnp.inf)
             # Expected unobstructed length divided by L, including L = 0.
             share = -jnp.expm1(-tau)/jnp.where(tau > 0., tau, 1.)
             shape = 1.+(shape-1.)*jnp.where(tau > 0., share, 1.)
@@ -368,9 +400,27 @@ class CloudTail:
         """Fraction of total capture attributable to each cooling path."""
         if s.inv_capture is None:
             raise ValueError("Supply inv_capture to compute the share of each path")
-        speed, _ = self.contributions(s, s.inv_capture)
-        total = speed if self.n_paths == 1 else speed.sum(0)
-        return speed/jnp.where(total > 0., total, 1.)
+        weight, _ = self.contributions(s, s.inv_capture)
+        if self.supply != "unlimited":
+            weight = self._growth(s, weight, s.inv_capture, s.f_cool)
+        total = weight if self.n_paths == 1 else weight.sum(0)
+        return weight/jnp.where(total > 0., total, 1.)
+
+    def _growth(self, s, speed, cool, f_cool):
+        """Use the same rates for transfer, radiation and grain processing."""
+        scale = 3.*s.M/(s.chi*s.radius)
+        mach2 = s.slip**2/(GAMMA*s.pressure/s.rho)
+        count = jnp.where(s.present, s.N, 0.)
+        surface = self.capture_area(s.retained, s.shape, mach2, s.radius, count, s.volume)
+        grow = f_cool*scale*surface*speed
+        if self.supply == "unlimited":
+            return grow
+        mass = s.hot_mass
+        if mass is None:
+            if s.volume is None:
+                raise ValueError("Supply hot_mass or volume to share the wind")
+            mass = s.rho*s.volume
+        return share_wind(jnp.where(s.active, grow, 0.), cool, mass, self.supply)
 
     def __call__(self, s, model, cooling):
         cool = s.inv_capture
@@ -385,7 +435,12 @@ class CloudTail:
 
         speed, escaped = self.contributions(s, cool)
         if self.n_paths > 1:
-            speed, escaped = speed.sum(0), escaped.sum(0)
+            escaped = escaped.sum(0)
+            if self.supply == "unlimited":
+                speed = speed.sum(0)
+        grow = self._growth(s, speed, cool, model.f_cool)
+        if self.n_paths > 1 and self.supply != "unlimited":
+            grow = grow.sum(0)
 
         # N * 4 pi R^2 * rho. Only the surviving head intercepts pressure.
         head = jnp.cbrt(s.retained)
@@ -393,9 +448,6 @@ class CloudTail:
         v = s.radius*s.inv_mix
         scale = 3.*s.M/(s.chi*s.radius)
         mach2 = s.slip**2/cs2
-        count = jnp.where(s.present, s.N, 0.)
-        surface = self.capture_area(s.retained, s.shape, mach2, s.radius, count, s.volume)
-        grow = model.f_cool*scale*surface*speed
         loss = model.f_mix*scale*head**2*jnp.sqrt(s.chi)*v*escaped
         pressure = stagnation_excess(mach2)
         force = model.c_drag*.25*scale*head**2*pressure*(cs2/GAMMA)

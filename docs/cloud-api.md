@@ -53,6 +53,7 @@ For events between bins, see [custom binary rates](pair-law.md#custom-binary-rat
 | `radius`, `chi` | Cloud radius in pressure balance and internal cloud to hot density ratio |
 | `tcc`, `tcool`, `inv_cool`, `inv_mix`, `xi`, `drag` | FB22 crushing and mixed-gas cooling times, inverse cooling and mixing times, mixing to cooling time ratio, and signed drag |
 | `volume`, `position`, `time` | Shell volume, radial centroid and scalar time |
+| `hot_mass`, `f_cool` | Diffuse mass per shell, when supplied, and the model's dimensionless condensation coefficient. In [occupied volumes](displacement.md) the mass can be much smaller than `rho*volume`. |
 | `present`, `active` | Valid population and gas, and the subset with hotter gas |
 
 In empty shells `s.mass`, `s.chi` and `s.radius` are positive placeholders. A disabled process has infinite characteristic time. The FB22 diagnostic `xi` is zero when `inv_mix` vanishes.

@@ -72,7 +72,7 @@ def conditions(g, B, extra, model, cooling, fields):
             C = internal.shift(C, -GAMMA*K, weights)
         T, _ = cloud_skin.temperatures(C, weights, law.temperature)
         return clouds.local(q, C, law, cooling, volume=g.volume, position=g.center,
-                            time=time, confining=pressure, temperature=T,
+                            time=time, confining=pressure, temperature=T, hot_mass=hot[:, 0],
                             fields=ambient, skin=skin, cloud_K=K, cloud_density=density, **moments)
 
     return local, q[:, 2] if pressure is None else pressure

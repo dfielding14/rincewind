@@ -325,7 +325,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         # Cloud separations use the whole cell. Gas pressure and density
         # use only the volume open to the diffuse phase.
         geometry = geom if cell is None else dict(geom, volume=cell)
-        s = local(q, C, stream, cooling, time=t, **geometry,
+        s = local(q, C, stream, cooling, time=t, hot_mass=M, **geometry,
                   confining=_pressure(q, geom["volume"], eddies, confinement),
                   fields=_fields(fields, M, eddies, wake))
         return s, *_coupled(s, stream, cooling)
