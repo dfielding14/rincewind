@@ -17,6 +17,7 @@ from .. import cloud_ratios, cooling_front
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, composition, entropy_drive, line_cooling, matter
+from .shear_drive import limit_circulation
 
 CP = GAMMA/(GAMMA-1.)
 
@@ -249,7 +250,8 @@ def background(model, s, blend):
     hot = s.pressure/s.rho + .5*(1.-blend.speed_ratio**2)*s.slip**2/CP
     contrast = s.cold_pressure/s.temperature - pressure/hot
     match = (pressure-s.cold_pressure)/jnp.where(contrast > 0., contrast, 1.)
-    available = jnp.minimum(s.cold_sigma**2, (s.confining-s.pressure)/s.rho)
+    face = s.cold_sigma**2 if model.shear_drive is None else s.face_variance
+    available = jnp.minimum(face, (s.confining-s.pressure)/s.rho)
     u2 = jnp.where(contrast > 0., jnp.maximum(0., jnp.minimum(match, available)), 0.)
     u2 *= model.layer_support
     return u2, 1.+u2/hot
@@ -429,22 +431,24 @@ def _fields(p, opt, s, blend, hot_fraction=None):
     if getattr(law, "thin_front", None) is not None:
         inverse, _ = _front(p, opt, s, blend, path_data, front)
         drive = opt.medium.shear_drive
+        if drive is None:
+            return dict(inv_capture=inverse)
+        radius = s.radius*jnp.cbrt(s.retained)
+        cold = path_data[3]
         if front is not None:
-            radius = s.radius*jnp.cbrt(s.retained)
-            flux = entropy_drive.flux(drive, front, path_data[3], blend.speed_ratio*s.slip,
+            flux = entropy_drive.flux(drive, front, cold, blend.speed_ratio*s.slip,
                                       blend.hot, radius, inverse)
-            return dict(inv_capture=inverse, capture_limit=flux/s.rho,
-                        layer_drive=jnp.where(front.ok, front.share, 0.))
-        if drive is not None:
-            cold = path_data[3]
+            strength = jnp.where(front.ok, front.share, 0.)
+        else:
             hot, slip = incident(p, opt, s, blend)
             variance, ratio = background(opt.medium, s, blend)
-            radius = s.radius*jnp.cbrt(s.retained)
             flux = drive.flux(blend.pressure*ratio, variance, cold, hot, slip,
                               blend.hot, radius, inverse)
-            return dict(inv_capture=inverse, capture_limit=flux/s.rho,
-                        layer_drive=drive.fraction(cold, hot, slip, variance))
-        return dict(inv_capture=inverse)
+            strength = drive.fraction(cold, hot, slip, variance)
+        # Gas must circulate through the real cloud even if the isobar
+        # compresses the edge of the layer to a much higher density.
+        flux = limit_circulation(flux, s.cold_pressure/s.temperature, s.face_variance, blend.hot)
+        return dict(inv_capture=inverse, capture_limit=flux/s.rho, layer_drive=strength)
     T, supported, first, last, energy, rate = path_data[:6]
     escape = None
     if hot_fraction is None and getattr(law, "partial_cooling", False):

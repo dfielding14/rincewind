@@ -10,6 +10,13 @@ from ..physics import GAMMA
 CP = GAMMA/(GAMMA-1.)
 
 
+def limit_circulation(flux, density, variance, marker):
+    """Bound uptake per area, counting both crossings of resident gas."""
+    factor = (4.+marker)*(1.-marker)
+    rms = jnp.sqrt(variance/jnp.where(marker < 1., factor, 1.))
+    return jnp.where(marker < 1., jnp.minimum(flux, density*rms*marker), flux)
+
+
 @dataclass(frozen=True)
 class ShearDrive:
     """Trial solution with shear-generated pressure and a bounded uptake rate.
@@ -51,10 +58,7 @@ class ShearDrive:
         flux = pressure*jnp.sqrt(support/demand)
         # Wind crosses inwards once. If resident gas circulates at jr
         # in each direction, its total unsigned flux is 2jr.
-        factor = (4.+marker)*(1.-marker)
-        rms = jnp.sqrt(variance/jnp.where(marker < 1., factor, 1.))
-        circulation = (pressure/start)*rms*marker
-        flux = jnp.where(marker < 1., jnp.minimum(flux, circulation), flux)
+        flux = limit_circulation(flux, pressure/start, variance, marker)
         stress = self.correlation*support*pressure
         shear = stress/jnp.where(slip != 0., jnp.abs(slip), 1.)
         flux = jnp.where(slip == 0., flux, jnp.minimum(shear, flux))

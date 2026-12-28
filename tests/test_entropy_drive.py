@@ -3,6 +3,7 @@
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -127,3 +128,35 @@ class EntropyDriveTest(unittest.TestCase):
         assert_allclose(w.residuals(end)["energy"]/end.initial[2], 0., atol=1.e-10)
         assert_allclose(w.residuals(end)["internal_energy"]/end.medium.cloud_K.sum(),
                         0., atol=1.e-10)
+
+    def test_shocked_layer_is_limited_by_uncompressed_cloud(self):
+        w, _ = example(shock=True)
+        gas = w.options.medium
+        clouds = Clouds(0., 0., 1.e30, 8.e11, f_cool=1., f_mix=1., law=gas.clouds.law)
+        cfg = replace(gas, clouds=clouds, cloud_ions=(1., 0.))
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, rh.hydrogen([13.6, 54.4, 500.]), medium=cfg)
+        start = w.initial(10., 2.e4, np.array([4.e7, 1.e8]), ions=[0., 1.],
+                          eddies=(9.e6, 1.e17), clouds=rh.CloudSeed(1.e-28, temperature=1.e4))
+        s, _ = rh.cloud_rates(w, start)
+        f = cloud_ratios.blends(s, clouds).hot
+        speed = s.rho*s.capture_limit/(s.cold_pressure/s.temperature)
+        assert_allclose(speed*np.sqrt((4.+f)*(1.-f))/f, np.sqrt(s.face_variance))
+
+    def test_cooling_can_stir_cloud_when_slip_is_small(self):
+        w, _ = example(shock=True)
+        gas = replace(w.options.medium, skin_heat=.2)
+        start = w.initial(10., 3.e4, 5.e3, ions=[0., 1.], eddies=(1.e6, 1.e17),
+                          clouds=rh.CloudSeed(1.e-28, temperature=1.5e4))
+        s, _ = rh.cloud_rates(w, start)
+        blend = cloud_ratios.blends(s, gas.clouds)
+        _, sc, sh = entropy_drive.edges(gas, s, blend)
+        assert_allclose(sc, sh + np.zeros_like(sc))
+        # Per gram crossing the surface, the random enthalpy coming
+        # in equals the amount leaving. Gas pressure also does work.
+        energy = 1.e12
+        book = SimpleNamespace(grow=1., eddy_loss=2.5*sh, radiation=energy+2.5*sh, partial=0.)
+        stir, heat, carried = entropy_drive.retain(gas, s, book)
+        assert_allclose(carried.sum(-1), 2.5*sc)
+        assert_allclose(stir+heat, .2*energy)
+        assert_allclose(stir, s.layer_drive*.2*energy)
+        self.assertTrue(np.all(stir > .5*s.slip**2))

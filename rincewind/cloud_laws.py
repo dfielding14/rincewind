@@ -424,13 +424,16 @@ class CloudTail:
         total = weight if self.n_paths == 1 else weight.sum(0)
         return weight/jnp.where(total > 0., total, 1.)
 
+    def exposed(self, s):
+        """Exposed area in units of the area of the equivalent spheres."""
+        mach2 = s.slip**2/(GAMMA*s.pressure/s.rho)
+        count = jnp.where(s.present, s.N, 0.)
+        return self.capture_area(s.retained, s.shape, mach2, s.radius, count, s.volume)
+
     def _growth(self, s, speed, cool, f_cool):
         """Use the same rates for transfer, radiation and grain processing."""
         scale = 3.*s.M/(s.chi*s.radius)
-        mach2 = s.slip**2/(GAMMA*s.pressure/s.rho)
-        count = jnp.where(s.present, s.N, 0.)
-        surface = self.capture_area(s.retained, s.shape, mach2, s.radius, count, s.volume)
-        grow = f_cool*scale*surface*speed
+        grow = f_cool*scale*self.exposed(s)*speed
         if self.supply == "unlimited":
             return grow
         mass = s.hot_mass
