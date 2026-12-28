@@ -39,13 +39,13 @@ The example uses very small parcels to allow fast pressure equilibration. Repeat
 
 The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. With the same initial densities, temperatures and rms speeds, displacement preserves the common pressure and reduces the diffuse mass. To match the masses instead, multiply the initial diffuse hydrogen density in each shell by $1+f$, where $f$ is that shell's initial dilute filling fraction. The common pressure rises by the same factor and the new filling fraction is $f/(1+f)$. Start each run with the desired volume assumption.
 
-This option supports independent streams with FB22, [CloudTail](cloud-growth.md) or [MixingParcel](interface-law.md), including surface exchange, internal motions, isotropic eddies, grains, and fixed or moving cells. [Multiple stripped mixtures](stripped-gas.md) use a separate whole-cloud exchange model. [Line trapping](line-trapping.md) requires one layer. The separate `capture_lines` option requires a [cooling path](parcel-cooling.md) and a fine-structure table.
+This option supports independent streams with FB22, [CloudTail](cloud-growth.md) or [MixingParcel](interface-law.md), including surface exchange, internal motions, isotropic eddies, grains, and fixed or moving cells. [Multiple stripped mixtures](stripped-gas.md) use a separate whole-cloud exchange model. [Line trapping](line-trapping.md) works within uniform and layered spheres. The separate `capture_lines` option requires a [cooling path](parcel-cooling.md) and a fine-structure table.
 
 Displacement excludes flux memory, anisotropic wake stress, delayed [cloud pressure response](cloud-response.md) and sectional populations. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 
 ## Follow a growing cloud
 
-Try two layers of hydrogen in each cloud. Material enters and leaves through the outer 20% by mass. Let that layer keep 10% of the available heat from capture. Transport the [prompt light](interface-light.md) from gas cooling along the interface.
+Try two layers of hydrogen in each cloud. Material enters and leaves through the outer 20% by mass. Let that layer keep 10% of the available heat from capture. Transport the [prompt light](parcel-cooling.md#which-photons-does-the-layer-emit) from gas cooling along the interface.
 
 ```python
 import numpy as np

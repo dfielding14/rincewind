@@ -118,8 +118,11 @@ The two kernels accept the same optional inputs. Supply one scalar timestep in s
 | `temperature` | Current cloud $P/\rho$ in erg/g, scalar or per bin and cell. Must agree with the energy column. Use `cloud_temperature(C, phi, model)` from `rincewind.multiphase`. Defaults to `model.temperature`. |
 | `fields(s)` | Dictionary supplying any of `inv_cool`, `inv_cold`, `inv_capture`, `inv_mix` (s⁻¹), `sigma` (3D rms cm/s), `driving_length` (cm), and `release` (fraction of excess enthalpy emitted). Values broadcast to the populated bin and cell axes. Local cooling times use internal energy. [Parcel capture](interface-law.md#allow-for-cooling-below-the-mixed-temperature) can use the inverse time along a cooling trajectory. |
 | `KL` | Columns of turbulent energy $K$ in erg and its driving-length moment $K\ell$ in erg cm. $K$ is already included in the gas energy. Optional `wake` supplies stirring and partitions dissipated kinetic energy. |
+| `cloud_K` | [Internal kinetic energy](cloud-internal.md) per cloud layer in erg. In a law, `s.cold_sigma` is the 1D rms speed across these layers. It is `None` without this reservoir. |
 | `confinement` | If true, include $(\gamma-1)K/V$ in the pressure confining clouds. Use thermal pressure for hot enthalpy and mixed cooling. |
 | `surface` | [Interface inventory](cloud-area.md) required when `model.stretching` is true. Initialize with `sphere_measure(C)` from `rincewind.clouds`. |
+
+A stretching law can define `shape_decay(s)` and return a nonnegative inverse time to damp `s.shape - 1`. See the [cloud tail](cloud-growth.md#can-a-long-tail-keep-capturing-gas) for an example.
 
 The local state exposes `s.temperature`, `s.temperature_ratio` (hot to cloud $P/\rho$), `s.confining`, `s.shape`, `s.sigma`, `s.driving_length`, and the two passive concentrations `s.passive_hot` and `s.passive_cold`. The gas fields are shared by the cloud bins. Callbacks see the predicted state, including updated concentrations. A user mass law runs on each class separately. A [binary event law](pair-law.md#custom-binary-rates) sees all classes together.
 

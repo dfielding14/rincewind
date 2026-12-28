@@ -90,6 +90,39 @@ def thermal(weights, C, G, L):
     return heat[..., 0], final[..., 0]
 
 
+def _inward(boundary, base, initial, w, old, new, left, right):
+    """Propagate the outer boundary and mix the two incoming streams."""
+    mean = _sweep(boundary, base, (1-w)*right, reverse=True)
+    outer = jnp.concatenate((mean[..., 1:, :], boundary[..., None, :]), -2)
+    incoming = left*jnp.roll(mean, 1, -2) + right*outer
+    return mean[..., -1, :], old*initial + new*incoming
+
+
+def retained_donors(weights, C, G, L, boundary):
+    """Separate surviving hot and skin material from the original interior.
+
+    Evolve one label for each initial layer and one for the hot donor.
+    Either donor can end up in several layers. Return the two surviving
+    masses, their concentrations by destination and the protected record.
+    """
+    M = C[..., 0]
+    f = jnp.asarray(weights)[:, None]
+    mass = M[..., None, None]*f
+    labels = jnp.eye(len(weights)+1)
+    donor = jnp.broadcast_to(labels[-1], (*M.shape, len(labels)))
+    _, _, *path = _outward(weights, M, mass*labels[:-1], G, L)
+    _, shares = _inward(donor, *path)
+    tagged = (M+(G-L))[..., None, None]*f*shares
+    received, resident = tagged[..., -1], tagged[..., -2]
+    hot, skin = received.sum(-1), resident.sum(-1)
+    original = _divide(records(C[..., 5:], weights), mass)
+    h = _divide(received, hot[..., None])[..., None]*boundary[..., None, :]
+    c = _divide(resident, skin[..., None])[..., None]*original[..., -1:, :]
+    core = tagged[..., :-2] @ original[..., :-1, :]
+    shape = C[..., 5:].shape
+    return hot, skin, h.reshape(shape), c.reshape(shape), core.reshape(shape)
+
+
 def exchange(weights, U, C, G, L, *, donors=False):
     """Return changes in hot carriers, new cloud records and donor enthalpy.
 
@@ -106,13 +139,11 @@ def exchange(weights, U, C, G, L, *, donors=False):
     # Eliminate the skin donors from the equation for the common hot donor.
     donor = (hot_w*h + (share*base[..., -1, :-1]).sum(0))/(hot_w + (share*own).sum(0))
     boundary = jnp.concatenate((jnp.broadcast_to(donor, base[..., -1, :-1].shape), heat), -1)
-    mean = _sweep(boundary, base, (1-w)*right, reverse=True)
-    outer = jnp.concatenate((mean[..., 1:, :], boundary[..., None, :]), -2)
-    incoming = left*jnp.roll(mean, 1, -2) + right*outer
+    skin, final = _inward(boundary, base, initial, w, old, new, left, right)
     f = jnp.asarray(weights)[:, None]
-    cloud = (Mc+(G-L))[..., None, None]*f*(old*initial + new*incoming)
+    cloud = (Mc+(G-L))[..., None, None]*f*final
     cloud = jnp.where((G+L)[..., None, None] > 0., cloud, record)
-    change = L[..., None]*mean[..., -1, :] - G[..., None]*boundary
+    change = L[..., None]*skin - G[..., None]*boundary
     # Hot thermal energy lives in U[:, 2]. The passive heat slot is empty.
     result = diffuse(change, weights), cloud.reshape(C[..., 5:].shape), heat[..., 0]
-    return (*result, boundary, mean[..., -1, :]) if donors else result
+    return (*result, boundary, skin) if donors else result

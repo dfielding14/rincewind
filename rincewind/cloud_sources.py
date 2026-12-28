@@ -265,6 +265,8 @@ def _surface(model, excess, s, C, dt, G, L):
         return None
     drive = dt*model.law.stretch_rate(s, G, L)
     damping = (G/3.+L)/jnp.where(s.M > 0., s.M, 1.)
+    if hasattr(model.law, "shape_decay"):
+        damping += dt*model.law.shape_decay(s)
     # Integrate dx/dt = drive - damping*x at frozen stage coefficients.
     mean = jnp.where(damping > 0., -jnp.expm1(-damping)/jnp.where(damping > 0., damping, 1.), 1.)
     return sphere_measure(C)*(1.+excess*jnp.exp(-damping)+mean*drive)
@@ -451,6 +453,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     if skin is not None:
         # Both growth and stripping carry the step-mean skin enthalpy.
         dh, cmatter, hc, hot_donor, cold_donor = cloud_skin.exchange(skin, U, C, G, L, donors=True)
+        if erode is not None:
+            donors = cloud_skin.retained_donors(skin, C, G, L, hot_donor)
         C = C.at[..., 5:].set(cmatter)
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
@@ -478,9 +482,12 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         mass = C[..., 0]
         ac = mass+jnp.sqrt(safe)*jnp.sqrt(jnp.maximum(mass, 0.))
         received = G*(ac/jnp.where(ac+L > 0., ac+L, 1.))
+        donors = received, mass-received, hot_donor, c, 0.
     if erode is not None:
-        new, passage, fraction = erode(mid, received, mass-received, cost, hot_donor, c,
-                                       C[..., 5:], duration=dt*used, hot_mass=hm)
+        received, remaining, incoming, resident, core = donors
+        new, passage, fraction = erode(mid, received, remaining, cost, incoming, resident,
+                                       C[..., 5:], duration=dt*used, hot_mass=hm,
+                                       slip=hstar-cstar, protected=core)
         C = C.at[..., 5:].set(new)
         peak = jnp.maximum(peak, jnp.max(fraction))
 
@@ -652,7 +659,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     redirect into a surviving cloud's internal energy. emit sees this mark.
     erode(midpoint, supplied, remaining, cost, hot, cold, after, **limits) can
     process grains in the two contributions to the final cold inventory.
-    Limits supply the substep duration and midpoint diffuse mass.
+    Limits supply duration, diffuse mass, slip and any protected interior.
     Cost is the energy removed per captured hot mass. The callback
     returns the passive record, grain budgets and mass fraction cycled.
     Donor entries refer to the streams present during exchange, which
@@ -696,8 +703,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("Selective capture needs uniform radiating velocity bins and binary=False")
         geom["selective"] = selective
     if erode is not None:
-        if track is None or skin is not None or binary:
-            raise ValueError("Grain passages need whole, tracked streams and separate binary events")
+        if track is None or binary:
+            raise ValueError("Grain passages need tracked streams and separate binary events")
         geom["erode"] = erode
     if retained_mass is not None:
         R = jnp.asarray(retained_mass)

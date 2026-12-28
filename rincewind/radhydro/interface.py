@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import (buoyancy, capture, charge, coupling, events, gas, grain_budget,
+from . import (buoyancy, capture, charge, composition, coupling, events, gas, grain_budget,
                grain_passage, internal, matter, medium, occupied, response, stress, stripped)
 
 
@@ -31,7 +31,7 @@ def _cooling(p, T, pressure, reference, *, spectrum=False):
     net = p.plasma
     at = charge.interval(net.logT, T.ravel())
     x = charge.linear(p.medium.collisional, at)
-    if p.medium.grains is not None:
+    if composition.variable(p):
         abundance = reference.reshape(x.shape) @ net.members
         x *= abundance[:, net.element]
     P = jnp.broadcast_to(pressure, T.shape).ravel()

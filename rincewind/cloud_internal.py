@@ -58,14 +58,18 @@ class CloudTurbulence:
         f = jnp.minimum(self.drag, self.transmission/(1.+jnp.sqrt(chi)))
         return jnp.maximum(jnp.minimum(f*work, available), 0.)
 
-    def incident(self, s, book):
-        """Random kinetic energy supplied by capture during one exchange [erg]."""
+    def capture_work(self, s, slip, mass):
+        """Requested stirring energy [erg] from the supplied hot mass [g]."""
         root = jnp.sqrt(s.temperature_ratio)
         # Variance from independent encounters, limited by the sound speed
         # of the cooling mixture. Use the recoil-corrected donor velocities.
-        variance = (book.hstar-book.cstar)**2/(1.+root)
+        variance = slip**2/(1.+root)
         sound2 = GAMMA*s.temperature*root
-        energy = .5*self.capture*book.grow*variance*sound2/(sound2+variance)
+        return .5*self.capture*mass*variance*sound2/(sound2+variance)
+
+    def incident(self, s, book):
+        """Random kinetic energy supplied by capture during one exchange [erg]."""
+        energy = self.capture_work(s, book.hstar-book.cstar, book.grow)
         eddies = getattr(book, "eddy_loss", book.dropout)
         available = jnp.maximum(book.radiation-eddies-book.partial, 0.)
         return jnp.minimum(energy, available)

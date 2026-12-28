@@ -58,6 +58,7 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
     this grid. Start and finish are specific energies, and limit is
     an optional finite residence time [s]. An unsupported or stalled
     complete path gives infinite time and zero release and erosion.
+    Use model=None for graphite and silicate without a size distribution.
     """
     weights, released = time_weights(energy, power, start, finish, limit)
     length = (weights*nH) @ dust.sputtering(model, 1., temperature)
@@ -76,7 +77,7 @@ def _returned(p, opt, s, available):
     last = jnp.maximum(goal, first-jnp.maximum(available, 0.))
     # Specific power and density both scale with pressure. The pressure
     # cancels in the radius integral, except through line quenching.
-    nH = p.plasma.nuclei[0]/(supply @ grid.theta.T)
+    nH = p.plasma.nuclei[0]*supply[..., :1]/(supply @ grid.theta.T)
     _, _, shift = exposure(p.medium.grains, 10.**grid.logT, nH, energy, rate, first, last)
     return jnp.where(active[..., None], shift, 0.)
 
@@ -93,16 +94,19 @@ def _sample(supplied, remaining, ratio, cycles, hot_mass):
     return supplied*bound*common
 
 
-def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *, duration, hot_mass):
+def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
+          duration, hot_mass, slip, protected):
     """Process the surviving mixed parcel, separately by donor and layer."""
     m, net, cfg = p.medium.grains, p.plasma, opt.medium
     ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
-    shift = _returned(p, opt, s, cost/(1.+ratio))
+    if cfg.internal is not None and cfg.internal.capture:
+        cost = cost-cfg.internal.capture_work(s, slip, 1.)
+    shift = _returned(p, opt, s, (1.-cfg.skin_heat)*cost/(1.+ratio))
     sampled = _sample(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
     requested = ratio*sampled
     fraction = requested/jnp.where(remaining > 0., remaining, 1.)
     cycled = jnp.minimum(requested, remaining)
-    untouched = (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
+    untouched = protected + (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
     before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))
     # The last layer field holds gas enthalpy. Preserve it. Only change
     # the grain sizes and place the sputtered nuclei in neutral stages.

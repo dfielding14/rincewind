@@ -8,18 +8,33 @@ import jax.numpy as jnp
 from .. import cascade, cold_flow, dust, flux_memory
 from ..clouds import pack_moments, split_moments
 from ..physics import GAMMA
-from . import buoyancy, gas, grain_budget, interface, internal, matter, medium, occupied, response, stress
+from . import (buoyancy, composition, gas, grain_budget, interface, internal,
+               matter, medium, occupied, response, stress)
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
     """Use one mass flux for the plasma and its solids, including inflow."""
-    net, grains = p.plasma, p.medium.grains
+    net = p.plasma
+    grains = None if model is None else p.medium.grains
     ni = len(net.weight)
+    width = material.shape[-1]
+
+    def extend(row):
+        if p.enrichment is None:
+            return row
+        # Reconstruct each total with the same minmod limiter. A mixture
+        # of two source compositions then stays on their mixing line.
+        return jnp.concatenate((row, matter.elements(net, grains, row)), axis=-1)
 
     def normalize(face, center):
-        ions, grains_here = matter.unpack(net, face)
+        ions, grains_here = matter.unpack(net, face[:, :width])
         total = ions @ net.members
-        available = 1.-dust.solid(grains, net, grains_here)
+        available = 1.
+        if p.enrichment is not None:
+            target = face[:, width:]
+            available = target/(target @ composition.mass_fractions(net))[:, None]
+        if grains is not None:
+            available -= dust.solid(grains, net, grains_here)
         valid = jnp.all((available >= 0.) & ((total > 0.) | (available == 0.)), axis=1)
         factor = available/jnp.where(total > 0., total, 1.)
         face = face.at[:, :ni].set(ions*factor[:, net.element])
@@ -27,9 +42,11 @@ def _carriers(p, model, g, material, mass, flow, dt):
 
     boundary = p.reservoir
     if boundary is not None:
-        fill = matter.seed(net, grains, boundary.ions, model.ambient_dust)
-        boundary = boundary._replace(ions=fill)
-    flux = gas.advect(g, net, material, mass, flow, dt, boundary, normalize=normalize)
+        fill = boundary.ions
+        if grains is not None:
+            fill = matter.seed(net, grains, fill, model.ambient_dust)
+        boundary = boundary._replace(ions=extend(fill))
+    flux = gas.advect(g, net, extend(material), mass, flow, dt, boundary, normalize=normalize)
     x = p.injected
     if x is None:
         # Copy local charges but use the specified wind depletion.
@@ -37,7 +54,27 @@ def _carriers(p, model, g, material, mass, flow, dt):
         total = (ions @ net.members)[:, net.element]
         x = jnp.where(total > 0., ions/jnp.where(total > 0., total, 1.),
                       (net.electrons == 0.).astype(float))
-    return flux, matter.seed(net, grains, x, model.wind_dust)
+    if p.enrichment is not None:
+        x = x*p.enrichment[net.element]
+    if grains is not None:
+        x = matter.seed(net, grains, x, model.wind_dust)
+    return flux[:, :width], x
+
+
+def transport(p, model):
+    """Optional composition fluxes and their element and solid mass ledgers."""
+    if not composition.variable(p):
+        return None, None
+
+    def tally(source, flux):
+        out = solids = None
+        if p.enrichment is not None:
+            out = composition.masses(p, jnp.stack((-flux[0], flux[-1])))
+        if model is not None and p.medium.grains is not None:
+            solids = grain_budget.transport(p, source, flux)
+        return out, solids
+
+    return partial(_carriers, p, model), tally
 
 
 def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
@@ -259,8 +296,7 @@ def hydro(p, opt, s, dt, mass, power, move):
     g, net, model = p.grid, p.plasma, opt.medium
     U, extra = kick(g, s.U, s.medium, .5*dt, model)
     x = jnp.concatenate((s.ions, extra.grains), axis=1)
-    carriers = None if p.medium.grains is None else partial(_carriers, p, model)
-    tally = None if carriers is None else partial(grain_budget.transport, p)
+    carriers, tally = transport(p, model)
     wake = None
     if extra.axial is not None:
         t = model.turbulence
@@ -289,8 +325,9 @@ def hydro(p, opt, s, dt, mass, power, move):
     h, ok, new, x, added, out, boost, stages, *budget = gas.step(
         g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
         carriers=carriers, stages=True, tally=tally, streams=streams, wake=wake)
-    if tally is not None:
-        supply, in0, in1, out0, out1 = budget[0]
+    element_out, solids = budget[0] if budget else (None, None)
+    if solids is not None:
+        supply, in0, in1, out0, out1 = solids
         extra = grain_budget.record(extra, phase=0, injected=supply, inner_inflow=in0,
                                     outer_inflow=in1, inner_outflow=out0, outer_outflow=out1)
     ni = len(net.weight)
@@ -298,7 +335,7 @@ def hydro(p, opt, s, dt, mass, power, move):
     if model.turbulence is not None and not model.displacement:
         new, extra = _cascade(model.turbulence, g, U, h, new, stages, extra, mass, power, dt, model.stress)
     if model.clouds is not None:
-        if tally is not None:
+        if solids is not None:
             supply = dt*grain_budget.layers(p, src[..., 5:]).sum((0, 1))
         added += supplied
         C = extra.cold
@@ -338,7 +375,10 @@ def hydro(p, opt, s, dt, mass, power, move):
             result = result._replace(C=result.C[..., :-n], outward=result.outward[..., :-n])
         added = added.at[1].add(result.force)
         export = matter.inventory(net, result.outward, model.layers)
-        if tally is not None:
+        if element_out is not None:
+            row = matter.layers(result.outward[:, 5:], model.layers)
+            element_out += composition.masses(p, row[..., :-1].sum(1))
+        if solids is not None:
             inner, outer = grain_budget.layers(p, result.outward[:, 5:])
             extra = grain_budget.record(extra, phase=1, injected=supply,
                                         inner_outflow=inner, outer_outflow=outer)
@@ -364,4 +404,4 @@ def hydro(p, opt, s, dt, mass, power, move):
         if model.source_fraction:
             heating = deposit_heat(heating, extra.cold, model)
             peak = jnp.maximum(peak, injected/model.source_fraction)
-    return h, ok, new, ions, added, out, boost, extra, lost, peak, heating
+    return h, ok, new, ions, added, out, boost, extra, lost, peak, heating, element_out

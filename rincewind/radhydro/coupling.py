@@ -226,7 +226,7 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
     return y, field, error, count
 
 
-def update(grid, net, U, ions, y, dt, field, transient):
+def update(grid, net, U, ions, y, dt, field, transient, *, enriched=False):
     """Apply the same absorption and emission to the gas and light ledgers."""
     mass = U[:, 0]
     new = mass[:, None]*y
@@ -241,7 +241,8 @@ def update(grid, net, U, ions, y, dt, field, transient):
     thermal = primitive_gas(grid, U)[:, 2]*grid.volume/(GAMMA-1)
     change = jnp.max(abs(energy-kinetic)/thermal)
     if transient:
-        charge_change = abs((new-ions) @ net.electrons) / (mass*net.nuclei.sum())
+        nuclei = ions @ net.weight if enriched else mass*net.nuclei.sum()
+        charge_change = abs((new-ions) @ net.electrons) / nuclei
         change = jnp.maximum(change, jnp.max(charge_change))
     projected = 0. if transient else binding.sum()
     budget = jnp.array([dt*field.lost.sum(), dt*field.absorbed.sum(),
@@ -249,9 +250,10 @@ def update(grid, net, U, ions, y, dt, field, transient):
     return after, new, change, budget
 
 
-def minimum_temperature(grid, net, U, ions, floor):
+def minimum_temperature(grid, net, U, ions, floor, *, enriched=False):
     """Supply external heat [erg] at fixed mass, momentum and ion populations."""
-    particles = U[:, 0]*net.nuclei.sum() + ions @ net.electrons
+    nuclei = ions @ net.weight if enriched else U[:, 0]*net.nuclei.sum()
+    particles = nuclei + ions @ net.electrons
     pv = primitive_gas(grid, U)[:, 2]*grid.volume
     heat = jnp.maximum(K_B*floor*particles - pv, 0.)/(GAMMA-1)
     return U.at[:, 2].add(heat), heat
