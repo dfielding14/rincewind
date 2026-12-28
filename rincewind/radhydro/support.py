@@ -1,4 +1,4 @@
-"""Check whether pressure-confined clouds can neglect self-gravity and sound delays."""
+"""Check cloud pressure and growth rates and resolve individual cooling layers."""
 
 from dataclasses import replace
 from functools import partial
@@ -224,6 +224,52 @@ def _inventory(state, local, point, uptake, flux, volume, resident, captured, ti
         fill_time=captured)
 
 
+def _local_loss(wind, curve, electrons, z):
+    lines = wind.inputs.medium.capture.lines
+    if lines is not None:
+        _, _, _, _, h, rho, power, _ = curve
+        return line_cooling.variable_density(lines, h, rho, power, electrons, z)
+
+
+def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
+                  time=None, step=.01, supply=None):
+    """Expose a fraction of one cloud to fresh wind. Ages in seconds.
+
+    Return snapshots with physical mass, light and rates delivered to
+    the cloud. By default the supply and diffusivity follow ShearDrive.
+    Override its time with a steady profile's layer.time and use
+    supply(t) as a multiplier of the incident rate. Conditions and
+    equilibrium cooling stay fixed. This leaves the wind unchanged.
+    See docs/forming-layer.md.
+    """
+    from .. import _formation, shear_pressure
+
+    if not 0. < fraction <= 1.:
+        raise ValueError("Choose a fraction of cloud mass in (0, 1]")
+    local, uptake, flux, marker, data = _driven(wind, state, cell, stream)
+    curve, variance, pressure, electrons, z = data
+    _, cold, hot, slip, h, rho, power, logT = curve
+    cooling = _local_loss(wind, curve, electrons, z)
+    available = hot-cold+.5*slip**2
+    k = .5*slip**2/available
+    if k > .5 and cold+.25*available/k > h[-1]:
+        raise ValueError("Extend the table to include maximum shear heating")
+    table = shear_pressure._state(h, rho, power, cold, available, pressure, variance, cooling)
+    point = stream, cell
+    strength = float(local.layer_drive[point])
+    if time is None:
+        time = 1./float(local.inv_capture[point])
+
+    def properties(y, e):
+        gas, r, stress, loss = table(y, e, strength)
+        return 10.**np.interp(gas, h, logT), r, stress, loss
+
+    return tuple(_formation.evolve(
+        ages, properties, rate=uptake, flux=flux, mass=fraction*float(local.M[point]),
+        energy=available, slip=slip, hot_density=np.interp(hot, h, rho), time=time,
+        marker=marker, cells=cells, step=step, supply=supply))
+
+
 def driven_limits(wind, state, cell, *, stream=0, strength=None, pivot=.01, refine=1):
     """Lower bounds on the six inventory checks in driven_layer.
 
@@ -263,10 +309,7 @@ def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
     model, point = wind.options.medium, (stream, cell)
     curve, variance, pressure, electrons, z = data
     _, cold, hot, slip, h, rho, power, logT = curve
-    lines = wind.inputs.medium.capture.lines
-    cooling = None
-    if lines is not None:
-        cooling = line_cooling.variable_density(lines, h, rho, power, electrons, z)
+    cooling = _local_loss(wind, curve, electrons, z)
 
     profile = shear_pressure.layer(
         h, rho, power, cold=cold, hot=hot, slip=slip, pressure=pressure,

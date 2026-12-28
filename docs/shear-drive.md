@@ -81,7 +81,8 @@ and **6,370 yr** in the warmer one. This rules out the cooler surface
 at 10,000 yr even if we missed a faster solution. The test assumes
 no prior supply and steady uptake. With a history, compare the required
 mass (time × current uptake) to the wind material still available.
-A developing surface can radiate before it is steady.
+[Follow the formation of the layer](forming-layer.md) to see how
+it can radiate before it is steady.
 
 The first six inventory checks above each have a [lower bound](layer-inventory.md).
 They apply to the tabulated equilibrium cooling law. Use

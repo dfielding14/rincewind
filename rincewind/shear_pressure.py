@@ -38,6 +38,24 @@ class Profile:
         return self.density * self.variance
 
 
+def _state(h, r, power, cold, A, pressure, variance, cooling):
+    """Tabulated gas properties as a function of shear and excess enthalpy."""
+    def state(y, x, g):
+        q = g*(1.-y)*x
+        gas = np.clip(cold+A*(x-q), h[0], h[-1])
+        r0 = np.interp(gas, h, r)
+        extra = A*np.maximum(0., q)/CP
+        rho = r0/(1.+r0*extra/pressure)
+        if cooling is None:
+            L = np.interp(gas, h, power)*(rho/r0)**2
+        else:
+            L = np.broadcast_to(cooling(gas, rho), y.shape)
+            if not np.all(np.isfinite(L) & (L >= 0.)):
+                raise ValueError("Supply finite nonnegative cooling")
+        return gas, rho, variance+extra, L
+    return state
+
+
 def _split(edges, f, levels):
     """Insert the crossings of given levels by a continuous function."""
     bins = np.searchsorted(levels, f(edges))
@@ -120,20 +138,7 @@ def layer(enthalpy, density, loss, *, cold, hot, slip, pressure, variance,
         raise ValueError("The variance must leave positive thermal pressure")
     A = base.available
     shear_heat = slip**2 / A
-
-    def state(y, x, g):
-        q = g*(1.-y)*x
-        gas = np.clip(cold+A*(x-q), h[0], h[-1])
-        r0 = np.interp(gas, h, r)
-        extra = A*np.maximum(0., q)/CP
-        rho = r0/(1.+r0*extra/pressure)
-        if cooling is None:
-            L = np.interp(gas, h, power)*(rho/r0)**2
-        else:
-            L = np.broadcast_to(cooling(gas, rho), y.shape)
-            if not np.all(np.isfinite(L) & (L >= 0.)):
-                raise ValueError("Supply finite nonnegative cooling")
-        return gas, rho, variance+extra, L
+    state = _state(h, r, power, cold, A, pressure, variance, cooling)
 
     # Resolve thin emission near the surface in t = log(1 + Y/s).
     # Evolve x/(s+Y) and dx/dY, where x = (h-cold)/A.

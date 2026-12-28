@@ -64,7 +64,8 @@ class ShearDriveTest(unittest.TestCase):
 
         start = w.initial(1., 1.e6, 5.e7, ions=[0., 1.], eddies=(3.e6, 1.e17),
                           clouds=rh.CloudSeed(1.e-25, temperature=1.5e4))
-        good = rh.driven_layer(w, start, 0).checks
+        steady = rh.driven_layer(w, start, 0)
+        good = steady.checks
         assert_allclose(good["time_ratio"], 1., rtol=.02)
         self.assertLess(good["cloud_fraction"], .2)
         self.assertLess(good["width_over_radius"], .51)
@@ -74,6 +75,14 @@ class ShearDriveTest(unittest.TestCase):
             self.assertGreater(value, 0.)
             self.assertLessEqual(relaxed[name], value*(1.+1.e-10))
             self.assertLessEqual(value, good[name])
+
+        year = 3.15576e7
+        young, = rh.forming_layer(w, start, 0, [1000.*year], fraction=.07425,
+                                  time=steady.layer.time, cells=64)
+        supply = young.rates["incoming"]
+        self.assertLess(young.rates["captured"]/supply, .16)
+        self.assertGreater(young.light.sum()/(supply*steady.layer.available), .96)
+        self.assertLess(young.checks["budget"], 1.e-9)
 
     def test_uniform_loss_inventory_is_exact(self):
         from rincewind._driven_limits import budgets
