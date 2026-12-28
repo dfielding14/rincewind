@@ -18,7 +18,7 @@ def _cie(net, T):
     """Specific pressure and loss per density squared in dark equilibrium."""
     # Electron density multiplies every reaction and cancels in equilibrium.
     at = charge.interval(net.logT, T)
-    neutral = jnp.broadcast_to(1.*(net.electrons == 0.), (len(T), len(net.weight)))
+    neutral = jnp.broadcast_to(1.*charge.neutral(net), (len(T), len(net.weight)))
     x = charge.advance(net, neutral, jnp.ones_like(T), at, (0., jnp.zeros_like(neutral)),
                        charge.STEADY)
     electrons = x @ net.electrons
