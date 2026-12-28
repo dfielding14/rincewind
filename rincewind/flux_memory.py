@@ -199,11 +199,16 @@ def pressure_limit(J, KL, heat):
     return _heating(J, _ratio(K, K+heat)[:, None])
 
 
-def _decay(model, mass, KL, J, dt):
-    new, heat = cascade.decay(model, mass, KL, dt)
+def decayed(J, KL, new):
+    """Rescale signed fluxes after a local change of eddy energy and size."""
     kept = jnp.column_stack((_ratio(cascade.energy(new), cascade.energy(KL)),
                              _ratio(new[:, 1::2], KL[:, 1::2])))
-    return new, _heating(J, kept), heat
+    return _heating(J, kept)
+
+
+def _decay(model, mass, KL, J, dt):
+    new, heat = cascade.decay(model, mass, KL, dt)
+    return new, decayed(J, KL, new), heat
 
 
 def step(model, g, U, KL, J, dt, allowed=None, *, axial=None):

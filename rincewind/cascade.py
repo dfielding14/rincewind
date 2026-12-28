@@ -12,7 +12,7 @@ from math import isfinite
 import jax
 import jax.numpy as jnp
 
-from . import bounded
+from . import bands, bounded
 from .turbulence import eligible
 
 
@@ -173,7 +173,7 @@ def _transfer(g, mass, inventory, moved):
 
 
 def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
-           reservoir=False, faces=False):
+           reservoir=False, faces=False, stages=None, initial_stages=None):
     """Advect adiabatic invariants with RK2 on fixed or moving cells.
 
     Pass (grid, U, KL) from the start of the step as original in stage 2.
@@ -183,7 +183,9 @@ def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
     Pass the integrated stage-2 mass source as added_mass to dilute the
     energy without changing the eddy size. Add stirring outside RK.
     Set faces=True for transfer through every face and reservoir=True
-    for quiet inflow at both boundaries.
+    for quiet inflow at both boundaries. With cascade stages, append
+    their advected energy fractions to the result. Pair initial_stages
+    with original in the second RK step.
     """
     mass = U[:, 0]
     moved = dt*flow
@@ -198,12 +200,14 @@ def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
     if reservoir:
         F = F.at[0].set(jnp.where(moved[0] > 0., 0., F[0]))
         F = F.at[-1].set(jnp.where(moved[-1] < 0., 0., F[-1]))
+    weights = s[:, ::2]
     s = s-jnp.diff(F[:, :width], axis=0)
     mass = mass-jnp.diff(moved)
     if original is not None:
         g0, U0, KL0 = original
         m0 = U0[:, 0] if added_mass is None else U0[:, 0]+added_mass
-        s = .5*(s+_invariants(m0, g0.volume, KL0))
+        s0 = _invariants(m0, g0.volume, KL0)
+        s = .5*(s+s0)
         mass = .5*(mass+m0)
     Q = energy(s)
     K = next_volume*(Q/next_volume)**(5./3.)
@@ -220,7 +224,11 @@ def advect(g, U, KL, flow, dt, next_volume, original=None, *, added_mass=None,
         change += K-energy(KL0)
     flux = F[:, -2:]
     transfer = flux if faces else flux[-1]-flux[0]
-    return after, transfer, change+jnp.diff(flux[:, 0])
+    result = after, transfer, change+jnp.diff(flux[:, 0])
+    if stages is None:
+        return result
+    initial = None if original is None else s0[:, ::2, None]*initial_stages
+    return (*result, bands.carry(stages, weights, F[:, :width:2], initial))
 
 
 def pressure_limit(before, after, fraction=0.):

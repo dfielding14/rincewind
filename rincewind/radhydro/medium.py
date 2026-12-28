@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .. import cascade
+from ..bands import developed
 from ..cloud_internal import CloudTurbulence
 from ..cloud_laws import CloudTail, MixingParcel
 from ..clouds import Clouds, retained_fraction, sphere_measure
@@ -46,6 +47,7 @@ class Medium:
     displacement gives gas and clouds complementary volumes at common
     pressure and requires an effective viscosity in cm²/s.
     stress splits diffuse wake energy into axial and transverse motions.
+    cascade_delay passes each source through three energy-transfer stages.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -76,8 +78,11 @@ class Medium:
     line_samples: tuple | None = field(default=None, kw_only=True)
     displacement: occupied.Displacement | None = None
     stress: WakeStress | None = None
+    cascade_delay: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        if self.cascade_delay not in (True, False) or (self.cascade_delay and self.turbulence is None):
+            raise ValueError("Use cascade_delay=True with a Cascade")
         if self.stress is not None:
             if self.turbulence is None or not self.turbulence.separate_wakes:
                 raise ValueError("Wake stress requires separate_wakes=True")
@@ -258,6 +263,7 @@ class Components(NamedTuple):
     viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
     axial: jax.Array | None = None     # axial energy fraction of the diffuse wake
     retained_mass: jax.Array | None = None  # surviving launch material [stream, cell], g
+    stages: jax.Array | None = None  # eddy energy fractions [cell, source, stage]
 
 
 def record(medium, **values):
@@ -392,6 +398,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
         extra = extra._replace(retained_mass=C[..., 0])
     if model.stress is not None and model.stress.return_time:
         extra = extra._replace(axial=jnp.full(n, 1./3.))
+    if model.cascade_delay:
+        extra = extra._replace(stages=developed(KL))
     if Kcloud is not None:
         extra = record(extra, internal_seed=Kcloud)
     if model.response is not None:

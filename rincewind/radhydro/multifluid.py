@@ -5,7 +5,7 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cascade, cold_flow, dust, flux_memory
+from .. import bands, cascade, cold_flow, dust, flux_memory
 from ..clouds import pack_moments, split_moments
 from ..physics import GAMMA
 from . import buoyancy, gas, grain_budget, interface, internal, matter, medium, occupied, response, stress
@@ -40,21 +40,48 @@ def _carriers(p, model, g, material, mass, flow, dt):
     return flux, matter.seed(net, grains, x, model.wind_dust)
 
 
+def _thermalize(model, mass, extra, dt):
+    """Advance delayed transfer on either side of all stirring and transport."""
+    KL, stages, heat = bands.decay(model, mass, extra.KL, extra.stages, dt)
+    if model.flux_memory:
+        extra = extra._replace(J=flux_memory.decayed(extra.J, extra.KL, KL))
+    return medium.record(extra, dissipated=heat)._replace(KL=KL, stages=stages)
+
+
+def _carry_stages(model, extra, transfer):
+    if extra.stages is None:
+        return extra
+    F = stress.channels(model, extra.KL, transfer)
+    f = bands.mix(extra.stages, extra.KL[:, ::2], F, model.flux_memory)
+    return extra._replace(stages=f)
+
+
 def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     """Two-stage adiabatic transport, direct stellar stirring and dissipation."""
     mid, u, flow, flow2, *wake = stages
     source = .5*dt*power*model.fraction
     before = extra.KL+cascade.inject(g.source*source, model.length, separate=model.separate_wakes)
+    f = extra.stages
     if wake:
-        kl, axial, export = wake
+        kl, axial, export = wake[:3]
+        if f is not None:
+            f = wake[3]
         work = (cascade.energy(kl)-cascade.energy(before)).sum()+export
     else:
         axial = None
-        kl, e1, w1 = cascade.advect(g, U, before, flow, dt, mid.volume, reservoir=True)
-        kl, e2, w2 = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
-                                     added_mass=dt*mid.source*mass, reservoir=True)
+        if f is not None:
+            f = bands.deposit(f, before, g.source*source, 0)
+        kl, e1, w1, *a = cascade.advect(g, U, before, flow, dt, mid.volume,
+                                        reservoir=True, stages=f)
+        kl, e2, w2, *b = cascade.advect(mid, u, kl, flow2, dt, h.volume, (g, U, before),
+                                        added_mass=dt*mid.source*mass, reservoir=True,
+                                        stages=a[0] if a else None, initial_stages=f)
+        if b:
+            f = b[0]
         work, export = .5*(w1+w2), .5*(e1[0]+e2[0])
     kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
+    if f is not None:
+        f = bands.deposit(f, kl, mid.source*source, 0)
     fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
     if wake:
         kl, axial, limited = stress.pressure_limit(
@@ -73,6 +100,11 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         new, kl, moved, heat = cascade.step(model, h, new, kl, dt)
     if axial is not None and model.mixing:
         axial = stress.mix(model, new[:, 0], before, axial, moved, dt)
+    if f is not None:
+        f = jnp.where(before[:, ::2, None] > 0., f, 0.)
+        extra = extra._replace(KL=before, stages=f)
+        if model.mixing:
+            extra = _carry_stages(model, extra, moved)
     extra = medium.record(extra, dissipated=heat, stellar_K=2*source, eddy_limited=limited,
                           eddy_work=work, eddy_export=export)
     return new, extra._replace(KL=kl, axial=axial)
@@ -149,6 +181,7 @@ def _mix_eddies(model, g, U, extra, dt):
     P = buoyancy.pressure(hot, E)
     KL, first = cascade.decay(law, mass, extra.KL, .5*dt)
     flux, mixed = cascade.diffuse(law, occupied.open_area(g, hot), E, KL, dt)
+    extra = _carry_stages(law, extra, flux)
     Q = -jnp.diff(flux.sum(1))
     weight = occupied.heat_weight(P, g.volume, hot.volume, Q)
     # Each population receives its share of the reversible work.
@@ -257,7 +290,12 @@ def deposit_heat(heating, C, model):
 def hydro(p, opt, s, dt, mass, power, move):
     """Advance all reservoirs before the shared radiation and chemistry solve."""
     g, net, model = p.grid, p.plasma, opt.medium
-    U, extra = kick(g, s.U, s.medium, .5*dt, model)
+    extra = s.medium
+    if model.cascade_delay:
+        law = model.turbulence
+        extra = _thermalize(law, s.U[:, 0], extra, .5*dt)
+        model = replace(model, turbulence=replace(law, decay=0., growth=0.))
+    U, extra = kick(g, s.U, extra, .5*dt, model)
     x = jnp.concatenate((s.ions, extra.grains), axis=1)
     carriers = None if p.medium.grains is None else partial(_carriers, p, model)
     tally = None if carriers is None else partial(grain_budget.transport, p)
@@ -268,6 +306,8 @@ def hydro(p, opt, s, dt, mass, power, move):
         extra = extra._replace(axial=axial)
         stir = cascade.inject(g.source*(.5*dt*power*t.fraction), t.length, separate=True)
         wake = extra.KL+stir, axial
+        if extra.stages is not None:
+            wake += (bands.deposit(extra.stages, wake[0], stir[:, 0], 0),)
     lost = peak = heating = 0.
     streams = None
     if model.clouds is not None:
@@ -364,4 +404,6 @@ def hydro(p, opt, s, dt, mass, power, move):
         if model.source_fraction:
             heating = deposit_heat(heating, extra.cold, model)
             peak = jnp.maximum(peak, injected/model.source_fraction)
+    if model.cascade_delay:
+        extra = _thermalize(law, new[:, 0], extra, .5*dt)
     return h, ok, new, ions, added, out, boost, extra, lost, peak, heating

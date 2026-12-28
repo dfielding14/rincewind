@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 
-from .. import cascade, flux_memory
+from .. import bands, cascade, flux_memory
 from ..physics import GAMMA
 
 
@@ -63,19 +63,28 @@ def deposit(model, axial, mass, KL, source, dt):
     return jnp.where(k > 0., axial+fraction*(fresh-axial), 1./3.)
 
 
-def mix(model, mass, KL, axial, transfer, dt):
-    """Move axial variance only with wake energy on already open faces."""
-    before, _ = cascade.decay(model, mass, KL, .5*dt)
-    K = before[:, 2]
+def channels(model, before, transfer):
+    """Split the signed eddy flux among the active source populations."""
+    if before.shape[1] == 2:
+        return transfer[:, 1:2]
     if model.flux_memory:
         total = cascade.energy(before)
         f = before[:, ::2]/jnp.where(total > 0., total, 1.)[:, None]
         share, _ = flux_memory.shares(f, transfer[1:-1, 1])
-        moved = transfer[:, 1]*jnp.pad(share[:, 1], 1)
+    else:
+        shared = cascade._overlap(before)
+        active = shared.sum(1)
+        share = shared/jnp.where(active > 0., active, 1.)[:, None]
+    return transfer[:, 1:2]*jnp.pad(share, ((1, 1), (0, 0)))
+
+
+def mix(model, mass, KL, axial, transfer, dt):
+    """Move axial variance only with wake energy on already open faces."""
+    before, _ = cascade.decay(model, mass, KL, .5*dt)
+    K = before[:, 2]
+    moved = channels(model, before, transfer)[:, 1]
+    if model.flux_memory:
         return flux_memory.carry(axial, K, moved)
-    shared = cascade._overlap(before)
-    active = shared.sum(1)
-    moved = transfer[:, 1]*jnp.pad(shared[:, 1]/jnp.where(active > 0., active, 1.), 1)
     # Implicit donor fractions also cover transport through a cell of
     # smaller inventory than the flux. The two end faces are insulated.
     left, right = jnp.maximum(moved[:-1], 0.), jnp.maximum(-moved[1:], 0.)
@@ -128,7 +137,8 @@ def _contact_weight(g, mass, KL, axial, pressure):
     return change/(change+contrast(pressure)**2)
 
 
-def advect(g, mass, KL, axial, reference, h, flux, dt, original=None, *, reservoir=False):
+def advect(g, mass, KL, axial, reference, h, flux, dt, original=None, *, reservoir=False,
+           stages=None, initial_stages=None):
     """One RK stage of reversible work. Return the full flux and wake state."""
     current = (g, mass, KL, axial, reference)
     z = _inventory(*current)
@@ -159,7 +169,13 @@ def advect(g, mass, KL, axial, reference, h, flux, dt, original=None, *, reservo
     B = K*L
     wake = K[:, 1]+K[:, 2]
     next_KL = jnp.column_stack((K[:, 0], B[:, 0], wake, B[:, 1]+B[:, 2]))
-    return flux, (next_KL, _fraction(wake, K[:, 1]), exported, ref**3*A*A)
+    result = next_KL, _fraction(wake, K[:, 1]), exported, ref**3*A*A
+    if stages is not None:
+        # Follow the energy of both wake components before reversible work.
+        moved = jnp.column_stack((F[:, 0, 2], F[:, 1, 2]+F[:, 2, 2]))
+        first = None if original is None else original[2][:, ::2, None]*initial_stages
+        result += (bands.carry(stages, KL[:, ::2], moved, first),)
+    return flux, result
 
 
 def pressure_limit(g, U, before, f0, h, new, KL, axial, fraction):
