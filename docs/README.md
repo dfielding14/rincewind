@@ -27,6 +27,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How much power goes into turbulent pressure and broad lines? | [Turbulent energy and wakes](cascade.md) and [wind tests](cascade-tests.md) |
 | Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
 | Can small clouds stir the wind around large ones? | [Interacting wakes](feedback.md) and [direction of stirring](wake-stress.md) |
+| How long after stirring does the gas heat up? | [Transfer between eddy sizes](cascade-delay.md) |
 | How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
 | What happens when clouds break up or merge? | [Population dynamics](population.md), [collisions](pair-law.md) and [mass and velocity bins](velocity-bins.md) |
 | How much mass has an accelerating cloud retained since launch? | [Follow its surviving head and growing tail](cloud-growth.md) |
@@ -51,8 +52,11 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | What if the lobe carries clouds, dust and turbulence? | [Evolve a cloudy, radiating wind](radiating-clouds.md) |
 | Which photons does a mixed parcel emit as it cools? | [Integrate its spectrum along the cooling path](parcel-cooling.md#which-photons-does-the-layer-emit) |
 | When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
+| Can a passing oxygen ion light up a neutral cloud? | [Charge exchange in the cloud skin](interface-cx.md) |
 | Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
 | Will the grains survive and form molecules? | [Grain sizes and growth](dust-evolution.md), [electric charge](grain-charge.md) and [H₂ formation](molecular.md) |
+| Can growth destroy grains in the original cloud? | [Passage of grains through a cooling layer](grain-passage.md) |
+| How does shielding change the interpretation of [C II]? | [Follow carbon and hydrogen chemistry in a parcel](carbon.md) |
 
 ## Predict spectra and compare with observations
 

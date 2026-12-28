@@ -56,6 +56,20 @@ For clouds in the moving-mesh solver, consider where gas mixes. A pressure-confi
 4. For radiation from cloud interfaces try [integrating the emitted spectrum](parcel-cooling.md#which-photons-does-the-layer-emit). This option for prompt emission uses an equilibrium cooling path. Compare with a time-dependent calculation of [one mixed parcel](parcel-cooling.md#follow-evolving-charge-states). Keep track of which photons leave the system and which heat another part of the wind.
 5. With a network that includes metals, [add dust](dust.md). Check the grain inventory of each phase, the [light absorbed by grains](dust-infrared.md) and the [return of atoms to the gas](dust-evolution.md). Test [charging](grain-charge.md) and [molecule formation](molecular.md) where the gas is cold and shielded.
 
+### Which options work together?
+
+The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and adds enriched ejecta to the hot gas. Its clouds capture gas, erode grains and emit photons when highly charged oxygen encounters neutral hydrogen. The eddies mix heat and lose energy to the gas. This four-cell calculation uses synthetic atomic rates to check conservation and exact restart. For a physical prediction use measured rates and check spatial, angular and time resolution.
+
+| Your choice in `radhydro.Medium` | What to vary or check |
+|---|---|
+| Independent cloud streams | Use [layers](cloud-skin.md) to resolve how far starlight penetrates. Try [charge exchange](interface-cx.md) with implicit ionization and a measured table of cross sections and photon yields. |
+| [Cloud collisions](cloud-collisions.md) or [capture into velocity bins](selective-capture.md) | Use a sectional population. The selective model has one layer and can track [grain erosion during capture](grain-passage.md). Surface charge exchange requires independent streams. |
+| `cascade_delay=True` | Compare [heating with a delay](cascade-delay.md) to heating at a single eddy scale. Keep the integral length fixed between runs. |
+| Significant cloud volume | Compare a dilute wind to [volume displacement](displacement.md). The latter requires fixed streams, isotropic pressure, instantaneous pressure balance and heat transport without flux memory. |
+| Shielded cloud cores | Follow [hydrogen and carbon](carbon.md) along extracted trajectories. This calculation takes gas properties and shielding as inputs. Its molecular abundances do not feed back on the wind. |
+
+Each line counts a different part of the flow. For instance, charge exchange can generate an oxygen photon while the oxygen nucleus stays in the hot wind. Condensation can move that nucleus into a cloud. A larger line luminosity by itself does not measure a larger mass transfer. Check both `wind.transfers(state)` and `wind.residuals(state)`.
+
 ## Follow the moving mesh through the code
 
 1. [`bubble`](../rincewind/bubble.py) sets the cooling inflow. [`simulate`](../rincewind/wind.py) assembles the mesh, injection and initial state and requests snapshots.
