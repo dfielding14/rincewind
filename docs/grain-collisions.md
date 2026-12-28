@@ -21,6 +21,8 @@ Collisions are off by default. Each cloud layer processes its own grains, using 
 
 Set `sticking=0.` or `shattering=0.` in `dust.Collisions` to suppress one channel. Both probabilities default to one for eligible encounters. `dust.mixture(sticking=...)` independently controls [accretion of gas](dust-evolution.md). Increase `drag` above one to test faster stopping at fixed gas conditions.
 
+With cloud motions, compare to `dust.Collisions(plasma=True)`. Both positively and negatively charged grains can follow the gas more closely. Change `photo_yield` to test the uncertainty in photoelectron production. The multiplier affects this drag calculation only.
+
 Three cumulative masses in `wind.transfers(state)` share the [dust ledger](dust.md#how-much-dust-leaves-the-wind) axes. `dust_coagulated` counts the smaller partner once per merger. `dust_ejected` counts the mass chipped off each parent, before applying the cutoff. Both can count repeated processing. `dust_unresolved` counts material returned to gas, including undersized remnants. It is **already included** in `dust_eroded`. Check `wind.residuals(state)["dust_mass"]` for closure.
 
 ## In a homogeneous phase
@@ -32,6 +34,16 @@ returned_nuclei = transfers.unresolved @ grains.nuclei
 ```
 
 Use cgs units. `state` is a `GrainState` with extensive masses and counts. Supply any stopping times divided by the driving eddy time as `stokes`, or omit both `sigma` and `stokes` for Brownian motion alone. Pass `law=dust.Collisions(...)` to change the impact model. In this standalone calculation specify any drag multiplier in `dust.stokes(..., drag=...)`. The standalone operator leaves the gas inventory to the caller.
+
+To include plasma drag, supply the local photon flux `flux` [cm⁻² s⁻¹ by group] and ionic densities `n` [cm⁻³ in network order]. Build the emission table once for the mixture.
+
+```python
+from rincewind.dust import plasma_drag
+
+supply = plasma_drag.table(grains)
+drag = plasma_drag.coefficients(grains, net, state, supply, flux, T, n)
+st = dust.stokes(grains, state, sigma, radius, T, nH, nHe, ne, plasma=drag)
+```
 
 Refine the timestep until the results converge. `transfers.change` gives the largest requested fraction of any parent cohort removed in the step. **Retry with smaller dt if it exceeds one.** The returned step in that phase has duration `dt / transfers.change` to keep both inventories positive. The wind automatically rejects steps that exceed its change tolerance.
 
@@ -54,8 +66,27 @@ Even equal-sized grains can meet at finite speed. Multiply the encounter **flux*
 
 For tiny kicks, moving an entire grain across a bin edge can require arbitrarily short timesteps. Distribute the changed grain between its original mass and a nearby mass. The displacement is at most 5% of the parent mass for such interpolation and shrinks with the bin width. This preserves the two moments and introduces some numerical spreading. The forward step is first order in time. Refine both size and time, especially for number, geometric area and subsequent erosion.
 
+## Coulomb drag by the gas
+
+The [optional plasma model](../rincewind/dust/plasma_drag.py) uses each layer's ion densities and last scalar photon flux. At first illumination the wind solves for the initial field. Charge adjusts instantaneously. With $Z$ in elementary charges, let $B(Z)$ be the net positive current and $D(Z)$ the electron capture rate. Use [Draine & Sutin collection rates](https://articles.adsabs.harvard.edu/pdf/1987ApJ...320..803D#page=4) and [Weingartner & Draine photoemission](https://arxiv.org/pdf/astro-ph/9907251#page=6). Interpolate the thermal collection rates between charges 0 and ±1. Hold the valence electron energy width at its neutral value while changing the escape probability with charge. Use the material's absorption spectrum and all photon groups.
+
+For single charge jumps, stationarity gives $\langle B\rangle=0$ and $\langle ZB\rangle=-\langle D\rangle$. Expand near $B(z)=0$ to estimate the variance $v=-D(z)/B'(z)$ and mean $\bar Z=z-v B''(z)/(2B'(z))$. Estimate the derivatives across $\max(1,\sqrt{ak_BT/e^2})$ charges. The charge variance matters most when positive and negative currents nearly cancel. Also solve detailed balance on just the states −1, 0 and +1. Their conditional second moment gives a lower bound on the full second moment, since every other state has at least four times the squared elementary charge. Enforce this bound for the drag.
+
+Use $\psi^2=(\bar Z^2+v)(e^2/ak_BT)^2$, the local Debye length $\lambda_D$ and a [finite-size Coulomb logarithm](https://arxiv.org/pdf/0804.2856#page=10) $L=\max[0,\ln(\lambda_D/[a\sqrt{1+\psi^2/9}])]$. For gas species of signed charge $q_j$ and particle mass $m_j$, add
+
+$$
+t_{\rm C}^{-1}=\frac{\psi^2 L}{2\rho_s a}
+\sqrt{\frac{8k_BT}{\pi}}\sum_j
+\frac{n_j q_j^2\sqrt{m_j}}{(1+m_j S/k_BT)^{3/2}},
+\qquad S=\sigma^2 C(s_i,0),
+$$
+
+to the direct inverse stopping time. Use one logarithm for all species. Group the metals using their $n_j q_j^2\sqrt{m_j}$-weighted mean mass in the denominator. Estimate the potential and logarithm for sub-nm grains at 1 nm.
+
+This approximation is intended for warm clouds with predominantly singly charged ions. The drift expansion can fail when very few charge states are occupied. It omits electron detachment, multiple photoelectrons, slip-dependent charging and magnetic forces. The illumination of an unresolved cloud interior and the photoelectron yields can strongly change the inferred stopping times. The separate [carbon accretion model](grain-charge.md) averages encounter rates over discrete charges in cold gas.
+
 ## Limits
 
-Cloud bulk velocities and diffuse eddies do not directly enter the contact speeds. Clustering, magnetic coupling, directed slip, aggregate porosity and electrical forces between grains are omitted. The direct gas drag estimate omits Coulomb scattering by the plasma. A constant drag multiplier tests sensitivity but cannot predict how charging varies with illumination.
+Cloud bulk velocities and diffuse eddies do not directly enter the contact speeds. Clustering, magnetic coupling, directed slip, aggregate porosity and electrical forces **between grains** are omitted even with `plasma=True`. Electrostatic attraction, repulsion and the abundance of neutral grains can substantially change the rate of sticking in cold gas.
 
 Grains share their phase's bulk momentum and energy. The calculation assigns no independent energy to grain motions, solid binding or new surfaces. Use the yield as a mass prescription. Charging both parents separately for the same impact energy would double count it. Check that estimated impact and drag dissipation fit within the turbulent decay power before interpreting strongly driven cases.

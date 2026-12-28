@@ -4,7 +4,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from .optics import _CARBON, _graphite, _index
+from .optics import _CARBON, _SILICATE, _graphite, _index
 
 
 # Coordinates are ln(tau), ln(ion current) and ln(1 + scaled photon current).
@@ -27,9 +27,17 @@ def photo_yield(radius, energy):
     u = excess/theta
     y2 = u**2*(3. - 2.*u)
 
-    p = _graphite(E, a*1.e-8, True)
-    s = _graphite(E, a*1.e-8, False)
-    k = np.where(E >= 44., _index(E, _CARBON).imag, (p.imag + 2.*s.imag)/3.)
+    return np.minimum(y0*enhancement(a, E), 1.)*y2
+
+
+def enhancement(a, E, silicate=False):
+    """Finite-grain enhancement of photoemission for radius [Å] and energy [eV]."""
+    if silicate:
+        k = _index(E, _SILICATE).imag
+    else:
+        p = _graphite(E, a*1.e-8, True)
+        s = _graphite(E, a*1.e-8, False)
+        k = np.where(E >= 44., _index(E, _CARBON).imag, (p.imag + 2.*s.imag)/3.)
     beta = 4.*np.pi*a*k*E/12398.42
 
     def geometry(x):
@@ -37,8 +45,7 @@ def photo_yield(radius, energy):
         return np.where(x < .001, x*(1./3. - x/12. + x*x/60.),
                         1. - 2.*(y + np.expm1(-y))/y**2)
 
-    y1 = geometry(beta + a/10.)/geometry(beta)
-    return np.minimum(y0*y1, 1.)*y2
+    return geometry(beta + a/10.)/geometry(beta)
 
 
 def _root(residual):

@@ -13,7 +13,7 @@ from ..cloud_internal import CloudTurbulence
 from ..cloud_packets import SelectiveCapture
 from ..cloud_laws import CloudTail, MixingParcel
 from ..clouds import Clouds, retained_fraction, sphere_measure
-from ..dust import Collisions
+from ..dust import Collisions, plasma_drag
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -306,6 +306,7 @@ class Setup(NamedTuple):
     capture: tuple | None = None
     interface_cx: cx.Table | None = None
     molecular: pairing.Groups | None = None
+    grain_emission: jax.Array | None = None
 
 
 # Integrated over the domain and time. Entries are energies in erg except
@@ -364,11 +365,14 @@ def record(medium, **values):
 def setup(model, net, radius, g, curve):
     """Keep small options static and large physical tables on the device."""
     grains = model.dust
+    yield_table = None
     if model.grain_collisions is not None:
         if not isinstance(model.grain_collisions, Collisions) or model.clouds is None:
             raise ValueError("Use dust.Collisions with cloud streams")
         if grains is None or grains.edges is None:
             raise ValueError("Grain collisions require dust.mixture(..., mixing=True)")
+        if model.grain_collisions.plasma and model.internal is not None:
+            yield_table = model.grain_collisions.photo_yield*plasma_drag.table(grains)
     surface = None if model.interface_cx is None else cx.setup(model.interface_cx, net)
     if model.capture_dust and grains is None:
         raise ValueError("capture_dust needs a dust mixture")
@@ -417,7 +421,8 @@ def setup(model, net, radius, g, curve):
         path = capture.table(net, curve, lines=model.capture_lines,
                              spectrum=model.interface_light == "path")
     return replace(model, dust=None, interface_cx=None), Setup(
-        radius, grains, material, cie, collisions, capture=path, interface_cx=surface)
+        radius, grains, material, cie, collisions, capture=path, interface_cx=surface,
+        grain_emission=yield_table)
 
 
 def ambient(net, model, setup):
