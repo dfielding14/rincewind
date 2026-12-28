@@ -57,13 +57,6 @@ def _donors(cfg, s, stream, cell, path):
     return s, blend
 
 
-def _thermal(grid, mode, energy, abundance):
-    binding = 0.
-    if mode == "nei":
-        binding = grid.binding.sum(-1) if abundance is None else grid.binding@abundance
-    return (energy-binding)/capture.CP
-
-
 @partial(jax.jit, static_argnames="opt")
 def _cooling_curve(p, opt, s, stream, cell, path):
     """Extract the actual captured donors and their equilibrium loss curve."""
@@ -73,7 +66,7 @@ def _cooling_curve(p, opt, s, stream, cell, path):
     upper = rate
     if cfg.capture_lines:
         upper = capture._mixture(p, opt, s, blend, ceiling=True)[5]
-    theta = _thermal(p.medium.capture, opt.mode, E, abundance)
+    theta = capture.thermal(p.medium.capture, opt.mode, E, abundance)
     f, b, pressure = blend
     stored = .5*cfg.slip_heat*f*(1.-f)*(b*s.slip)**2+f*capture.eddy_heat(cfg, s)
     goal = capture.goal(cfg.clouds.law, total, last)
@@ -125,15 +118,8 @@ def _shear_curve(p, opt, s, stream, cell, path, composition):
     fixed = blend._replace(hot=composition)
     _, ok, _, cold, h, _, _, loss, z = capture._mixture(p, opt, s, fixed)
     grid = p.medium.capture
-    density = blend.pressure / _thermal(grid, opt.mode, h, z)
-    # The incoming wind contributes both enthalpy and energy of relative motion.
-    # The shock converts part of the latter to heat before the encounter.
-    hot = capture.CP * s.pressure / s.rho
-    if opt.mode == "nei":
-        ions = matter.layers(s.passive_hot, cfg.layers)[..., :len(p.plasma.weight)]
-        hot += ions.sum(-2) @ p.plasma.binding
-    slip = blend.speed_ratio * s.slip
-    hot += .5 * (s.slip**2 - slip**2)
+    density = blend.pressure / capture.thermal(grid, opt.mode, h, z)
+    hot, slip = capture.incident(p, opt, s, blend)
     return ok, cold, hot, slip, h, density, loss * density**2, grid.logT
 
 

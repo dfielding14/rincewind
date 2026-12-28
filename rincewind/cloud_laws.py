@@ -1,11 +1,11 @@
 """Alternative local rates for pressure-confined clouds (see docs/cloud-laws.md)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 
 import jax.numpy as jnp
 
-from . import cloud_cooling, cloud_ratios
+from . import cloud_cooling, cloud_ratios, cooling_front
 from .cloud_cooling import isobaric_time
 from .cloud_ratios import MixingRatios
 from .clouds import Exchange, RadiatingExchange, TEMPERATURE_RTOL, fb22
@@ -262,6 +262,8 @@ class CloudTail:
     passes through an unresolved shock. Use annuli > 1 to integrate
     oblique shocks on a spherical head and shock_pressure=True to cool
     before the mixture decompresses. See docs/cloud-mixtures.md.
+    thin_front=p takes the cooling time from a radiating shear layer
+    with diffusivity proportional to density**(-p). See docs/thin-front.md.
     """
 
     stretch: float = 1.
@@ -269,6 +271,7 @@ class CloudTail:
     bow_shock: bool = False
     dispersal: float = 0.
     overlap: str = "none"
+    thin_front: float | None = field(default=None, kw_only=True)
     postshock: bool = False
     ratios: MixingRatios = MixingRatios()
     annuli: int = 1
@@ -281,6 +284,11 @@ class CloudTail:
             raise ValueError("stretch must be nonnegative and finite")
         if not 0. < self.cooling_fraction <= 1.:
             raise ValueError("cooling_fraction must be in (0, 1]")
+        if self.thin_front is not None:
+            if isinstance(self.thin_front, bool) or not 0. <= self.thin_front <= 2.:
+                raise ValueError("thin_front requires a density exponent in [0, 2]")
+            if self.cooling_fraction != 1.:
+                raise ValueError("A thin front uses the whole energy drop")
         if not isinstance(self.bow_shock, bool):
             raise ValueError("bow_shock must be True or False")
         if not isfinite(self.dispersal) or self.dispersal < 0.:
@@ -374,6 +382,11 @@ class CloudTail:
 
     def __call__(self, s, model, cooling):
         cool = s.inv_capture
+        if cool is None and self.thin_front is not None:
+            _, b, pressure = cloud_ratios.blends(s, model)
+            thermal = s.pressure/s.rho + .5*(1.-b*b)*s.slip**2*(GAMMA-1.)/GAMMA
+            cool = cooling_front.rate(s.temperature, thermal, b*s.slip, pressure,
+                                      cooling, self.thin_front)
         if cool is None:
             # The blended parcel keeps bulk speed b*x*slip in the cloud frame.
             x, b, pressure = cloud_ratios.blends(s, model)
