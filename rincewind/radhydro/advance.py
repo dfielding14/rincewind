@@ -63,7 +63,7 @@ class Inputs(NamedTuple):
     curve: tuple | None
     screen: jax.Array | None
     mesh: material.Mesh | None = None
-    reservoir: gas.Reservoir | None = None
+    reservoir: gas.Reservoir | gas._PressureReservoir | None = None
     medium: tuple | None = None
     enrichment: jax.Array | None = None  # ejecta/reference nuclei per gram by element
 

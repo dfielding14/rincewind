@@ -56,7 +56,7 @@ def collisional(net, q):
     return charge.thermal(net, rho, pressure, y)[1], y
 
 
-def boundary(net, edge, reservoir):
+def boundary(net, edge, reservoir, pressure_sink=False):
     """The subsonic sink state and fresh, wind-free gas at the outer edge."""
     if callable(reservoir):
         q = flow_states(reservoir(edge[[0, -1]]), 2)
@@ -66,7 +66,10 @@ def boundary(net, edge, reservoir):
         ions = reservoir.ions
     if edge[0] == 0. or np.any(q[:, 1] > 0.):
         raise ValueError("A reservoir needs a positive inner radius and nonpositive velocities")
-    return gas.Reservoir(*q, fractions(net, ions, 1)[0])
+    ions = fractions(net, ions, 1)[0]
+    if pressure_sink:
+        return gas._PressureReservoir(q[0, 2], q[1], ions)
+    return gas.Reservoir(*q, ions)
 
 
 class AdvanceError(RuntimeError):
@@ -86,6 +89,8 @@ class Wind:
     background is an isotropic incident intensity [1/cm²/s/sr] per group.
     enrichment={8: 3.} triples O/H in the hot source at fixed mass rate.
     The initial gas, injected clouds and reservoir use plasma abundances.
+    pressure_sink=True prescribes the inner reservoir pressure at a
+    one-way outlet. It can drain gas even as the innermost cell expands.
     Medium(molecular=Molecular(...), implicit=True) adds H₂ as the final
     species in inputs.plasma. All original atomic and group indices survive.
     For a variable area, give a geometry and set tube to the number of
@@ -98,7 +103,7 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, material_cells=0, focus=None, reservoir=None,
+                 material_face=None, material_cells=0, focus=None, reservoir=None, pressure_sink=False,
                  geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
@@ -114,6 +119,12 @@ class Wind:
         if not max_step > 0.:
             raise ValueError("max_step is a positive time in seconds")
         g = gas.grid(edges, radius, potential, geometry=geometry)
+        if not isinstance(pressure_sink, (bool, np.bool_)):
+            raise ValueError("Choose pressure_sink=True or False")
+        if pressure_sink and (reservoir is None or g.midplane is not None):
+            raise ValueError("A pressure sink needs a reservoir and an open inner cutout")
+        if pressure_sink and medium is not None and medium.displacement is not None:
+            raise ValueError("A pressure sink requires dilute cloud volumes")
         if geometry is None:
             if tube is not None or tube_faces is not None:
                 raise ValueError("Choose an area geometry for tube transport")
@@ -197,7 +208,7 @@ class Wind:
             factor = checked(np.broadcast_to(cloud_scale, ages), ages, "cloud injection factors")
             setup = setup._replace(cloud_scale=factor)
         if reservoir is not None:
-            reservoir = boundary(components.ambient(plasma, model, setup), g.edge, reservoir)
+            reservoir = boundary(components.ambient(plasma, model, setup), g.edge, reservoir, pressure_sink)
         if model is not None and model.molecular is not None:
             if light_travel:
                 raise ValueError("Molecular chemistry requires instantaneous photon transport")
