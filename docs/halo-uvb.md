@@ -74,6 +74,22 @@ python -m study.halo_flow allpaper.npz trial uvb --sky uvb/fg20.npz --initial sk
 
 Use a new output directory for each run. Change `--sky-redshift` alone to vary the incident spectrum at fixed halo parameters. Change `--redshift` to vary the halo and incident redshift together.
 
+## Let the background evolve
+
+Here the gas starts in a halo at $z=1$. In one crossing time of the halo, $R_{200c}/V_{200c}\simeq810$ Myr, the cosmic redshift falls to about 0.82. Prepare several epochs through the end of the experiment.
+
+```sh
+python -m study.halo_uvb allpaper.npz uvb --models FG20 --out evolving \
+    --redshift 1 .975 .95 .925 .9 .875 .85 .825 .8
+python -m study.halo_flow allpaper.npz trial-fade both --mass 1e11 \
+    --metallicity 1 --sonic .03 --redshift 1 --initial sky \
+    --sky evolving/fg20.npz --evolve-sky --clocks 0 1 10 33.33333
+```
+
+Repeat in a new directory without `--evolve-sky` for a control at constant intensity. With `--initial sky` the initial charges balance the attenuated external light. The initial density, velocity and pressure come from a dark cooling flow. They can readjust even in the control. The potential, gas supply condition and incoming charge fractions stay fixed throughout. This experiment isolates the spectrum's history within the halo.
+
+The driver reads the starting spectrum and all spectra at lower redshift. It converts each redshift to a [cosmic age](halo-scales.md), measures elapsed seconds from the start, and stops if the requested evolution would outlast the archive. `Wind` interpolates the photon intensity in each band linearly in **elapsed time**. Halve the redshift spacing to check accuracy. The checkpoint identifies the entire forcing history. In a saved profile, `redshift` labels the fixed halo, `sky_redshift` labels the evolving sky and `background` is the spectrum at the output time.
+
 ## What happens between samples?
 
 - Interpolate $J_\nu$ linearly in redshift. Between frequencies use power laws, or linear intensity in $\ln E$ if an endpoint vanishes. Integrate each segment analytically. Keep both sides of repeated wavelengths in HM12. Count only the overlap with the published spectrum. FG20 starts at 1.36 eV, partway through the first group.

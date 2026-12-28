@@ -62,6 +62,8 @@ The default profiles give $R_s=2.12$ kpc, $V_{200c}=142.6$ km/s and a supply of 
 
 The outer boundary supplies the original mass rate and entropy while the flow there is inward. The pressure can change. By default the initial and fresh gas both have dark CIE ions. With `--initial supply`, arriving ions balance the unattenuated background. With `--initial sky`, the initial shell fractions also balance the attenuated sky at their original densities and pressures. Compare these choices for dilute gas with long recombination times. Vary `--sky-redshift` alone to isolate the effect of changing the background at fixed halo structure.
 
+To [let the background evolve](halo-uvb.md#let-the-background-evolve) during a run, use `--evolve-sky`. Incoming charges keep their initial prescription even as the incident spectrum changes.
+
 ## When can a change at the outer edge matter?
 
 Compare the instantaneous inward rate `-flow[0, 0]` and the cumulative

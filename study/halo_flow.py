@@ -10,7 +10,7 @@ from scipy.special import erf
 
 from rincewind import radhydro
 from rincewind.radhydro import charge, coupling, gas
-from .halo_scales import Halo, MSUN, YEAR, scaled_plasma
+from .halo_scales import Halo, MSUN, YEAR, cosmic_age, redshift_at, scaled_plasma
 from .halo_potential import NFWStars
 
 CASES = ("adiabatic", "cie", "dark", "self", "uvb", "both", "pie")
@@ -29,15 +29,26 @@ def halo_grid(inner, sonic, outer, cells):
     return edges
 
 
-def incident(archive, energy, redshift):
-    """Read one redshift in a grouped photon archive [cm^-2 s^-1 sr^-1]."""
+def incident_history(archive, energy, redshift):
+    """Read the requested epoch and all later spectra, in order of increasing age."""
     with np.load(archive) as data:
-        index = np.flatnonzero(np.isclose(data["redshift"], redshift, rtol=0., atol=1.e-9))
-        if len(index) != 1:
-            raise ValueError("Need one spectrum at the requested background redshift")
         if not np.array_equal(energy, data["energy"]):
             raise ValueError("The background needs the same photon groups as the plasma")
-        return data["background"][index[0]]
+        z, spectra = data["redshift"], data["background"]
+    if z.ndim != 1 or spectra.shape != (len(z), len(energy)):
+        raise ValueError("Need one spectrum per redshift")
+    order = np.argsort(z)[::-1]
+    index = np.flatnonzero(np.isclose(z[order], redshift, rtol=0., atol=1.e-9))
+    if len(index) != 1:
+        raise ValueError("Need one spectrum at the requested background redshift")
+    rows = order[index[0]:]
+    return z[rows], spectra[rows]
+
+
+def incident(archive, energy, redshift):
+    """Read one redshift in a grouped photon archive [cm^-2 s^-1 sr^-1]."""
+    _, spectra = incident_history(archive, energy, redshift)
+    return spectra[0]
 
 
 def preilluminate(wind, state):
@@ -56,7 +67,8 @@ def preilluminate(wind, state):
 
 
 def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
-          annuli=32, cut=.05, refine=1., floor=1000., initial="cie", gravity=None):
+          annuli=32, cut=.05, refine=1., floor=1000., initial="cie", gravity=None,
+          sky_redshifts=None):
     """Return Wind, initial State, and cgs metadata. All mechanical sources vanish.
 
     sonic_ratio = Rs/R200c and cut = inner/Rs. The main experiments start
@@ -64,6 +76,8 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
     initial='supply' equilibrates just the entering ions with the unattenuated
     sky. initial='sky' also preilluminates the shells at fixed gas pressure.
     Optionally use NFWStars(halo, ...) for both the initial and evolving gas.
+    With sky_redshifts, supply one spectrum per epoch in decreasing redshift.
+    The potential and the incoming charges stay fixed as the background changes.
     """
     sky = case in ("uvb", "both", "pie")
     local = case in ("self", "both", "pie")
@@ -71,6 +85,15 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
         raise ValueError("Unknown case or initial ion prescription")
     if sky != (background is not None) or (initial != "cie" and not sky):
         raise ValueError("Supply a background only for uvb, both or pie")
+    ages, first = 0., background
+    if sky_redshifts is not None:
+        z = np.asarray(sky_redshifts, float)
+        if z.ndim != 1 or z.size < 2 or not np.all(np.diff(z) < 0.):
+            raise ValueError("An evolving sky needs at least two decreasing redshifts")
+        if not sky or np.shape(background) != (len(z), len(plasma.photon)):
+            raise ValueError("Supply one background spectrum per epoch")
+        ages = cosmic_age(z) - cosmic_age(z[0])
+        first = background[0]
     if not 1. <= refine < np.inf:
         raise ValueError("Step refinement factor must be at least one")
     if gravity is not None and (not isinstance(gravity, NFWStars) or gravity.halo != halo):
@@ -85,7 +108,7 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
     reservoir = profile
     if initial != "cie":
         rho, _, pressure = profile(outer)
-        rates = charge.photo(plasma, 4*np.pi*np.asarray(background)[None])
+        rates = charge.photo(plasma, 4*np.pi*np.broadcast_to(first, (1, len(plasma.photon))))
         neutral = np.asarray(charge.neutral(plasma), float)[None]
         y, error = jax.jit(charge.at_pressure)(
             plasma, np.array([rho]), np.array([pressure]), neutral, rates)
@@ -98,7 +121,7 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
         floor = 0.
     wind = radhydro.Wind(
         edge, rs, plasma, mode=mode, cie_curve=curve, self_light=local,
-        background=background if sky else 0., potential=potential,
+        age=ages, background=background if sky else 0., potential=potential,
         reservoir=reservoir, annuli=rays, temperature_floor=floor,
         cfl=.4/refine, change=.1/refine)
     state = wind.initial_flow(profile)
@@ -108,6 +131,8 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
                     mass_msun=halo.mass_msun, mode=case, edge=edge, annuli=rays,
                     inner=profile(inner), outer=profile(outer), floor=floor, refine=refine,
                     initial=initial, background=wind.inputs.background)
+    if sky_redshifts is not None:
+        metadata.update(sky_redshifts=z, sky_redshift=z[0])
     if gravity is not None:
         metadata.update(concentration=gravity.concentration,
                         stellar_fraction=gravity.stellar_fraction,
@@ -119,6 +144,9 @@ def snapshot(wind, state, metadata):
     """Portable cgs arrays, including full ion fractions and cumulative budgets."""
     grid = wind.grid(state)
     result = dict(metadata, **wind.profile(state))
+    if "sky_redshifts" in metadata:
+        age = cosmic_age(metadata["sky_redshifts"][0]) + float(state.time)
+        result.update(sky_redshift=redshift_at(age), background=wind.background(state.time))
     flow, _ = jax.jit(gas.fluxes)(grid, state.U, wind.inputs.reservoir)
     result.update(volume=grid.volume, phi=grid.phi, flow=flow, time=state.time,
                   tau=state.time*metadata["v200"]/metadata["rs"],
@@ -136,6 +164,12 @@ def run(wind, state, metadata, directory, clocks=CLOCKS):
     if (times.ndim != 1 or not times.size or times[0] != 0. or
             not np.isfinite(times).all() or not np.all(np.diff(times) > 0.)):
         raise ValueError("Use strictly increasing finite times starting at zero")
+    if "sky_redshifts" in metadata:
+        end = times[-1]*metadata["rs"]/metadata["v200"]
+        # Elapsed times are differences of cosmic ages.
+        tolerance = 8*np.spacing(cosmic_age(metadata["sky_redshifts"][-1]))
+        if end > float(wind.inputs.history[0][-1]) + tolerance:
+            raise ValueError("Background history ends too soon. Include a lower redshift.")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
     for tau in times:
@@ -164,6 +198,8 @@ def main():
     parser.add_argument("--stellar-radius", type=float, help="3D stellar half-mass radius / R200c (default .015)")
     parser.add_argument("--sky", type=Path, help="grouped archive, e.g. fg20.npz")
     parser.add_argument("--sky-redshift", type=float, help="override redshift for the UVB only")
+    parser.add_argument("--evolve-sky", action="store_true",
+                        help="interpolate the sky spectra in cosmic time, keeping the halo fixed")
     parser.add_argument("--initial", choices=("cie", "supply", "sky"), default="cie")
     parser.add_argument("--cells", type=int, default=256)
     parser.add_argument("--annuli", type=int, default=32)
@@ -171,6 +207,8 @@ def main():
     parser.add_argument("--floor", type=float, default=1000., help="evolution temperature floor [K]")
     parser.add_argument("--clocks", nargs="+", type=float, default=CLOCKS)
     args = parser.parse_args()
+    if args.evolve_sky and not args.sky:
+        parser.error("--evolve-sky needs a --sky archive")
     halo = Halo(args.mass, args.redshift)
     gravity = None
     if args.nfw is not None:
@@ -182,11 +220,15 @@ def main():
     z = args.redshift if args.sky_redshift is None else args.sky_redshift
     with np.load(args.table) as data:
         net = scaled_plasma(data, args.metallicity)
-        bg = incident(args.sky, data["energy"], z) if args.sky else None
+        epochs = None
+        if args.evolve_sky:
+            epochs, bg = incident_history(args.sky, data["energy"], z)
+        else:
+            bg = incident(args.sky, data["energy"], z) if args.sky else None
     wind, state, meta = build(
         halo, net, args.sonic, args.case, background=bg, cells=args.cells,
         cut=args.cut, annuli=args.annuli, refine=args.refine, floor=args.floor,
-        initial=args.initial, gravity=gravity)
+        initial=args.initial, gravity=gravity, sky_redshifts=epochs)
     meta.update(metallicity=args.metallicity, sky_model=args.sky.stem if args.sky else "",
                 sky_redshift=z if args.sky else -1.)
     print(f"Initial supply = {meta['mdot']*YEAR/MSUN:.5g} solar masses per year")

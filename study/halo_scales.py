@@ -20,6 +20,24 @@ OMEGA_L = 1. - OMEGA_M
 FB = OMEGA_B / OMEGA_M
 
 
+def cosmic_age(redshift):
+    """Age in seconds in the flat matter and cosmological constant model."""
+    z = np.asarray(redshift, float)
+    if not np.all(np.isfinite(z) & (z >= 0.)):
+        raise ValueError("Need finite nonnegative redshifts")
+    x = np.sqrt(OMEGA_L / OMEGA_M) / (1. + z)**1.5
+    return 2 * np.arcsinh(x) / (3 * H0 * np.sqrt(OMEGA_L))
+
+
+def redshift_at(age):
+    """Inverse of cosmic_age, through the present epoch."""
+    t = np.asarray(age, float)
+    if not np.all((t > 0.) & (t <= cosmic_age(0.) * (1. + 1.e-14))):
+        raise ValueError("Need a positive age no later than today")
+    x = np.sinh(1.5 * H0 * np.sqrt(OMEGA_L) * t)
+    return np.maximum(0., np.cbrt(OMEGA_L / (OMEGA_M * x**2)) - 1.)
+
+
 @dataclass(frozen=True)
 class Halo:
     """Total mass within 200 times critical density in a flat cosmology."""
@@ -58,8 +76,7 @@ class Halo:
     @property
     def age(self):
         """Cosmic age in seconds for pressureless matter and a cosmological constant."""
-        x = np.sqrt(OMEGA_L / OMEGA_M) / (1 + self.redshift)**1.5
-        return 2 * np.arcsinh(x) / (3 * H0 * np.sqrt(OMEGA_L))
+        return cosmic_age(self.redshift)
 
     @property
     def baryon_rate(self):
