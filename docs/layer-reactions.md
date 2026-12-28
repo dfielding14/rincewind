@@ -74,3 +74,52 @@ The entries of $M$ are nonnegative and its rows sum to one. Solve the surface ba
 **Two states with the same total abundance in each donor have a simple limit.** At the surface let $k=1-\operatorname{tr}(A)$. The entire solution at finite $r$ is a fraction $r/(r+k)$ of the fixed-surface solution plus $k/(r+k)$ of the free solution. This follows because differences have zero sum and hence are eigenvectors of $A$ with eigenvalue $\operatorname{tr}(A)$. Every integrated line with prescribed emissivity is bounded by these two solutions.
 
 **Check the heat supply.** Each charge delivered carries stored ionization energy. Changing the electron count or the returned grain mass can also change the temperature, density and pressure. If these effects or the line energy are important to the flow, solve the reacting energy and transport equations together. The fixed-profile diagnostic alone cannot predict the luminosity of that flow.
+
+## Can the same gas motions carry all the ions?
+
+If turbulent motion supplies the diffusive flux, each ion must be correlated with the velocity normal to the surface. The *same* velocity transports all the elements. Check the required rms fluctuation against the local normal rms assumed in the pressure model.
+
+~~~python
+from rincewind import charge_transport as transport, shear
+
+front, = shear.layers([1., 4.], 1., 2., cold=1., hot=4., slip=2., refine=4)
+origin = shear.react(front, [1., 0.], [0., 1.], 0., recycling=5.)
+ion = shear.react(front, [.1, .9], [.95, .05],
+                  [[0., 0.], [49./front.time, 0.]], recycling=5.)
+y, required = transport.layer_rms(front.fraction, [origin.abundance, ion.abundance],
+                                  speed=.2)
+print(y[required.argmax()], required.max())
+~~~
+
+Here the density is uniform. In a compressible layer give the inward mass flux per area divided by the density in each interval as the speed. For wind and cloud origin alone the required rms is $v_n\sqrt{(1-Y)/Y}$, where $Y=(1+5y)/6$ in the example. Adding a set of charge states can increase the requirement.
+
+Each element must have a constant positive total along the layer. Different elements can have different totals and use different units. If an element's abundance varies, append the difference between its maximum possible abundance and its local total as an extra state. The result then gives a necessary bound. Additional physical relations between local abundances, temperature and wind origin can raise the requirement further.
+
+Midpoints avoid dividing by a vanishing ion fraction at an endpoint. An absent ion with zero flux costs nothing. A fraction rising linearly out of zero at an interior point has an unbounded local velocity requirement there. Refine the grid around rapid changes and check the surface flux separately. The diagnostic uses only the intervals between the supplied samples.
+
+### The minimum variance
+
+For each element let $p_i$ denote its fractions, with $\sum_i p_i=1$. Its required covariances with the inward velocity fluctuation $V$ are $m_i=v_n(1-y)p_i'$. Draw an ionic label according to the charge fractions of each gas parcel. Then the mean of $V$ conditional on label $i$ is $m_i/p_i$. For one element the least possible variance is $\sum_i m_i^2/p_i$. For several elements the largest individual variance is a lower bound and their sum is sufficient. Both estimates can be loose.
+
+For an exact test from specified covariances, call
+
+~~~python
+p = [.1, .9]
+print(transport.minimum_variance([(p, [.13, -.13]), (p, [-.13, .13])]))
+~~~
+
+The answer is 0.338. The rare labels require opposite motions. A velocity of $+1.3$ in 10% of the gas, $-1.3$ in another 10%, and zero elsewhere realizes both fluxes. Either element alone would need variance only 0.188. The function **velocity_law** returns the probabilities and velocities achieving the minimum.
+
+To see why the test works, write $(x)_+=\max(x,0)$. For each threshold $t$, conditioning on the labels of element $Z$ gives
+
+$$
+\mathbb E[(V-t)_+]\ \ge\ C_Z(t)=\sum_i(m_i-tp_i)_+ .
+$$
+
+The maximum of the $C_Z$ is convex, equals $-t$ for sufficiently negative $t$ and vanishes for sufficiently positive $t$. Its slope jumps give probabilities for a velocity law with mean zero. It has the smallest possible variance since $V^2=2\int_0^\infty[(V-t)_++(-V-t)_+]\,dt$.
+
+This common law can realize the specified marginals. To verify existence, assign each velocity to labels with arbitrary probabilities. The achievable label probabilities and first moments form a convex polytope. The largest value of any linear test on them is $\mathbb E[\max_i(a_i+b_i V)]$. This dominates $\sum_i(a_i p_i+b_i m_i)$ since the maximum of affine functions is affine plus a nonnegative combination of $(V-t)_+$. Thus no linear test separates the requested moments from the polytope. Assign labels for each element independently *conditional on* the common velocity.
+
+The bound concerns simultaneous local fluxes. Labels may change by reactions along any trajectory. The construction leaves spatial coherence, pressure, energy dissipation and reaction kinetics to be checked separately. Molecular diffusion and ion drift can carry flux without requiring this bulk velocity.
+
+[Velocity calculation](../rincewind/charge_transport.py) · [Independent coupling tests](../tests/test_charge_transport.py)
