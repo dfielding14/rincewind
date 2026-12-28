@@ -142,12 +142,15 @@ class GrainPairs(unittest.TestCase):
 
     def test_cloud_layers_return_neutral_atoms_before_chemistry(self):
         net = plasma()
+        x = (net.electrons == 0.).astype(float)
+        x[:2] = [.96, .04]
         medium = rh.Medium(clouds=Clouds(0., 0., 1.e29, 8.e10),
-                           dust=mixture([1.e-6, 1.e-5]), layers=2,
-                           grain_collisions=dust.Collisions(), internal=rh.CloudTurbulence(1.e6))
+                           dust=mixture([1.e-6, 1.e-5]), layers=2, cloud_ions=tuple(x),
+                           grain_collisions=dust.Collisions(plasma=True),
+                           internal=rh.CloudTurbulence(1.e6))
         w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=medium, self_light=False)
         s = w.initial(1., 2.e6, ions=(net.electrons == 0.),
-                      clouds=rh.CloudSeed(1.e-25, temperature=100.))
+                      clouds=rh.CloudSeed(1.e-25, temperature=4500.))
         end = w.advance(s, 1.e9)
         ledger = w.transfers(end)
         before = ledger['dust_initial'][1]

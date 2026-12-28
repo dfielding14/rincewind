@@ -18,7 +18,9 @@ def _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     net = p.plasma
     y = matter.fractions(net, a)
     ne, T = matter.thermal(net, a, y)
-    missing = (a.mass[:, 1:] > 0.) & (T[:, 1:] <= 300.) & ~jnp.any(extra.flux, axis=-1)
+    missing = (a.mass[:, 1:] > 0.) & ~jnp.any(extra.flux, axis=-1)
+    if p.medium.grain_emission is None:
+        missing &= T[:, 1:] <= 300.
 
     def prime():
         fixed = irradiance.optics(p, opt.medium, a, extra)
@@ -119,11 +121,13 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     initial = extra if finite else None
     previous = buoyancy.pressure(g, occupied.full(g, U, extra.cold, finite))
     a = matter.phases(g, U, ions, extra, weights, finite)
-    if opt.medium.grain_collisions is not None:
-        a, extra, grain_change = grain_pairs.apply(p, opt, a, extra, dt)
-    original = a.material
     incident = None
-    if p.medium.grains is not None and p.medium.grains.charging is not None:
+    if p.medium.grain_emission is not None:
+        incident = _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored)
+    if opt.medium.grain_collisions is not None:
+        a, extra, grain_change = grain_pairs.apply(p, opt, a, extra, dt, incident)
+    original = a.material
+    if incident is None and p.medium.grains is not None and p.medium.grains.charging is not None:
         incident = _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored)
     a, release, graphite = _grains(p, a, dt, incident, opt.medium.implicit)
     m = a.mass

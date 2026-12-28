@@ -19,18 +19,23 @@ class Collisions:
 
     Drag multiplies the gas drag coefficient for turbulent motions.
     Sticking and shattering are probabilities conditional on impact speed.
+    Plasma adds Coulomb drag with photo_yield scaling photoelectron emission.
     """
 
     cutoff: float = 1.e-7
     drag: float = 1.
     sticking: float = 1.
     shattering: float = 1.
+    plasma: bool = False
+    photo_yield: float = 1.
 
     def __post_init__(self):
         if not (0. < self.cutoff < np.inf and 0. < self.drag < np.inf):
             raise ValueError("Grain cutoff and drag must be positive and finite")
         if not (0. <= self.sticking <= 1. and 0. <= self.shattering <= 1.):
             raise ValueError("Grain collision probabilities must be between zero and one")
+        if self.plasma not in (False, True) or not 0. <= self.photo_yield < np.inf:
+            raise ValueError("Check plasma drag and the photoelectron yield multiplier")
 
 
 class Processing(NamedTuple):
@@ -54,11 +59,12 @@ def _cascade(x, y):
     return _ratio(fast+slow, x+y)
 
 
-def stokes(model, state, sigma, length, T, nH, nHe, ne, *, drag=1., nH2=0.):
-    """Direct-drag stopping time / eddy time, allowing for Gaussian slip.
+def stokes(model, state, sigma, length, T, nH, nHe, ne, *, drag=1., nH2=0., plasma=None):
+    """Stopping time / eddy time, allowing for Gaussian slip.
 
     Supply the 1D dispersion [cm/s], driving scale [cm], temperature [K]
     and number densities [cm⁻³]. nH excludes hydrogen in molecules.
+    Pass plasma_drag.coefficients(...) as plasma to include Coulomb drag.
     """
     a = radius(model, state)
     sigma, length, T, nH, nHe, ne, nH2 = [
@@ -67,6 +73,8 @@ def stokes(model, state, sigma, length, T, nH, nHe, ne, *, drag=1., nH2=0.):
 
     def response(w):
         t = stopping_time(a, model.density, nH, T, w, nHe=nHe, ne=ne, nH2=nH2)
+        if plasma is not None:
+            t /= 1.+t*plasma.rate(w)
         return _ratio(V, length*drag)*jnp.where(jnp.isfinite(t), t, 0.)
 
     def update(_, s):

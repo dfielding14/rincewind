@@ -6,7 +6,7 @@ from .. import dust
 from . import grain_budget, matter
 
 
-def apply(p, opt, phases, extra, dt):
+def apply(p, opt, phases, extra, dt, flux=None):
     """Return unresolved products to neutral gas before depletion and ionization."""
     net, model = p.plasma, p.medium.grains
     law, weights = opt.medium.grain_collisions, opt.medium.layers
@@ -24,8 +24,12 @@ def apply(p, opt, phases, extra, dt):
         H = n[..., :2].sum(-1)
         He = jnp.where(net.atomic_numbers[1] == 2, n[..., 2:5].sum(-1), 0.)
         molecules = 0. if opt.medium.molecular is None else n[..., -1]
+        drag = None
+        if law.plasma:
+            drag = dust.plasma_drag.coefficients(model, net, grains, p.medium.grain_emission,
+                                                  flux[:, 1:], T, n)
         st = dust.stokes(model, grains, sigma, scale, T, H, He, ne[:, 1:],
-                         nH2=molecules, drag=law.drag)
+                         nH2=molecules, drag=law.drag, plasma=drag)
     grains, result = dust.collide(model, grains, dt, matter.flatten(volume), T,
                                  sigma=sigma, stokes=st, law=law)
     ions += dust.coupling._neutral(net, result.unresolved @ model.nuclei)
