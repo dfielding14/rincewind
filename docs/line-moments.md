@@ -21,6 +21,15 @@ Each line has twice the smooth luminosity. At constant pressure its photons samp
 
 Supply `grid` with increasing temperatures in the same units as `temperature`. The `response` has the temperature axis first. It can contain a column per line. The code integrates the linear interpolant of the coefficients in $\ln T$ and sets them to zero outside the table. `coverage` is the smallest retained probability among the three weights used to calculate the line. Even excellent coverage does not guarantee accuracy for rare ions. Check the range and spacing of the atomic data.
 
+### How much energy does compression require?
+
+The example compares states at equal mean pressure. Now start with uniform gas at temperature $T_0$ and density $\rho_0$. Compress and expand it at **fixed parcel entropy** within the same volume. Then $P/P_0=(\rho/\rho_0)^\gamma$. The mean pressure must rise. Where does the extra thermal energy come from?
+
+Let $B=\rho_0 k(\gamma-1)/P_0$ be the ratio of turbulent to thermal energy. Spend a fraction $\eta$ of the turbulent energy on compression. For lognormal density with clumping $c$, volume averaging gives $\langle(\rho/\rho_0)^m\rangle=c^{m(m-1)/2}$. For $\gamma=5/3$ this fixes both the required clumping and the new mass-weighted temperature,
+$$c=(1+\eta B)^{9/5},\qquad T_M=T_0(1+\eta B).$$
+
+Use these values with `Fluctuations.polytrope(c)` and `line(..., temperature=T_M)`. At $B=1$ and $\eta=1/4$ the clumping is about 1.49. There is only $3k/4$ left for turbulent broadening. A lognormal distribution allows arbitrarily high pressures in its densest regions. Check how much light comes from that tail and whether such regions could persist in the wind.
+
 ## Predict two diagnostics from three gas moments
 
 Suppose $P=\rho k_B T/(\mu m_H)$ with constant $\mu$. The local photon production rate per volume is $n_e n_H \ell(T)$, with both number densities proportional to $\rho$. Angle brackets denote a volume average. The inputs are
