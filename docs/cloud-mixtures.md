@@ -41,7 +41,26 @@ $$
 
 In a radiating wind `postshock=True` requires `slip_heat=1.`. For the equilibrium cooling calculation the mixed gas still carries kinetic energy $(x_i b v)^2/2$ per gram. At fixed $x_i$ the shock raises $h_i$ for supersonic slip. Capture can improve because the hotter donor gets a *smaller* fraction $x_i$. At Mach 6, with $h_h/h_c=100$ and equal weights and coefficients, the incident blend starts at $109.2 h_c$. The shocked donor gives $37.2 h_c$. This difference matters in [cloud calculations](https://arxiv.org/abs/1907.04771) that switch off losses above a specified temperature.
 
-Using $h_2/h_c$ assumes the cloud can compress without heating. Cooling times use ambient thermal pressure. Rapid compression and shock transmission into the cloud could alter both the ratio and the pressure. These are hypotheses about unresolved interfaces.
+Using $h_2/h_c$ assumes the cloud can compress without heating. By default the mixture cools at ambient thermal pressure. Transmission of a shock into the cloud could alter the mass ratio and pressure. These are hypotheses about unresolved interfaces.
+
+## What if the wind hits the cloud at an angle?
+
+A round head intercepts a range of normal velocities even in a uniform wind. To use geometry to set the spread of mixtures, replace the law in the example with
+
+~~~python
+law = CloudTail(postshock=True, bow_shock=True, annuli=8,
+                cooling_fraction=.98, shock_pressure=True)
+~~~
+
+The fraction of projected area from the rim to incidence angle $\theta$ is $z=\cos^2\theta$. Both donor weights equal the corresponding area fraction. Each patch slows only the normal motion. With $q=\max(1,z\mathcal{M}^2)$, the squared speed ratio and pressure immediately behind the shock are
+
+$$
+b^2=1-z\left[1-(1/4+3/(4q))^2\right],\qquad P_2=P_h(5q-1)/4.
+$$
+
+With `shock_pressure=True` the trial mixture radiates at $P_2$. This affects its reaction time, density-sensitive lines and grain exposure. It leaves the wind's resolved pressure and the cloud force law unchanged. Try both pressures to measure sensitivity to decompression. Use `cloud_ratios.blends(local, cl)` to get the hot fraction, downstream speed ratio and cooling pressure, and `cloud_ratios.weights(local, law)` for the two donor weights.
+
+For `annuli > 1`, one path accounts for all subsonic normal velocities and the others integrate over the shocked area by Gauss–Legendre quadrature. The default `annuli=1` gives a normal shock. Choose either several annuli or several donor ratios. The angular model treats the projected area distribution as representative of all contacts along the wake. It ignores deflection of the flow around the obstacle and variations in the shape of the bow shock. Sharp transitions in cooling or ion populations can require many more angles. Refine especially when comparing individual lines.
 
 ## What moves and radiates?
 

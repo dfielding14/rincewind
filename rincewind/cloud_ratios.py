@@ -3,37 +3,83 @@
 from dataclasses import dataclass
 from math import isfinite, isclose
 from statistics import NormalDist
+from typing import NamedTuple
 
 import jax.numpy as jnp
+import numpy as np
 
 from .physics import GAMMA
 
 
-def speed_ratio(s, law):
-    """Normal velocity behind an unresolved shock divided by incident speed."""
+def _annuli(mach2, n):
+    """cos² of the angle of incidence and fraction of projected head area."""
+    # One unresolved patch has subsonic normal motion. Integrate the rest
+    # uniformly in projected area, which is uniform in cos²(theta).
+    edge = 1./jnp.maximum(1., mach2)
+    x, w = np.polynomial.legendre.leggauss(n-1)
+    shape = (n-1,)+(1,)*edge.ndim
+    u = edge+(1.-edge)*(.5*(x+1.)).reshape(shape)
+    area = (1.-edge)*(.5*w).reshape(shape)
+    return jnp.concatenate((.5*edge[None], u)), jnp.concatenate((edge[None], area))
+
+
+def weights(s, law):
+    """Fractions of hot and resident material allocated to each encounter."""
+    if getattr(law, "annuli", 1) == 1:
+        return law.ratios.weights(s.M.ndim)
+    _, area = _annuli(s.slip**2/(GAMMA*s.pressure/s.rho), law.annuli)
+    return area, area
+
+
+def _shock(s, law):
+    """Downstream speed fraction and pressure used for cooling."""
     if not getattr(law, "postshock", False):
-        return 1.
+        return 1., s.pressure
     mach2 = s.slip**2/(GAMMA*s.pressure/s.rho)
-    return .25 + .75/jnp.maximum(1., mach2)
+    annuli = getattr(law, "annuli", 1)
+    z = 1. if annuli == 1 else _annuli(mach2, annuli)[0]
+    q = jnp.maximum(1., z*mach2)
+    b = .25 + .75/q
+    # The shock slows only the normal component of the incident velocity.
+    speed = b if annuli == 1 else jnp.sqrt(1.-z*(1.-b*b))
+    pressure = s.pressure*(1.25*q-.25) if getattr(law, "shock_pressure", False) else s.pressure
+    return speed, pressure
 
 
-def hot_fraction(s, clouds):
-    """Hot mass fraction of each blend at common thermal pressure.
+def speed_ratio(s, law):
+    """Downstream slip speed over incident speed for each shock angle."""
+    return _shock(s, law)[0]
 
-    A normal shock converts part of the incident kinetic energy to hot
+
+class Blend(NamedTuple):
+    hot: jnp.ndarray
+    speed_ratio: jnp.ndarray
+    pressure: jnp.ndarray
+
+
+def blends(s, clouds):
+    """Hot mass fraction, downstream speed ratio and pressure on each path.
+
+    A shock converts part of the incident kinetic energy to hot
     enthalpy. The cloud keeps its temperature. The square root of the
     enthalpy ratio sets the relative mass supply at the interface.
     """
     ratio = s.temperature_ratio
     law = clouds.law
+    b, pressure = _shock(s, law)
     if getattr(law, "postshock", False):
-        b = speed_ratio(s, law)
         ratio = ratio + .5*(1.-b*b)*s.slip**2*((GAMMA-1.)/GAMMA)/s.temperature
     hot, cold = clouds.f_cool, clouds.f_mix*jnp.sqrt(ratio)
-    if getattr(law, "n_paths", 1) > 1:
+    if getattr(law, "n_paths", 1) > 1 and getattr(law, "annuli", 1) == 1:
         h, c = law.ratios.weights(s.M.ndim)
         hot, cold = hot*h, cold*c
-    return hot/jnp.where(hot+cold > 0., hot+cold, 1.)
+    f = hot/jnp.where(hot+cold > 0., hot+cold, 1.)
+    return Blend(*jnp.broadcast_arrays(f, b, pressure))
+
+
+def hot_fraction(s, clouds):
+    """Return the hot mass fraction of each trial mixture."""
+    return blends(s, clouds).hot
 
 
 @dataclass(frozen=True)

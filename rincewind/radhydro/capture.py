@@ -237,7 +237,7 @@ def eddy_heat(model, s):
     return .5*model.capture_eddy_heat*work*s.sigma**2
 
 
-def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
+def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None):
     """Energy, cooling power and abundances along the mixed donor's path.
 
     For sputtering, replace the final atomic abundances with nH/P,
@@ -249,9 +249,9 @@ def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
     cold = matter.feed(s.passive_cold, model.layers, model.exchange_depth, ni)
     cold = jnp.where(s.present[..., None], cold, hot)
     T = s.temperature/(K_B*(cold @ (net.weight+net.electrons)))
-    clouds = model.clouds
-    f = (cloud_ratios.hot_fraction(s, clouds) if hot_fraction is None
-         else jnp.broadcast_to(hot_fraction, s.M.shape))
+    if blend is None:
+        blend = cloud_ratios.blends(s, model.clouds)
+    f = blend.hot if hot_fraction is None else jnp.broadcast_to(hot_fraction, s.M.shape)
     mixed = f[..., None]*hot + (1.-f[..., None])*cold
     abundance = mixed @ net.members if composition.variable(p) else None
     if model.molecular is not None:
@@ -261,7 +261,7 @@ def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
         mixed = mixed.at[..., -1].set(0.)
         abundance = mixed @ net.members
     first = CP*(f*(s.pressure/s.rho)+(1.-f)*s.temperature)
-    b = cloud_ratios.speed_ratio(s, clouds.law)
+    b = blend.speed_ratio
     first += .5*model.slip_heat*f*(1.-b*b*f)*s.slip**2
     if model.capture_eddy_heat:
         first += f*eddy_heat(model, s)
@@ -291,7 +291,7 @@ def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
         colliders = abundance.at[..., :1].set(H)
     loss = sum_elements(grid.power)*electrons + H*sum_elements(grid.neutral)
     if grid.lines is not None:
-        loss += line_cooling.emission(grid.lines, s.pressure, theta, electrons, colliders)
+        loss += line_cooling.emission(grid.lines, blend.pressure, theta, electrons, colliders)
     if p.curve is not None:
         loss = net.nuclei[0]**2*jnp.interp(grid.logT, *p.curve, left=0.)
     # Specific radiated power is rho * loss = P * loss / theta.
@@ -315,12 +315,18 @@ def goal(law, first, last):
 
 def fields(p, opt, s, *, hot_fraction=None):
     """Time to reach the cloud kinetic temperature and optional escaped heat."""
+    clouds = opt.medium.clouds
+    blend = cloud_ratios.blends(s, clouds)
+    if hot_fraction is None and getattr(clouds.law, "n_paths", 1) > 1:
+        return jax.lax.map(lambda item: _fields(p, opt, s, item), blend)
+    return _fields(p, opt, s, blend, hot_fraction)
+
+
+def _fields(p, opt, s, blend, hot_fraction=None):
     clouds, grid = opt.medium.clouds, p.medium.capture
     law = clouds.law
-    if hot_fraction is None and getattr(law, "n_paths", 1) > 1:
-        fractions = cloud_ratios.hot_fraction(s, clouds)
-        return jax.lax.map(lambda f: fields(p, opt, s, hot_fraction=f), fractions)
-    T, supported, first, last, energy, rate, *_ = _mixture(p, opt, s, hot_fraction)
+    path_data = _mixture(p, opt, s, blend, hot_fraction=hot_fraction)
+    T, supported, first, last, energy, rate = path_data[:6]
     escape = None
     if hot_fraction is None and getattr(law, "partial_cooling", False):
         escape = law.escape_rate(s, clouds)/s.pressure
@@ -346,7 +352,7 @@ def fields(p, opt, s, *, hot_fraction=None):
         if release is not None:
             available = jnp.maximum(first-endpoint, 0.)
             release *= available/jnp.where(first > last, first-last, 1.)
-    rates = dict(inv_capture=jnp.where(supported, s.pressure/jnp.maximum(elapsed, 1.e-30), 0.))
+    rates = dict(inv_capture=jnp.where(supported, blend.pressure/jnp.maximum(elapsed, 1.e-30), 0.))
     if release is not None:
         rates["release"] = jnp.where(supported, release, 0.)
     return rates
@@ -386,11 +392,11 @@ def window(p, opt, s, live):
     return jax.lax.cond(jnp.any(live>0.), evaluate, lambda: (zero, zero))
 
 
-def _spectrum(p, opt, s, full, partial, hot_fraction=None):
+def _spectrum(p, opt, s, full, partial, blend=None):
     bands = p.medium.capture.bands
     if bands is None:
         raise ValueError("Build the cooling table with spectrum=True")
-    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s, hot_fraction)
+    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s, blend)
     clouds = opt.medium.clouds
     law = clouds.law
     escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None
@@ -419,15 +425,16 @@ def combine(p, opt, s, budgets):
     The leading axis is the mixture. There can be separate prompt and
     reserved budgets for each mixture. Evaluate one spectrum at a time.
     """
-    f = cloud_ratios.hot_fraction(s, opt.medium.clouds)
+    blends = cloud_ratios.blends(s, opt.medium.clouds)
 
     def emit(i, total):
-        photons, missing = _spectrum(p, opt, s, 1., 0., f[i])
+        blend = jax.tree.map(lambda x: x[i], blends)
+        photons, missing = _spectrum(p, opt, s, 1., 0., blend)
         return (total[0]+budgets[i][..., None]*photons,
                 total[1]+budgets[i]*(1.-missing))
 
     empty = jnp.zeros((*budgets.shape[1:], len(p.plasma.photon))), jnp.zeros_like(budgets[0])
-    return jax.lax.fori_loop(0, len(f), emit, empty)
+    return jax.lax.fori_loop(0, len(blends.hot), emit, empty)
 
 
 def spectrum(p, opt, s, full=1., partial=0.):

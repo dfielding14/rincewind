@@ -60,6 +60,33 @@ class CaptureRatios(unittest.TestCase):
         with self.assertRaises(ValueError):
             CloudTail(ratios=rh.MixingRatios(cold=(1., 0.), hot=(0., 1.)))
 
+    def test_oblique_shocks_on_a_round_head(self):
+        law = CloudTail(postshock=True, annuli=4, shock_pressure=True)
+        model = replace(self.model, law=law)
+        s = clouds.local(self.q, self.C, model, None, retained_mass=self.C[:, 0])
+        f, speed, pressure = cloud_ratios.blends(s, model)
+        hot, cold = cloud_ratios.weights(s, law)
+        assert_allclose(hot, cold)
+        assert_allclose(hot.sum(0), 1.)
+        assert_allclose(hot[0], [1., 1./36., 1./36.])
+        p = pressure/s.pressure
+        mean = 1.+5./8.*36.*(35./36.)**2
+        assert_allclose((hot*p).sum(0), [1., mean, mean])
+        # Density jump from Rankine-Hugoniot, independent of incidence angle.
+        compression = (4.*p+1.)/(p+4.)
+        T = 100.*p/compression
+        assert_allclose(f, 1./(1.+np.sqrt(T)))
+        assert_allclose(T-100., .2*s.slip**2*(1.-speed**2), atol=1.e-12)
+        curve = Cooling.power_law(1., 0., 1.)
+        a = law(s, model, curve)
+        b = self.model.law(s, self.model, curve)
+        assert_allclose(np.asarray(a)[:, 0], np.asarray(b)[:, 0])
+        self.assertGreater(a.grow[1], 0.)
+        for options in (dict(shock_pressure=True), dict(annuli=0), dict(annuli=4),
+                        dict(postshock=True, annuli=2, ratios=rh.MixingRatios.lognormal(1., 2))):
+            with self.assertRaises(ValueError):
+                CloudTail(**options)
+
     def test_equal_fractions_recover_single_blend(self):
         for post in (False, True):
             def calc(n):
@@ -93,7 +120,8 @@ class CaptureRatios(unittest.TestCase):
         p = SimpleNamespace(plasma=SimpleNamespace(photon=(1., 1.)))
         opt = SimpleNamespace(medium=SimpleNamespace(clouds=model))
         # Equal-energy bands, with harder emission from hotter blends.
-        def color(p, opt, s, full, partial, f):
+        def color(p, opt, s, full, partial, blend):
+            f = blend.hot
             return jnp.stack((1.-f, f), -1), 0.
 
         share = law.shares(s)
@@ -137,3 +165,18 @@ class CaptureRatios(unittest.TestCase):
         book = w.transfers(end)
         assert_allclose(dt*rate.grow.sum(), book["growth"], rtol=1.e-6)
         assert_allclose(dt*rate.loss.sum(), book["shedding"], rtol=1.e-6)
+
+    def test_low_density_return_time_scales_with_oblique_pressure(self):
+        w, state = passage.Passages().wind(law=CloudTail())
+        s, _ = rh.cloud_rates(w, state)
+        fields = jax.jit(capture.fields, static_argnames="opt")
+        rates = []
+        for compressed in (False, True):
+            law = CloudTail(postshock=True, annuli=3, shock_pressure=compressed)
+            gas = replace(w.options.medium.clouds, law=law)
+            opt = replace(w.options, medium=replace(w.options.medium, clouds=gas, slip_heat=1.))
+            rates.append(fields(w.inputs, opt, s)["inv_capture"])
+        p = cloud_ratios.blends(s, gas).pressure/s.pressure
+        self.assertGreater(p.max(), 1.)
+        self.assertTrue(np.all(rates[0] > 0.))
+        assert_allclose(rates[1]/rates[0], p, rtol=1.e-12)
