@@ -145,17 +145,19 @@ def shear_limits(wind, state, cell, *, stream=0, path=0, composition=0., exponen
     return shear.limits(h, rho, power, exponent=exponent, **gas)
 
 
-def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.):
+def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.,
+                 to_cloud=0.):
     """Steady CIE profiles [cgs] at the pressure of one cloud encounter.
 
     Hold elemental abundances fixed at a blend of the cloud (composition=0)
     and wind (1). Use the incident wind energy, full slip heating and the
     cloud temperature. Use None for the composition of the chosen path.
-    Ignore external radiation and eddy heating. This
+    Set to_cloud to the fraction of incident power that heats the cloud
+    without first being radiated. Ignore external radiation and eddy heating. This
     diagnostic leaves the simulated exchange unchanged. See docs/shear-layers.md.
     """
     h, rho, power, logT, gas = _layer_inputs(wind, state, cell, stream, path, composition)
-    profiles = shear.layers(h, rho, power, exponent=exponent, **gas)
+    profiles = shear.layers(h, rho, power, exponent=exponent, to_cloud=to_cloud, **gas)
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 

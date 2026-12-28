@@ -3,7 +3,8 @@
 x is enthalpy above the cold gas in units of the total available energy.
 Y is wind mass fraction, k the fraction of the energy supplied by shear.
 For a normalized cooling integral J(x), the first integral of the energy
-equation is (dx/dY)² = eta J(x) - 4 k x. Choose eta so that the path
+equation is (dx/dY)² = beta² + eta J(x) - 4 k x. Here beta is the
+fraction of the incident power conducted into the cloud. Choose eta so the path
 from the cold enthalpy to the hot enthalpy spans exactly one unit of Y.
 """
 
@@ -15,19 +16,23 @@ def integral(x, rate):
     return np.r_[0., np.cumsum(np.diff(x) * (rate[1:] + rate[:-1]) * .5)]
 
 
-def _extrema(x, rate):
-    """Insert the extrema of x/J(x) so a turn cannot hide inside a bin."""
+def _extrema(x, rate, origin=0.):
+    """Insert extrema of (x-origin)/J(x) where the ratio is positive."""
+    if 0. < origin < x[-1] and origin not in x:
+        knots = np.sort(np.r_[x, origin])
+        x, rate = knots, np.interp(knots, x, rate)
     area = integral(x, rate)
-    d = area - x * rate
+    offset = x - origin
+    d = area - offset * rate
     change = (d[1:] < 0.) != (d[:-1] < 0.)
     i = np.flatnonzero(change & (d[1:] != 0.) & (d[:-1] != 0.) & (np.diff(rate) != 0.))
     slope = np.diff(rate)[i] / np.diff(x)[i]
-    cross = np.sqrt(x[i]**2 + 2. * d[i] / slope)
+    cross = origin + np.sqrt(offset[i]**2 + 2. * d[i] / slope)
     inside = (cross > x[i]) & (cross < x[i+1])
     cross, i = cross[inside], i[inside]
     # At the extremum the local rate equals its mean up to that point.
     # Use this identity when the rate rises steeply just above a knot.
-    q = (2. * area[i] + (cross-x[i]) * rate[i]) / (cross + x[i])
+    q = (2. * area[i] + (cross-x[i]) * rate[i]) / (cross-origin + offset[i])
     knots = np.r_[x, cross]
     order = np.argsort(knots)
     return knots[order], np.r_[rate, q][order]
@@ -54,18 +59,29 @@ def _log(x):
 class Curve:
     """Cooling rate per volume multiplied by the assumed transport law."""
 
-    def __init__(self, x, rate, shear, hot):
+    def __init__(self, x, rate, shear, hot, to_cloud=0.):
         self.k = shear
-        self.x, rate = _extrema(x, rate)
+        base = to_cloud**2
+        self.origin = min(x[-1], base/(4.*shear)) if shear else 0.
+        self.x, rate = _extrema(x, rate, self.origin)
         self.hot = np.searchsorted(self.x, hot)
         area = integral(self.x, rate)
         self.normal = area[self.hot]
+        if self.normal <= 0.:
+            raise ValueError("Supply positive integrated losses between cloud and wind")
         self.area = area / self.normal
         self.rate = rate / self.normal
         self.slope = np.diff(self.rate) / np.diff(self.x)
 
         # The squared derivative has to stay positive up to the wind enthalpy.
-        self.threshold = 4. * shear * np.r_[1. / self.rate[0], self.x[1:] / self.area[1:]]
+        self.excess = np.maximum(base - 4.*shear*self.x, 0.)
+        if base == 0.:
+            self.threshold = 4. * shear * np.r_[1. / self.rate[0], self.x[1:] / self.area[1:]]
+        else:
+            if shear and np.any((self.x >= self.origin) & (self.area == 0.)):
+                raise ValueError("The surface heat flux cannot cross the gap in cooling")
+            required = np.maximum(4.*shear*self.x - base, 0.)
+            self.threshold = required / np.where(self.area > 0., self.area, 1.)
         self.barrier = np.argmax(self.threshold[:self.hot+1])
         self.lower = self.threshold[self.barrier]
         self.balance = np.isclose(self.threshold * self.rate, 4.*shear, rtol=1.e-12, atol=0.)
@@ -73,11 +89,11 @@ class Curve:
     def _delay(self, a, gap, x, speed, curvature, length):
         """Resolve a logarithmically long passage near loss balance.
 
-        At the smooth barrier a, J(a) = a J'(a) and eta_min J'(a) = 4k.
+        At a smooth barrier a, J(a) = (a-origin) J'(a) and eta_min J'(a) = 4k.
         Thus |x'(a)|² = exp(gap) J(a). Substituting this into the atanh
         avoids subtracting two nearly equal speeds, even as exp(gap) -> 0.
         """
-        if not self.balance[a]:
+        if not self.balance[a] or self.excess[a] > 0.:
             return
         for n in (a - 1, a + 1):
             if not 0 <= n < len(x):
@@ -90,8 +106,9 @@ class Curve:
             if b < .7 * (speed[n] + speed[a]):
                 continue
             numerator = _log(speed[a] + speed[n] + b)
+            offset = self.rate[a]*(x[n]-self.origin)
             denominator = np.logaddexp(.5 * (gap + _log(self.area[a])),
-                                       gap + _log(self.rate[a] * x[n] / (speed[n] + b)))
+                                       gap + _log(offset / (speed[n] + b)))
             length[i] = (numerator - denominator) / freq
 
     def _turn(self, end, gap, x, power, square, curvature):
@@ -143,7 +160,7 @@ class Curve:
         diff = (lo - threshold) + np.exp(gap)
         if end is not None and coordinate > 0.:
             diff = (hi - threshold) - np.exp(remaining)
-        square = diff * self.area
+        square = diff * self.area + self.excess
         n = self.hot
         if end is not None:
             n = max(n, start + 1)
@@ -188,7 +205,7 @@ class Curve:
             t = -96.
             # At a regular wind endpoint the limiting duration is finite.
             # When heating balances cooling there, it can still diverge.
-            if start != self.hot or self.balance[start]:
+            if not self.excess[start] and (start != self.hot or self.balance[start]):
                 while t > -1.e15 and error(t) < 0.:
                     t *= 2.
             return t
