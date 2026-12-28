@@ -30,6 +30,8 @@ $$
 
 An opaque cloud can have an ionized skin and a neutral core. Using $\langle x\rangle^2$ underestimates its luminosity. Each class has its own $\langle x^2\rangle$.
 
+What if the gas cools while it is still ionized? The [hydrogen recombination calculation](hydrogen-lines.md) gives temperature-dependent Lyα, Hα, Hβ and Hγ coefficients, with optional proton collisions.
+
 In stationary balance the sum of photoionizations and electron impacts equals the recombination rate. Multiply that sum by $\gamma_\beta/\alpha_B$, where $\alpha_B=2.59\times10^{-13}$ cm³/s. The example verifies that this equals the captured light plus the light missed in position or velocity.
 
 This example changes the recombination coefficient in the clouds only. It ignores dust, Hβ absorption, and light from the disk and hot gas. It assumes a local velocity dispersion of 20 km/s. To compare with data, add the disk spectrum, apply the instrument response and use the observers’ spatial selection and velocity estimator.
