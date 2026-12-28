@@ -115,3 +115,7 @@ class LineMoments(unittest.TestCase):
                          dispersion=v, speed_limit=v)
             assert_allclose(q.coefficient, 2.)
             assert_allclose(q.dispersion, v)
+        # A semidefinite residual can assign light to gas of zero mass.
+        with self.assertRaisesRegex(ValueError, "remaining light"):
+            Fluctuations(2., 2., 2.).line([.5, 2.], [1., 1.], temperature=1.,
+                                         dispersion=1., speed_limit=1., speed_weighted=Fluctuations())
