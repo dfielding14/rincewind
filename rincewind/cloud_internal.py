@@ -23,6 +23,8 @@ class CloudTurbulence:
     prompt radiation into internal motions. See docs/cloud-internal.md.
     Collision redirects resolved merger energy into the product layers.
     At decay=1, the initial energy decay time is R/v_rms.
+    Mixing sets the fraction of the one-way turbulent mass flux available
+    for exchange between layers. Mixing length is in units of cloud radius.
     """
 
     dispersion: float | tuple = 0.
@@ -31,6 +33,8 @@ class CloudTurbulence:
     decay: float = 1.
     capture: float = 0.
     collision: float = 0.
+    mixing: float = 0.
+    mixing_length: float = .1
 
     def __post_init__(self):
         v = self.dispersion
@@ -47,6 +51,8 @@ class CloudTurbulence:
             raise ValueError('Capture stirring efficiency must be in [0, 1]')
         if not 0. <= self.collision <= 1.:
             raise ValueError('Collision stirring efficiency must be in [0, 1]')
+        if not (0. <= self.mixing <= 1. and 0. < self.mixing_length <= 1.):
+            raise ValueError('Need mixing in [0, 1] and mixing_length in (0, 1]')
 
     def injection(self, mass, weights):
         """Layer kinetic energy or injection rate for stream × shell masses."""

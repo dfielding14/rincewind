@@ -33,6 +33,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How much mass has an accelerating cloud retained since launch? | [Follow its surviving head and growing tail](cloud-growth.md) |
 | Can a growing cloud support itself? | [Cooling, pressure and gravity](cloud-survival.md) |
 | Can drag or inherited motions support a cloud? | [Internal cloud turbulence](cloud-internal.md) |
+| Can an ionized surface mix into an opaque core? | [Transport within clouds](cloud-interior.md) |
 | How much energy can a cloud merger supply? | [Collisions and internal motions](cloud-collisions.md) |
 | Can the gas a cloud captures show up at a different velocity? | [Composition and velocity after capture](selective-capture.md) |
 | Can a cloud adjust to the wind pressure before it cools? | [Finite cloud pressure response](cloud-response.md) |
