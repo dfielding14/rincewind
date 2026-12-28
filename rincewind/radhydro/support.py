@@ -1,12 +1,13 @@
 """Check whether pressure-confined clouds can neglect self-gravity and sound delays."""
 
+from dataclasses import replace
 from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import clouds, cloud_ratios
+from .. import clouds, cloud_ratios, shear
 from ..cooling_bounds import cooling_times
 from ..cloud_laws import tail_encounters
 from ..physics import GAMMA
@@ -43,32 +44,52 @@ def cloud_rates(wind, state):
     return _rates(wind.inputs, wind.options, wind.grid(state), state)
 
 
-@partial(jax.jit, static_argnames="opt")
-def _cooling_curve(p, opt, s, stream, cell, path):
-    """Extract the actual captured donors and their equilibrium loss curve."""
-    cfg = opt.medium
+def _donors(cfg, s, stream, cell, path):
+    """Select one encounter before allocating its temperature axis."""
     blends = cloud_ratios.blends(s, cfg.clouds)
     at = (stream, cell)
     index = at if blends.hot.ndim == 2 else (path, *at)
     blend = jax.tree.map(lambda x: x[index], blends)
-    # Select one parcel before allocating the temperature axis.
     s = s._replace(pressure=s.pressure[cell], rho=s.rho[cell],
                    present=s.present[at], active=s.active[at],
                    slip=s.slip[at], temperature=s.temperature[at], sigma=s.sigma[at],
                    passive_hot=s.passive_hot[cell], passive_cold=s.passive_cold[at])
+    return s, blend
+
+
+def _thermal(grid, mode, energy, abundance):
+    binding = 0.
+    if mode == "nei":
+        binding = grid.binding.sum(-1) if abundance is None else grid.binding@abundance
+    return (energy-binding)/capture.CP
+
+
+@partial(jax.jit, static_argnames="opt")
+def _cooling_curve(p, opt, s, stream, cell, path):
+    """Extract the actual captured donors and their equilibrium loss curve."""
+    cfg = opt.medium
+    s, blend = _donors(cfg, s, stream, cell, path)
     _, ok, total, last, E, rate, _, _, abundance = capture._mixture(p, opt, s, blend)
     upper = rate
     if cfg.capture_lines:
         upper = capture._mixture(p, opt, s, blend, ceiling=True)[5]
-    grid = p.medium.capture
-    binding = 0.
-    if opt.mode == "nei":
-        binding = grid.binding.sum(-1) if abundance is None else grid.binding@abundance
-    theta = (E-binding)/capture.CP
+    theta = _thermal(p.medium.capture, opt.mode, E, abundance)
     f, b, pressure = blend
     stored = .5*cfg.slip_heat*f*(1.-f)*(b*s.slip)**2+f*capture.eddy_heat(cfg, s)
     goal = capture.goal(cfg.clouds.law, total, last)
     return ok, total-stored, total, goal, theta, E, pressure*rate, pressure*upper
+
+
+def _conditions(wind, state, cell, stream, path):
+    opt, p = wind.options, wind.inputs
+    cfg = opt.medium
+    if cfg is None or p.medium.capture is None or p.curve is not None:
+        raise ValueError("Use a per-ion equilibrium capture path")
+    s, _ = cloud_rates(wind, state)
+    n = getattr(cfg.clouds.law, "n_paths", 1)
+    if not (0 <= stream < s.M.shape[0] and 0 <= cell < s.M.shape[1] and 0 <= path < n):
+        raise IndexError("Cloud stream, cell or path is out of range")
+    return p, opt, s, stream, cell, path
 
 
 def capture_times(wind, state, cell, *, stream=0, path=0):
@@ -78,15 +99,11 @@ def capture_times(wind, state, cell, *, stream=0, path=0):
     and composition fixed. Use per-ion equilibrium capture tables, even
     if ions evolve in the resolved gas. See docs/cooling-bounds.md.
     """
-    opt, p = wind.options, wind.inputs
-    cfg = opt.medium
-    if (cfg is None or p.medium.capture is None or cfg.capture_nei or p.curve is not None):
+    cfg = wind.options.medium
+    if cfg is not None and cfg.capture_nei:
         raise ValueError("Use a per-ion equilibrium capture path")
-    s, _ = cloud_rates(wind, state)
-    n = getattr(cfg.clouds.law, "n_paths", 1)
-    if not (0 <= stream < s.M.shape[0] and 0 <= cell < s.M.shape[1] and 0 <= path < n):
-        raise IndexError("Cloud stream, cell or path is out of range")
-    curve = jax.device_get(_cooling_curve(p, opt, s, stream, cell, path))
+    args = _conditions(wind, state, cell, stream, path)
+    curve = jax.device_get(_cooling_curve(*args))
     ok, mixed, total, goal, theta, E, rate, upper = curve
     if not ok:
         raise ValueError("Select an active cloud inside the temperature table")
@@ -99,6 +116,46 @@ def capture_times(wind, state, cell, *, stream=0, path=0):
         limit = cooling_times(E, upper, **params)
         times = times._replace(isotropic=limit.isotropic)
     return times
+
+
+@partial(jax.jit, static_argnames="opt")
+def _shear_curve(p, opt, s, stream, cell, path, composition):
+    cfg = opt.medium
+    s, blend = _donors(cfg, s, stream, cell, path)
+    fixed = blend._replace(hot=composition)
+    _, ok, _, cold, h, _, _, loss, z = capture._mixture(p, opt, s, fixed)
+    grid = p.medium.capture
+    density = blend.pressure / _thermal(grid, opt.mode, h, z)
+    # The incoming wind contributes both enthalpy and energy of relative motion.
+    # The shock converts part of the latter to heat before the encounter.
+    hot = capture.CP * s.pressure / s.rho
+    if opt.mode == "nei":
+        ions = matter.layers(s.passive_hot, cfg.layers)[..., :len(p.plasma.weight)]
+        hot += ions.sum(-2) @ p.plasma.binding
+    slip = blend.speed_ratio * s.slip
+    hot += .5 * (s.slip**2 - slip**2)
+    return ok, cold, hot, slip, h, density, loss * density**2, grid.logT
+
+
+def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.):
+    """Steady CIE profiles [cgs] at the pressure of one cloud encounter.
+
+    Hold elemental abundances fixed at a blend of the cloud (composition=0)
+    and wind (1). Use the incident wind energy, full slip heating and the
+    cloud temperature. Ignore external radiation and eddy heating. This
+    diagnostic leaves the simulated exchange unchanged. See docs/shear-layers.md.
+    """
+    if not 0. <= composition <= 1.:
+        raise ValueError("The wind contribution to the composition must lie in [0, 1]")
+    args = _conditions(wind, state, cell, stream, path)
+    if wind.options.medium.molecular is not None:
+        raise ValueError("The equilibrium shear layer requires atomic donors")
+    ok, cold, hot, slip, h, rho, power, logT = jax.device_get(_shear_curve(*args, composition))
+    if not ok:
+        raise ValueError("Select an active cloud inside the temperature table")
+    profiles = shear.layers(h, rho, power, cold=float(cold), hot=float(hot),
+                            slip=float(slip), exponent=exponent)
+    return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 
 def _binding(mass, radius):
