@@ -204,7 +204,7 @@ def _pressure(g, before, U, C, extra, model):
 
 def _eddy_work(g, U, extra, old_volume):
     """Preserve the entropy of diffuse eddies at their new intrinsic volume."""
-    hot, _ = occupied.intrinsic(g, U, extra.cold, True)
+    hot, _ = occupied.intrinsic(g, U, extra.cold, True, extra.cloud_V)
     KL = cascade.adiabatic(extra.KL, old_volume/hot.volume)
     return medium.record(extra, eddy_work=cascade.energy(KL-extra.KL))._replace(KL=KL)
 
@@ -213,7 +213,9 @@ def compress(g, U, extra, previous, model, *, initial=None):
     """Balance pressure work, optionally during a fixed-mass heat deposit."""
     if model.clouds is None:
         return U, extra
-    if model.displacement:
+    if extra.cloud_V is not None:
+        new, C = response.work(g, U, extra.cold, extra.cloud_V, model.layers, model.displacement)
+    elif model.displacement:
         C = extra.cold
         ratio = buoyancy.pressure(g, occupied.full(g, U, C, True))/previous
         z, mean = occupied.factors(ratio)
@@ -233,8 +235,6 @@ def compress(g, U, extra, previous, model, *, initial=None):
             return U, extra
         work = matter.enthalpy(g, C)*(z-1.)
         new, C = U.at[:, 2].add(-work.sum(0)), C.at[..., 2].add(work)
-    elif extra.cloud_V is not None:
-        new, C = response.work(g, U, extra.cold, extra.cloud_V, model.layers)
     else:
         new, C, _ = buoyancy.compress(g, U, extra.cold, previous)
     return _pressure(g, U, new, C, extra, model)
@@ -253,13 +253,14 @@ def exchange_work(g, original, U, extra, model, growth, shedding):
 def _mix_eddies(model, g, U, extra, dt):
     """Diffuse heat and K through open faces with work during the transfer."""
     law, mass = model.turbulence, U[:, 0]
-    hot, E = occupied.intrinsic(g, U, extra.cold, True)
+    hot, E = occupied.intrinsic(g, U, extra.cold, True, extra.cloud_V)
     P = buoyancy.pressure(hot, E)
     KL, first = cascade.decay(law, mass, extra.KL, .5*dt)
     flux, mixed = cascade.diffuse(law, occupied.open_area(g, hot), E, KL, dt)
     extra = _carry_stages(law, extra, flux)
     Q = -jnp.diff(flux.sum(1))
-    weight = occupied.heat_weight(P, g.volume, hot.volume, Q)
+    weight = (occupied.heat_weight(P, g.volume, hot.volume, Q)
+              if extra.cloud_V is None else jnp.ones_like(Q))
     # Each population receives its share of the reversible work.
     K = mixed[:, ::2]
     work = (weight-1.)[:, None]*(K-KL[:, ::2])
@@ -273,10 +274,13 @@ def _mix_eddies(model, g, U, extra, dt):
 
 def _displaced_eddies(model, g, s, h, U, stages, predict, extra, mass, power, dt):
     """Transport adiabatic invariants in the diffuse volumes of both stages."""
-    old, before = occupied.intrinsic(g, s.U, s.medium.cold, True)
+    old, before = occupied.intrinsic(g, s.U, s.medium.cold, True, s.medium.cloud_V)
     mid, u, flow, flow2 = stages
-    mid, u = occupied.interior(mid, u, predict(mid))
-    hot, E = occupied.intrinsic(h, U, extra.cold, True)
+    if extra.cloud_V is not None:
+        mid, u = predict(mid, u, physical=True)
+    else:
+        mid, u = occupied.interior(mid, u, predict(mid))
+    hot, E = occupied.intrinsic(h, U, extra.cold, True, extra.cloud_V)
     law = model.turbulence
     stirring = replace(law, decay=0., growth=0., mixing=0.) if law.mixing else law
     _, extra = _cascade(stirring, old, before, hot, E, (mid, u, flow, flow2),
@@ -289,22 +293,28 @@ def _displaced_eddies(model, g, s, h, U, stages, predict, extra, mass, power, dt
 def viscous(g, U, extra, dt, model):
     """Heat each phase with the kinetic energy dissipated by its stress."""
     C = extra.cold
-    P = buoyancy.pressure(g, occupied.full(g, U, C, True))
+    P = buoyancy.pressure(g, occupied.full(g, U, C, True, extra.cloud_V))
     dp, kinetic, heat, wall = occupied.stress(g, U, C, dt*model.displacement.viscosity)
     U = U.at[:, 1].add(dp[0]).at[:, 2].add(kinetic[0]+heat[0])
     C = C.at[..., 1].add(dp[1:]).at[..., 2].add(kinetic[1:])
-    C = internal.shift(C, heat[1:, :, None]*jnp.asarray(model.layers), model.layers)
+    C = internal.shift(C, heat[1:, :, None]*jnp.asarray(model.layers), model.layers,
+                       fixed_volume=extra.cloud_V is not None)
     new = extra._replace(cold=C, viscous_heat=extra.viscous_heat+heat.sum(1))
     U, new = compress(g, U, new, P, model, initial=extra)
     change = (GAMMA-1.)*heat.sum(0)/(P*g.volume)
+    if extra.cloud_V is not None:
+        open_volume = g.volume-extra.cloud_V.sum((0, 2))
+        change = jnp.maximum(change, (GAMMA-1.)*heat[0]/(P*open_volume))
     return U, new, wall.sum(), change.max()
 
 
-def kick(g, U, extra, dt, model):
+def kick(g, U, extra, dt, model, *, pressure=None):
     if model.clouds is None:
         return U, extra
     if extra.cloud_V is not None:
-        new, C = response.kick(g, U, extra.cold, extra.cloud_V, dt)
+        if model.displacement and pressure is None:
+            pressure = buoyancy.pressure(g, occupied.full(g, U, extra.cold, True, extra.cloud_V))
+        new, C = response.kick(g, U, extra.cold, extra.cloud_V, dt, pressure=pressure)
     else:
         proxy = occupied.full(g, U, extra.cold, model.displacement)
         new, C, _ = buoyancy.kick(g, proxy, extra.cold, dt)
@@ -325,7 +335,11 @@ def wave_limit(p, opt, g, s, motion):
         injected = cold_flow.wave_limit_grid(source, g, motion, opt.cfl, linear=linear)
         limit = jnp.minimum(limit, injected)
     if s.medium.cloud_V is not None:
-        return jnp.minimum(limit, opt.cfl*response.limit(g, s.U, C, s.medium.cloud_V))
+        V = s.medium.cloud_V
+        proxy = occupied.full(g, s.U, C, opt.medium.displacement, V)
+        if opt.medium.displacement:
+            limit = jnp.minimum(limit, opt.cfl*occupied.crossing(g, s.U, C, motion, V))
+        return jnp.minimum(limit, opt.cfl*response.limit(g, proxy, C, V))
     proxy = occupied.full(g, s.U, C, opt.medium.displacement)
     if opt.medium.displacement:
         limit = jnp.minimum(limit, opt.cfl*occupied.crossing(g, s.U, C, motion))
@@ -411,7 +425,15 @@ def hydro(p, opt, s, dt, mass, power, move):
             launch = model.internal.injection(src[..., 0], model.layers)
             src = internal.shift(src, GAMMA*launch, model.layers)
         if model.displacement:
-            streams = occupied.prepare(g, extra.cold, matter.enthalpy(g, src).sum(0), dt)
+            if model.response is None:
+                streams = occupied.prepare(g, extra.cold, matter.enthalpy(g, src).sum(0), dt)
+            else:
+                proxy = occupied.full(g, s.U, s.medium.cold, True, s.medium.cloud_V)
+                P = buoyancy.pressure(g, proxy)
+                source = matter.layers(src[..., 5:], model.layers)[..., -1].sum(-1)
+                if model.source_fraction:
+                    source += matter.streams(heating[:, 1:], model.layers).sum(-1)/dt
+                streams = occupied.stages(g, U, extra.cold, extra.cloud_V, src, source, P, dt)
     h, ok, new, x, added, out, boost, stages, *budget = gas.step(
         g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
         carriers=carriers, stages=True, tally=tally, streams=streams, wake=wake)
@@ -433,7 +455,7 @@ def hydro(p, opt, s, dt, mass, power, move):
             added = added.at[2].add(GAMMA*dt*launch.sum())
             extra = medium.record(extra, internal_launch=dt*launch)
         if model.response is not None:
-            P = buoyancy.pressure(g, s.U)
+            P = streams[0].pressure if model.displacement else buoyancy.pressure(g, s.U)
             V = response.volume(src, model.layers, P)
             if model.source_fraction:
                 # Launch at the original volume and defer only physical heat.
@@ -441,6 +463,8 @@ def hydro(p, opt, s, dt, mass, power, move):
                 V += reserve/P[:, None]
                 src = src.at[..., 2].add(reserve.sum(-1))
                 heating /= GAMMA
+            if model.displacement:
+                launch_change = dt*V.sum((0, 2))/(streams[0].opening*g.volume)
             C = jnp.concatenate((C, extra.cloud_V), axis=-1)
             src = jnp.concatenate((src, V), axis=-1)
         if model.internal is not None:
@@ -487,17 +511,20 @@ def hydro(p, opt, s, dt, mass, power, move):
                                         inner_outflow=inner, outer_outflow=outer)
         extra = extra._replace(cold=result.C, cloud_out=extra.cloud_out+export)
         extra = medium.record(extra, stream_loss=result.merged, gravity_error=result.gravity_error)
-        new, extra = kick(h, new, extra, .5*dt, model)
-        proxy = occupied.full(g, s.U, s.medium.cold, model.displacement)
+        P = streams[1](*stages[:2]).pressure if model.displacement and model.response else None
+        new, extra = kick(h, new, extra, .5*dt, model, pressure=P)
+        proxy = occupied.full(g, s.U, s.medium.cold, model.displacement, s.medium.cloud_V)
         previous = buoyancy.pressure(g, proxy, at=None if move is None else h.center)
         new, extra = compress(h, new, extra, previous, model)
         eddies = model.displacement and model.turbulence is not None
         if eddies:
             new, extra = _displaced_eddies(model, g, s, h, new, stages, streams[1], extra,
                                           mass, power, dt)
-        previous = buoyancy.pressure(h, occupied.full(h, new, extra.cold, model.displacement))
+        previous = buoyancy.pressure(h, occupied.full(h, new, extra.cold, model.displacement, extra.cloud_V))
         new, ions, extra, lost, peak, heating = interface.exchange(
             p, opt, h, new, ions, extra, s.time, dt, heating)
+        if model.displacement and model.response is not None:
+            peak = jnp.maximum(peak, launch_change.max()/model.clouds.step_fraction)
         if model.breakup is not None:
             # Fixed populations keep their counts until dissolution.
             extra = extra._replace(opening=jnp.where(extra.cold[..., 4] > 0., extra.opening, 0.))

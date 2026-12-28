@@ -396,10 +396,31 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         if KL is not None:
             initial += (GAMMA-1.)*cascade.energy(KL)/volume
             heat += stored-GAMMA*withdrawn
-        pressure = initial+(GAMMA-1.)*_sum_classes(heat+change)/cell
-        z = (pressure/initial)**(1./CP)
-        H = z*(CP*initial*(cell-volume)+_sum_classes(change))
-        geom["volume"] = cell-H/(CP*pressure)
+        if volume_credit is None:
+            pressure = initial+(GAMMA-1.)*_sum_classes(heat+change)/cell
+            z = (pressure/initial)**(1./CP)
+            H = z*(CP*initial*(cell-volume)+_sum_classes(change))
+            geom["volume"] = cell-H/(CP*pressure)
+        else:
+            # Capture creates volume at ambient pressure. Stripping
+            # returns the actual donor volume, including any imbalance.
+            paid = cloud_internal.retained(volume_credit, Mc, g, l, skin)-volume_credit
+            dV = (change/CP+paid.sum(-1))/initial
+            bulk, face = geom["cloud_density"]
+            new_volume = Mc/jnp.where(bulk>0., bulk, 1.)+dV
+            bulk = cm/jnp.where(new_volume>0., new_volume, 1.)
+            face_new = bulk
+            if skin is not None:
+                layer = cloud_skin.records(cmatter-C[..., 5:], skin)[..., -1]
+                if K is not None:
+                    layer += GAMMA*(remaining-K)
+                move = (layer[..., -1]/CP+paid[..., -1])/initial
+                outside = Mc*skin[-1]/jnp.where(face>0., face, 1.)+move
+                face_new = cm*skin[-1]/jnp.where(outside>0., outside, 1.)
+            geom["cloud_density"] = (bulk, face_new)
+            geom["volume"] = volume-_sum_classes(dV)
+            pressure = (volume*initial+(GAMMA-1.)*_sum_classes(heat+initial*dV))/geom["volume"]
+            z = jnp.ones_like(pressure)
         if KL is not None:
             keep = 1.-_sum_classes(g)/(Mh+.5*_sum_classes(l))
             km = cascade.adiabatic(km, volume*keep/geom["volume"])
@@ -738,8 +759,6 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             R = jnp.where(jnp.isfinite(retained_fraction(C, R)), R, jnp.nan)
         geom["retained_mass"] = R.astype(jnp.result_type(C, R))
     if cell_volume is not None:
-        if cloud_density is not None or volume_credit is not None:
-            raise ValueError("Volume displacement requires instantaneous pressure balance")
         if binary or temperature is None:
             raise ValueError("Displacement requires thermal streams and separate binary event steps")
         if KL is not None and not confinement:

@@ -3,11 +3,11 @@
 import jax
 import jax.numpy as jnp
 
-from .. import cloud_internal
+from .. import cascade, cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, composition, exchange, internal, irradiance, matter, occupied, pairing, reactions, response
+from . import charge, composition, compression, exchange, internal, irradiance, matter, occupied, pairing, reactions, response
 from . import interface_cx as cx
 
 
@@ -92,7 +92,8 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         confining = a.pressure.ravel() + a.density.ravel()*(GAMMA-1.)*k
         bound = cloud_internal.lower(k, cp*confining/a.density.ravel())
 
-    if model.displacement:
+    delayed = model.displacement and rate is not None
+    if model.displacement and not delayed:
         # a.heat can include deferred launch or interface energy.
         # Recover the original heat and enthalpy from the initial pressures.
         base = (cv/K_B)*a.pressure.ravel()/a.density.ravel()
@@ -107,7 +108,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         y = x[:, :-1]/scale
         T = T0*jnp.exp(x[:, -1])
         theta = K_B*T*(y @ particles)
-        if model.displacement:
+        if delayed:
+            ratio = compression.trial(rate, a, theta/(GAMMA-1.))[2]
+            rho = a.density.ravel()/ratio
+        elif model.displacement:
             ratio, h = occupied.trial(a.mass, h0, theta/occupied.BETA, lower_h)
             expansion, mean = occupied.factors(ratio)
             rho = a.density.ravel()*ratio*h0/h
@@ -136,7 +140,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         if down is not None:
             other = (0., down) if other is None else (other[0], other[1]+down)
         if extra.cx_rate is not None:
-            surface = cx.source(p, model.layers, b, extra, dt, x0, y, ne, T, at, other, survive, light)
+            if delayed and model.turbulence is not None:
+                KL = cascade.adiabatic(extra.KL, b.density[:, 0]/a.density[:, 0])
+                motion = motion._replace(KL=KL)
+            surface = cx.source(p, model.layers, b, motion, dt, x0, y, ne, T, at, other, survive, light)
             motion = motion._replace(cx_rate=surface.rates)
         field = irradiance.field(p, opt, g, chords, b, motion, optics, dt, stars, stored,
                                  y, ne, at, incident=light)
@@ -178,7 +185,11 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         heat = (a.heat.ravel()+radiant)/safe - (z-x0) @ net.binding
         target = cv*T*(z @ particles)
         capacity = target
-        if model.displacement:
+        if delayed:
+            thermal = K_B/(GAMMA-1.)*T*(z @ particles)
+            target, capacity, _ = compression.trial(rate, a, thermal)
+            balance = jnp.maximum(floor/T - 1., (heat-target)/capacity)
+        elif model.displacement:
             thermal = (K_B/occupied.BETA)*T*(z @ particles)
             h = thermal if lower_h is None else cloud_internal.equilibrium(thermal, expansion*lower_h)
             target = base+(h-expansion*h0)/mean

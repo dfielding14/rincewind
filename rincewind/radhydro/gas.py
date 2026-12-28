@@ -131,7 +131,7 @@ def reconstruct(g, U, reservoir=None, H=None, tensor=None):
     else:
         # Resolve smooth intrinsic density and advect occupied volumes
         # with the same piecewise-constant reconstruction as the streams.
-        hot = 1.-occupied.BETA*H/(g.volume*q[:, 2])
+        hot = H.opening if isinstance(H, occupied.Offset) else 1.-occupied.BETA*H/(g.volume*q[:, 2])
         intrinsic = q.at[:, 0].divide(hot)
         background = offset.at[..., 0].divide(hot)
         left, right, dp = radial.reconstruct(intrinsic, g.edge, g.center, background)
@@ -230,14 +230,16 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
             kw["tensor"] = initial if original is None else stress.tensor(g, u, kl, axial)
         proxy = u
         if streams is not None:
-            H = streams[0] if original is None else streams[1](g)
-            proxy = u.at[:, 2].add(H)
+            H = streams[0] if original is None else streams[1](g, u)
+            proxy = u.at[:, 2].add(H.energy if isinstance(H, occupied.Offset) else H)
             kw["H"] = H
         if move is None:
             h, valid = g, True
             F, force = fluxes(g, proxy, reservoir, **kw)
         else:
             h, F, force, valid = move(g, proxy, dt, original, **kw)
+        if streams is not None and isinstance(H, occupied.Offset):
+            valid &= jnp.all((H.opening > 0.) & (H.pressure > 0.))
         eddies = None
         if wake is not None:
             ref, start = initial[0], None

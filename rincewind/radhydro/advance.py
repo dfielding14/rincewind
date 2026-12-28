@@ -131,7 +131,7 @@ def trial(p, opt, s, dt):
             lambda: (U, extra, jnp.zeros_like(conducted), 0., True))
         conducted += heat
         good &= ok
-    proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement)
+    proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement, extra.cloud_V)
     rho, _, pressure, wind = gas.primitive_gas(g, proxy).T
     good &= jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
     x = ions/U[:, :1]
@@ -184,7 +184,7 @@ def trial(p, opt, s, dt):
     good &= s.time+dt > s.time
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
-    proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement)
+    proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement, extra.cloud_V)
     good &= jnp.all(gas.primitive_gas(g, proxy)[:, 2] > 0.)
     # Near thermal balance, taking the full ratio can alternate between
     # doubling the step and rejecting it. Dampen the response in log dt.
@@ -217,8 +217,12 @@ def integrate(p, opt, start, stop, limit):
         H = None
         proxy = s.U
         if s.medium is not None and opt.medium.displacement:
-            H = occupied.enthalpy(g, s.medium.cold).sum(0)
-            proxy = proxy.at[:, 2].add(H)
+            if s.medium.cloud_V is None:
+                H = occupied.enthalpy(g, s.medium.cold).sum(0)
+                proxy = proxy.at[:, 2].add(H)
+            else:
+                proxy = occupied.full(g, s.U, s.medium.cold, True, s.medium.cloud_V)
+                H = occupied.Offset(proxy[:, 2]-s.U[:, 2], 1.-s.medium.cloud_V.sum((0, 2))/g.volume)
         rho, velocity, pressure, _ = gas.primitive_gas(g, proxy).T
         relative = abs(velocity)
         w = jnp.zeros_like(g.edge)

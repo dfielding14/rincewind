@@ -200,4 +200,4 @@ def stage(mesh, g, U, dt, original=None, *, initial_mass=None, injection=0.,
     travel = dt*(rel+jnp.sqrt(index*pressure/rho))
     good = solved & jnp.all(p > 0.) & jnp.all(jnp.diff(h.edge) > 0.)
     good &= jnp.all(travel <= .8*jnp.diff(g.edge))
-    return h, occupied.flux(g, H, lo, hi, flux), force, good
+    return h, occupied.flux(g, H, lo, hi, flux, motion), force, good

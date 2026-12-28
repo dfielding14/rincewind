@@ -114,12 +114,12 @@ def _supply(U, extra, weights, cost):
 
 
 def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating=0.):
-    from . import stiff
+    from . import compression, stiff
 
     net, weights = p.plasma, opt.medium.layers
     finite = opt.medium.displacement
     initial = extra if finite else None
-    previous = buoyancy.pressure(g, occupied.full(g, U, extra.cold, finite))
+    previous = buoyancy.pressure(g, occupied.full(g, U, extra.cold, finite, extra.cloud_V))
     a = matter.phases(g, U, ions, extra, weights, finite)
     incident = None
     if p.medium.grain_emission is not None:
@@ -134,7 +134,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     endpoint = a
     rate, start = None, a.heat
     if extra.cloud_V is not None:
-        rate, start = response.prepare(opt.medium, a, extra, dt, previous)
+        prepare = compression.prepare if finite else response.prepare
+        rate, start = prepare(opt.medium, a, extra, dt, previous)
     if opt.medium.implicit:
         # Include deferred launch and interface heat in the energy equation while
         # keeping the pre-heating density and temperature for the first guess.
@@ -176,7 +177,12 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     floors = jnp.full(m.shape[1], GAMMA*opt.medium.cloud_floor).at[0].set(opt.temperature_floor)
     minimum = K_B/(GAMMA-1.)*floors*(number @ (net.weight+net.electrons))
     cost = jnp.where(floors > 0., jnp.maximum(minimum-heat, 0.), 0.)
-    if rate is not None:
+    has_floor = opt.medium.cloud_floor or opt.temperature_floor
+    if rate is not None and finite:
+        extra, cost, enthalpy, heat, motion, transfer = compression.deposit(
+            rate, a, extra, opt.medium, start+energy-kinetic, minimum, has_floor)
+        energy += transfer
+    elif rate is not None:
         extra, cost, enthalpy, heat, motion, transfer = response.deposit(
             rate, a, extra, opt.medium, start+energy-kinetic, minimum, floors)
         energy += transfer
@@ -185,8 +191,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         enthalpy = heat
     else:
         extra, cost, enthalpy, heat = internal.radiate(extra, weights, a.heat, heat, minimum, floors)
-    has_floor = opt.medium.cloud_floor or opt.temperature_floor
-    if finite and has_floor:
+    if finite and has_floor and rate is None:
         # Retain the fixed-pressure temperature change for timestep control,
         # but deposit only the heat required after pressure equilibration.
         K = None

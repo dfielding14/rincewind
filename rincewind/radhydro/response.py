@@ -1,9 +1,10 @@
-"""Dilute cloud volumes with finite adjustment to the ambient pressure.
+"""Layer volumes with finite adjustment to the ambient pressure.
 
 For each layer the passive heat record is gamma times thermal plus
 isotropic turbulent energy. The stream total instead includes the
 physical energies and P_external V. Their difference vanishes only
-at pressure balance.
+at pressure balance. For the work during adjustment of complementary
+volumes, see compression.py.
 """
 
 from typing import NamedTuple
@@ -13,7 +14,7 @@ import jax.numpy as jnp
 
 from .. import cloud_internal
 from ..physics import GAMMA
-from . import buoyancy, matter
+from . import buoyancy, matter, occupied
 
 BETA = (GAMMA-1.)/GAMMA
 
@@ -32,9 +33,12 @@ def density(mass, volumes, skin):
     return bulk, face
 
 
-def _force(g, U, V):
+def _force(g, U, V, pressure=None):
     """Use a pressure continuous between cell centers to integrate jumps."""
-    slopes = jnp.diff(buoyancy.pressure(g, U))/jnp.diff(g.center)
+    if pressure is not None:
+        return -V.sum(-1)*jnp.diff(occupied.face_pressure(g, pressure))/jnp.diff(g.edge)
+    P = buoyancy.pressure(g, U)
+    slopes = jnp.diff(P)/jnp.diff(g.center)
     left, right = jnp.r_[slopes[0], slopes], jnp.r_[slopes, slopes[-1]]
     w = (g.center-g.edge[:-1])/jnp.diff(g.edge)
     return -V.sum(-1)*(w*left+(1.-w)*right)
@@ -49,13 +53,13 @@ def limit(g, U, C, V):
     return 1./jnp.sqrt(peak.max())
 
 
-def kick(g, U, C, V, dt):
+def kick(g, U, C, V, dt, *, pressure=None):
     """Pressure-gradient impulse on the actual displaced volume."""
-    dp = dt*_force(g, U, V)
+    dp = dt*_force(g, U, V, pressure)
     return U.at[:, 1].add(-dp.sum(0)), C.at[..., 1].add(dp)
 
 
-def work(g, U, C, V, weights):
+def work(g, U, C, V, weights, displaced=False):
     """Restore P_external V after transport, recoil or a pressure change.
 
     Actual layer energy advects independently. Solving the linear
@@ -65,15 +69,16 @@ def work(g, U, C, V, weights):
     cost = matter.enthalpy(g, C)-layer.sum(-1)
     total = V.sum(-1)
     factor = (GAMMA-1.)/g.volume
-    P = (buoyancy.pressure(g, U)+factor*cost.sum(0))/(1.+factor*total.sum(0))
+    load = 1.-total.sum(0)/g.volume if displaced else 1.+factor*total.sum(0)
+    P = (buoyancy.pressure(g, U)+factor*cost.sum(0))/load
     change = P*total-cost
     return U.at[:, 2].add(-change.sum(0)), C.at[..., 2].add(change)
 
 
 class Relaxation(NamedTuple):
-    fraction: jax.Array   # dt/(dt + gamma tau), hot slot zero
+    fraction: jax.Array   # dt/(dt + gamma tau), wind 0 (dilute) or 1 (displaced)
     work: jax.Array       # P_external V/M at the start of the step [erg/g]
-    support: jax.Array | None  # initial layer turbulent energy [erg/g]
+    support: jax.Array | None  # initial turbulent energy [erg/g]
 
 
 def impedance(ratio, xp=jnp):
@@ -89,7 +94,7 @@ def impedance(ratio, xp=jnp):
     return xp.where(ratio <= 1., xp.sqrt((4.+ratio)/5.), rare)
 
 
-def prepare(model, a, extra, dt, pressure):
+def duration(model, a, extra, pressure):
     """Share one adjustment time, using the volume-averaged cloud pressure."""
     weights = model.layers
     M = a.mass
@@ -103,7 +108,14 @@ def prepare(model, a, extra, dt, pressure):
     sound = jnp.sum(jnp.diff(radii, axis=-1, prepend=0.)*inv_speed, -1, keepdims=True)
     total = pv.sum(-1, keepdims=True)
     ratio = (GAMMA-1.)*energy.sum(-1, keepdims=True)/jnp.where(total>0., total, 1.)
-    lag = model.response*sound*impedance(ratio)
+    return model.response*sound*impedance(ratio)
+
+
+def prepare(model, a, extra, dt, pressure):
+    """Freeze the mechanical times in the first-order implicit update."""
+    M = a.mass
+    mass = matter.streams(M[:, 1:], model.layers)
+    lag = duration(model, a, extra, pressure)
     fraction = dt/(GAMMA*lag+dt)
     fraction = jnp.where(mass>0., fraction, 0.)
     cold = matter.flatten(fraction)

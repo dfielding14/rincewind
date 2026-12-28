@@ -61,7 +61,7 @@ def conditions(g, B, extra, model, cooling, fields):
     law, weights = model.clouds, model.layers
     skin = weights if model.exchange_depth < 1. else None
     KL = None if model.turbulence is None else extra.KL
-    diffuse, hot = occupied.intrinsic(g, B, extra.cold, model.displacement)
+    diffuse, hot = occupied.intrinsic(g, B, extra.cold, model.displacement, extra.cloud_V)
     q = cloud_sources._gas(hot, diffuse.volume, g.phi, KL)
     pressure = cloud_sources._pressure(q, diffuse.volume, KL, True)
     ambient = cloud_sources._fields(fields, hot[:, 0], KL, model.wake)

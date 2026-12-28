@@ -104,7 +104,7 @@ def phases(g, U, ions, medium, weights, displacement=False):
     """Reconstruct thermodynamic states in pressure-confined cloud layers."""
     C = medium.cold
     record = layers(C[..., 5:], weights)
-    g, U = occupied.intrinsic(g, U, C, displacement)
+    g, U = occupied.intrinsic(g, U, C, displacement, medium.cloud_V)
     rho, v, P, _ = gas.primitive_gas(g, U).T
     energy = P*g.volume/(GAMMA-1.)-cascade.energy(medium.KL)
     thermal = (GAMMA-1.)*energy/g.volume

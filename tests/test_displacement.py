@@ -39,7 +39,8 @@ class LocalTests(unittest.TestCase):
                 rh.Displacement(nu)
         memory = Cascade(.1, 1., mixing=.2, flux_memory=True)
         for settings in (dict(displacement=True), dict(displacement=self.model.displacement, turbulence=memory),
-                         dict(displacement=self.model.displacement, response=1./3.)):
+                         dict(displacement=self.model.displacement, response=1./3.,
+                              stripped=self.model.stripped)):
             with self.assertRaises(ValueError):
                 rh.Medium(clouds=self.model.clouds, **settings)
 
@@ -263,18 +264,26 @@ class LocalTests(unittest.TestCase):
 
 class DisplacedWindTests(unittest.TestCase):
     def test_escaping_parcels_and_eddy_enthalpy_still_radiate_with_skin_heat(self):
+        self.check_parcel_heating()
+
+    def test_partial_losses_and_illumination_with_delayed_volume_work(self):
+        self.check_parcel_heating(response=1./3.)
+
+    def check_parcel_heating(self, response=None):
         R, dt = 1.e18, 1.e5
         net = rh.hydrogen([13.6, 55., 500.])
         net.bands[:] = net.power[..., None]*np.array([.3, .1])/net.photon
         sizes = Sizes((1.e28, 1.e30), (.5, .5))
         law = MixingParcel(partial_cooling=True, stretch=.2)
         clouds = Clouds(0., 0., sizes, 8.e11, law=law)
-        model = rh.Medium(clouds=clouds, displacement=rh.Displacement(1.e24),
+        model = rh.Medium(clouds=clouds, displacement=rh.Displacement(1.e24), response=response,
                           layers=2, exchange_depth=.25, skin_heat=1., implicit=True,
                           interface_light="path", slip_heat=1., turbulence=Cascade(),
                           wake=Wake(), internal=rh.CloudTurbulence(1.e5, capture=.8))
         w = rh.Wind([0., R, 2.*R], R, net, medium=model)
-        seed = rh.CloudSeed(5.e-23, velocity=[[-2.e6], [2.e6]], temperature=1.e4)
+        ratios = None if response is None else [[1.6], [.7]]
+        seed = rh.CloudSeed(5.e-23, velocity=[[-2.e6], [2.e6]], temperature=1.e4,
+                            pressure_ratio=ratios)
         s = w.initial(1., 1.e6, 1.e7, ions=[0., 1.], clouds=seed, eddies=(4.e6, R/5.))
         step = jax.jit(interface.exchange, static_argnames="opt")
         U, ions, extra, loss, change, heat = step(
@@ -290,7 +299,15 @@ class DisplacedWindTests(unittest.TestCase):
         a, z = w.phases(s), w.phases(end)
         V = w.grid(s).volume
         assert_allclose((z["mass"]/z["density"]).sum(1), V)
-        pressure = w.profile(end)["total_pressure"]-w.profile(s)["total_pressure"]
+
+        def mean_pressure(state, phases):
+            P = w.profile(state)["total_pressure"]
+            if response is None:
+                return P
+            f = (phases["mass"]/phases["density"])[:, 1:]/V[:, None]
+            return P+((phases["cloud_pressure"]-P[:, None])*f).sum(1)
+
+        pressure = mean_pressure(end, z)-mean_pressure(s, a)
         kinetic = .5*(z["mass"]*z["velocity"]**2-a["mass"]*a["velocity"]**2).sum()
         assert_allclose((pressure*V).sum()/(GAMMA-1.)+kinetic, -loss-heat.sum(), rtol=1.e-7)
         for key in ("internal_energy", "turbulent_energy"):
