@@ -24,6 +24,14 @@ def volume(C, weights, pressure):
     return BETA*heat/pressure[:, None]
 
 
+def density(mass, volumes, skin):
+    """Bulk and participating cloud densities from independent layer volumes."""
+    total = volumes.sum(-1)
+    bulk = mass/jnp.where(total>0., total, 1.)
+    face = bulk if skin is None else mass*skin[-1]/jnp.where(total>0., volumes[..., -1], 1.)
+    return bulk, face
+
+
 def _force(g, U, V):
     """Use a pressure continuous between cell centers to integrate jumps."""
     slopes = jnp.diff(buoyancy.pressure(g, U))/jnp.diff(g.center)

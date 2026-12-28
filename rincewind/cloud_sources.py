@@ -556,7 +556,7 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
                    skin=None, track=None, cloud_K=None, cloud_density=None, volume_credit=None,
-                   cell_volume=None, retained_mass=None, emit=None, stir=None):
+                   cell_volume=None, retained_mass=None, emit=None, stir=None, binary=True):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -592,6 +592,10 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     losses at each substep. emit(None, empty_ledger) initializes counts.
     stir(midpoint, ledger) marks a portion of radiation the caller may
     redirect into a surviving cloud's internal energy. emit sees this mark.
+    Donor entries refer to the streams present during exchange, which
+    can change bins or merge during the last population half step.
+    Set binary=False to settle donor sources before advancing sectional
+    events separately. The smallest pivot still sets the remnant floor.
 
     Return gas, cold, Ledger and peak fractional change. Reject if peak
     exceeds model.step_fraction or the new states are unphysical.
@@ -604,6 +608,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
         raise ValueError("Supply a surface inventory only for a model with evolving area")
     if model.retained_mass != (retained_mass is not None):
         raise ValueError("Supply retained_mass only for a law tracking launch material")
+    binary = binary and model.sectional
     if skin is not None:
         if (C.ndim != 3 or temperature is None or len(skin) < 2 or U.shape[-1] == 4
                 or (U.shape[-1]-4) % len(skin)):
@@ -620,7 +625,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
         geom["stir"] = stir
     if retained_mass is not None:
         R = jnp.asarray(retained_mass)
-        if model.sectional:
+        if binary:
             # Pooling two streams must not hide an invalid donor inventory.
             R = jnp.where(jnp.isfinite(retained_fraction(C, R)), R, jnp.nan)
         geom["retained_mass"] = R.astype(jnp.result_type(C, R))
@@ -633,7 +638,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("Volume displacement requires total pressure confinement")
         geom["cell_volume"] = cell_volume
     if cloud_K is not None:
-        if model.sectional or C.ndim != 3 or temperature is None:
+        if binary or C.ndim != 3 or temperature is None:
             raise ValueError("Cloud motions need independent streams and thermal enthalpies")
         cloud_K = jnp.asarray(cloud_K)
         if (cloud_K.ndim != 3 or cloud_K.shape[:2] != C.shape[:2] or
@@ -641,7 +646,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
             raise ValueError("cloud_K needs one energy per stream, shell and layer")
         geom["cloud_K"] = cloud_K
     if cloud_density is not None or volume_credit is not None:
-        if (model.sectional or temperature is None or C.ndim != 3 or cloud_density is None
+        if (binary or temperature is None or C.ndim != 3 or cloud_density is None
                 or len(cloud_density) != 2 or volume_credit is None):
             raise ValueError("Independent stream volumes need densities and layer pressure credits")
         volume_credit = jnp.asarray(volume_credit)
@@ -650,15 +655,12 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
                 or (cloud_K is not None and cloud_K.shape != volume_credit.shape)):
             raise ValueError("Supply one signed pressure credit per stream, shell and layer")
         geom.update(cloud_density=cloud_density, volume_credit=volume_credit)
-    if not model.sectional:
+    if not binary:
         return _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields,
                          KL, wake, confinement, track)
 
     def evolve(c, q, mass, eddies, start, inventories, sort):
         c = pack_moments(c, model, inventories)
-        loss = 0.
-        if sort:
-            c, loss = kinetic.rebin(c, model)
 
         def states(row, elapsed):
             cloud, moments = split_moments(row, model)
@@ -667,9 +669,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
                          confining=_pressure(q, volume, eddies, confinement), **moments,
                          time=start+elapsed, temperature=T, skin=skin, fields=_fields(fields, mass, eddies, wake))
 
-        c, events, spent = kinetic.advance(c, .5*dt, model, cooling, states)
+        c, events, spent = kinetic.advance(c, .5*dt, model, cooling, states, sort=sort)
         c, moments = split_moments(c, model, projected=True)
-        events = events._replace(projection_loss=events.projection_loss+loss)
         return c, moments, events, spent
 
     C, moments, before, left = evolve(C, q, U[:, 0], KL, time, geom,

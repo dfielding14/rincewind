@@ -16,7 +16,7 @@ clouds = Clouds(.002, .3, sizes, .0025, population=events)
 
 ## Breakup
 
-In each populated bin let $m_i=M_i/N_i$, $R_i$ be the pressure-equilibrium radius and $\chi_i$ the cloud to ambient density ratio. The split frequency per cloud is
+In each populated bin let $m_i=M_i/N_i$, $R_i$ be the radius and $\chi_i$ the cloud to ambient density ratio. The split frequency per cloud is
 
 $$
 b_i = \beta\,\frac{\sqrt{(v_h-v_i)^2+(\sigma_i/a)^2}}{R_i\sqrt{\chi_i}}
@@ -77,6 +77,8 @@ W_{ij}=\frac{t_x}{t_x+\max(t_i,t_j)} .
 $$
 
 The weight is a smooth **model choice**. It modulates the rate and imposes no additional energy sink. It uses the supplied cooling table directly. With this option, mergers stop if the table is absent or its low-temperature cutoff exceeds either cloud temperature. The [tests](../tests/test_pair_law.py) check the Mach 2 jump conditions and the half-probability case $\max(t_i,t_j)=t_x$.
+
+In [radiating clouds](cloud-collisions.md), turbulent support and a finite pressure response can give the clouds different thermal pressures. Use the actual density of the participating material in $\rho'_k$. The common Mach number is then an approximation. It can be poor for large pressure differences. Inspect the pressure ratios and compare with a constant sticking probability.
 
 ## How to constrain the rates
 

@@ -18,9 +18,10 @@ def support(extra, mass):
     return K.at[:, 0].set(cascade.energy(extra.KL))
 
 
-def shift(C, dH, weights):
-    """Change layer and total energy once by the same amount."""
-    C = C.at[..., 2].add(dH.sum(-1))
+def shift(C, energy, weights, *, fixed_volume=False):
+    """Add energy to each layer and the stream total at fixed P or fixed V."""
+    C = C.at[..., 2].add(energy.sum(-1))
+    dH = GAMMA*energy if fixed_volume else energy
     layers = matter.layers(C[..., 5:], weights).at[..., -1].add(dH)
     return C.at[..., 5:].set(layers.reshape(C[..., 5:].shape))
 
@@ -71,13 +72,11 @@ def exchange(g, model, extra, U, C, book, skin, radius, chi, dt):
         heat = law.heat(K, mass, radius[..., None], .5*dt)
         heat += law.heat(K+gain-heat, mass, radius[..., None], .5*dt)
         after, work = K+gain-heat, jnp.zeros_like(K)
-        layer = matter.layers(C[..., 5:], weights).at[..., -1].add((GAMMA-1.)*gain)
-        C = C.at[..., 5:].set(layer.reshape(C[..., 5:].shape))
     change = jnp.maximum(gain/jnp.where(H>0., H, 1.), heat/jnp.where(K+gain>0., K+gain, 1.))
     if model.cloud_trace:
         ratio = C[..., 0]/(model.cloud_trace*U[:, 0])
         change *= jnp.minimum(1., ratio)[..., None]
-    C = shift(C, gain, weights)
+    C = shift(C, gain, weights, fixed_volume=extra.cloud_V is not None)
     U = U.at[:, 2].add(-drive.sum(0))
     extra = medium.record(extra, internal_shed=lost, internal_drive=gain, internal_capture=capture,
                           internal_work=work, internal_decay=heat)

@@ -78,8 +78,8 @@ class Medium:
         if self.response is not None:
             if not 0. < self.response < np.inf:
                 raise ValueError("Choose a positive finite cloud response time in sound crossings")
-            if self.clouds is None or self.clouds.sectional:
-                raise ValueError("Cloud response requires independent cloud streams")
+            if self.clouds is None:
+                raise ValueError("Cloud response requires cloud streams")
             if self.displacement is not None:
                 raise ValueError("Cloud response requires the dilute volume approximation")
         if self.displacement is not None:
@@ -96,15 +96,15 @@ class Medium:
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:
-            if self.clouds is None or self.clouds.sectional:
-                raise ValueError("Internal motions require independent cloud streams")
+            if self.clouds is None:
+                raise ValueError("Internal motions require cloud streams")
+            if self.internal.collision and not self.clouds.sectional:
+                raise ValueError("Collision stirring requires a sectional cloud population")
             if np.size(self.internal.dispersion) not in (1, len(self.clouds.classes())):
                 raise ValueError("Supply one internal dispersion or one per stream")
         if (not 0. <= self.source_fraction < 1. or
                 (self.source_fraction and (not self.implicit or self.clouds is None))):
             raise ValueError("A source fraction in (0,1) requires implicit clouds")
-        if self.source_fraction and self.clouds.sectional:
-            raise ValueError("Deferred launch heating is incompatible with sectional rebinning")
         weights = self.layers
         depth = self.exchange_depth
         if not 0. < depth <= 1.:
@@ -114,8 +114,8 @@ class Medium:
             raise ValueError("Surface exchange requires clouds")
         if not 0. <= self.skin_heat <= 1.:
             raise ValueError("Choose skin_heat in [0, 1]")
-        if self.skin_heat and (not skin or not self.implicit or self.clouds.sectional):
-            raise ValueError("skin_heat requires implicit surface exchange without sectional rebinning")
+        if self.skin_heat and (not skin or not self.implicit):
+            raise ValueError("skin_heat requires implicit surface exchange")
         if isinstance(weights, (int, np.integer)):
             if weights < 1:
                 raise ValueError("Choose at least one cloud layer")
@@ -209,7 +209,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "dissolved")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
-            "internal_drive", "internal_work", "internal_decay", "internal_capture")
+            "internal_drive", "internal_work", "internal_decay", "internal_capture", "internal_collision")
 
 
 def accounts(K):
