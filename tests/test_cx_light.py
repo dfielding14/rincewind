@@ -41,6 +41,32 @@ class CaptureLight(unittest.TestCase):
             delta = end.U[:, 2].sum()-s.U[:, 2].sum()
             assert_allclose(delta, EV*(9.3*events+1.4*absorbed), rtol=1.e-9)
 
+    def test_fast_exchange_of_trace_ions(self):
+        a = inputs()
+        a["sigma"] *= 0.
+        net = plasma(a, np.zeros((2, 5, 2)))
+        # The limiting reagent can be rarer than the absolute tolerance
+        # on an ion fraction and almost completely consumed in one step.
+        for model in (None, Medium(implicit=True)):
+            w = Wind([0., 1.e19, 2.e19], 1.e19, net, medium=model)
+            for h, he in ((1., 1.e-10), (1.e-10, 1.)):
+                s = w.initial(10., 3.e4, ions=[h, 1.-h, 1.-he, 0., he])
+                end = w.advance(s, 1.e10)
+                helium = end.ions[:, 3].sum()*net.weight[3]
+                # Count the change in the smaller H population.
+                j = 1 if h == 1. else 0
+                donors = abs((end.ions[:, j]-s.ions[:, j]).sum())*net.weight[j]
+                assert_allclose([donors, end.photons[1, 0]], helium, rtol=2.e-6)
+                assert_allclose(end.energy[0], helium*31.5*EV, rtol=2.e-6)
+
+    def test_small_exchange_counts(self):
+        x = np.array([[1.e-26], [1.]])
+        z = np.array([[0.], [.99]])
+        # Ignore negligible absolute discrepancies. A rapid balanced
+        # cycle may process the same nucleus many times in one step.
+        error = exchange.count_error(x, x, z, np.array([[100.], [1.e8]]), 1.)
+        assert_allclose(error, [1.e-10, .01])
+
     def test_diagnostics_include_light_without_feedback(self):
         net = plasma(inputs(), np.zeros((2, 5, 2)))
         w = Wind([0., 1.e19, 2.e19], 1.e19, net, self_light=False)

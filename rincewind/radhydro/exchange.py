@@ -93,6 +93,23 @@ def channels(pair, number, at):
             yield ion, events, photons
 
 
+def count_error(x, y, z, frequency, dt):
+    """Bound the exchange count mismatch for each reacting ion, including H and He.
+
+    Each charge equation uses the new population z for one reactant and
+    the last guess y for the other. The photon and energy budgets use
+    the same iterate for both. Evaluate each ion's outgoing frequency
+    at that iterate. Multiplying by dt |z-y| gives the count discrepancy
+    in units of the reference abundance of the ion's element.
+    """
+    dose = dt*frequency
+    population = jnp.maximum(y, z)
+    # A rapid cycle can process more than the initial inventory x.
+    # Use an absolute tolerance for negligible populations and counts.
+    scale = jnp.maximum(x, population*jnp.maximum(1., dose))
+    return jnp.max(dose*abs(z-y)/jnp.maximum(scale, 1.e-14), axis=1)
+
+
 def reactions(pair, number, at):
     """Rates from both ends of each reaction [s⁻¹] and total prompt erg/cm³/s."""
     ion = _coefficient(pair.up, at)

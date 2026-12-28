@@ -159,7 +159,7 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
         number = (population*net.weight)*rho[:, None]
         return exchange.reactions(net.exchange, number, at)
 
-    def iterate(incident, extra, count, memory=None):
+    def iterate(incident, extra, previous_ions, count, memory=None):
         rates = charge.photo(net, incident)
         if transient:
             # Freeze T and n_e during this short, implicit chemistry step.
@@ -190,7 +190,10 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
                      + ne[:, None]*charge.linear(net.alpha, at))
             error = jnp.maximum(error, jnp.max(change/scale))
             field = field._replace(lost=field.lost+volume*updated[2])
-            if not transient:
+            if transient:
+                mismatch = exchange.count_error(x, previous_ions, y, updated[0]+updated[1], dt)
+                error = jnp.maximum(error, jnp.max(mismatch))
+            else:
                 # In cool gas the partners can alternately gain and lose
                 # an electron. Accelerate only a slow equilibrium solve.
                 balance = charge.imbalance(net, y, ne, at, rates)
@@ -226,10 +229,10 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
         return y, field, error, updated, memory, count
 
     def repeat(previous):
-        _, light, _, extra, memory, count = previous
-        return iterate(memory[0] if predict else light.flux, extra, count+1, memory)
+        y, light, _, extra, memory, count = previous
+        return iterate(memory[0] if predict else light.flux, extra, y, count+1, memory)
 
-    first = iterate(flux, other(x, at0), 1)
+    first = iterate(flux, other(x, at0), x, 1)
     limit = 60 if transient else 1200
 
     def again(y):

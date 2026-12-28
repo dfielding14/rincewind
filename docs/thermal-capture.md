@@ -55,6 +55,10 @@ print(absorbed / emitted)
 
 Try removing the hydrogen opacity. The gas then gains 9.3 eV of heat per capture and every transported photon escapes. The [tests](../tests/test_cx_light.py) check these budgets with absorption, both directions of exchange and the diagnostics.
 
+A rare ion can supply a whole spectral line. With absorption off, try `ions=[1, 0, 1.-1.e-10, 0, 1.e-10]` and advance to $10^{10}$ s. Almost all the He²⁺ reacts. Count the new He⁺ ions, new protons and emitted photons. All three counts should agree.
+
+In NEI each reactant's exchange count must converge within `field_tol` times its available population or estimated count, whichever is larger. The minimum scale is $10^{-14}$ of the element's reference abundance. This check also applies without photon yields. With clouds, `cloud_trace` can relax the tolerance in low-mass streams.
+
 ## Limits
 
 - Reaction coefficients vary with temperature. Here the heat and spectrum per event are fixed. Test the yield at the relevant relative collision speeds. A line near a band edge can be assigned to the wrong group if its energy is uncertain.
