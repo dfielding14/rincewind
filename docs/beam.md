@@ -16,6 +16,8 @@ gas = Medium(clouds=clouds, implicit=True, layers=(.8, .2),
 
 The layer fractions run from center to surface. Use `exchange_depth=1.` for growth and stripping from the entire cloud, or set it to the last mass fraction to confine those two processes to the skin. Beam deposition always enters the last layer. Try the self-contained [wind test](../tests/test_beam.py) with synthetic rates before supplying atomic data.
 
+Cooling gas at the interface can photoionize both the target and distant clouds. To test the effect of moving this emission inside the cloud, vary [the location of the parcel light](parcel-cooling.md#where-are-the-photons-born). This option leaves the energy cost of the mechanical exchange and the placement of the beam's own cascade unchanged.
+
 ## How much cloud material can reach the surface?
 
 [Internal motions](cloud-internal.md) supply a one-dimensional velocity dispersion $s$ at each radius. The usual [interior exchange](cloud-interior.md) trades equal masses across each internal surface. Ions, grains, thermal enthalpy, turbulent energy and any evolving volume travel together. A current $G$ of gas in each direction supplies $G(X_{\rm in}-X_{\rm out})$ neutral H atoms per second to the outer layer, where $X$ is the H I inventory per gram. Transport can also deplete the core.

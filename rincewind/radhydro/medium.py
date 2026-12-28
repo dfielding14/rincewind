@@ -52,6 +52,8 @@ class Medium:
     sets the target fractional temperature change per reaction step.
     interface_light="path" integrates prompt emission along that path.
     True uses one mixed temperature and False omits prompt photons.
+    interface_sources gives the fraction emitted inside each cloud layer.
+    The remainder enters the ambient radiation field directly.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
     selective_capture resolves unequal gains in cloud mass and speed.
@@ -94,6 +96,7 @@ class Medium:
     wind_dust: float = 0.
     cloud_dust: float = 1.
     interface_light: bool | str = True
+    interface_sources: tuple | None = field(default=None, kw_only=True)
     implicit: bool = False
     cloud_trace: float = 0.
     scattering: bool = False
@@ -216,6 +219,15 @@ class Medium:
         if skin and (len(weights) < 2 or not np.isclose(weights[-1], depth, rtol=1.e-12, atol=0.)):
             raise ValueError("The outermost layer mass fraction must equal exchange_depth")
         object.__setattr__(self, "layers", tuple(weights))
+        if self.interface_sources is not None:
+            source = np.asarray(self.interface_sources, float)
+            if (not self.implicit or not self.interface_light or self.clouds is None
+                    or self.clouds.sectional or self.stripped is not None):
+                raise ValueError("Embedded light needs independent clouds and implicit radiation")
+            if (source.shape != weights.shape or not (source >= 0.).all()
+                    or source.sum() > 1.):
+                raise ValueError("Supply one nonnegative light fraction per layer totaling at most one")
+            object.__setattr__(self, "interface_sources", tuple(source))
         if self.internal is not None and self.internal.mixing and len(weights) < 2:
             raise ValueError("Internal mixing needs at least two cloud layers")
         if self.selective_capture is not None:
@@ -410,6 +422,7 @@ class Components(NamedTuple):
     beam_motion: jax.Array | None = None   # line speed and axial/transverse variances
     beam_rate: jax.Array | None = None     # mechanical and ion transfers by stream
     beam_total: jax.Array | None = None
+    interface_by_stream: jax.Array | None = None  # [stream, cell, band], photons/s
 
 
 def record(medium, **values):
@@ -572,6 +585,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), totals, 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
+    if model.interface_sources is not None:
+        extra = extra._replace(interface_by_stream=jnp.zeros((len(classes), n, bands)))
     if setup.interface_cx is not None:
         width = cx.LINES.start+len(setup.interface_cx.groups)
         extra = extra._replace(cx_growth=jnp.zeros((n, len(classes))),
@@ -679,6 +694,8 @@ def profile(p, model, g, s):
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
     fields.update(cloud_shape)
+    if s.medium.interface_by_stream is not None:
+        fields["interface_by_stream"] = s.medium.interface_by_stream
     if p.medium.grains is not None and p.medium.grains.area_optics is not None:
         fields["grain_area"] = grains.area
     if model.molecular is not None:

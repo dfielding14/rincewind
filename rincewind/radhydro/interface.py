@@ -290,6 +290,9 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         heat = jnp.zeros((len(U), 1+len(C)*n)).at[:, n::n].set(retained.T)
         heating = heating+heat
     light = jnp.zeros_like(extra.interface)
+    parents = extra.interface_by_stream
+    if parents is not None:
+        parents = jnp.zeros_like(parents)
     # Keep the last spectrum for sightlines even when feedback is off.
     if book.photons is not None:
         photons = book.photons
@@ -297,6 +300,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
             prompt, reserve = photons
             photons = prompt + jnp.where(cold[..., :1] > 0., 0., reserve)
         light = photons.sum(0)/dt
+        if parents is not None:
+            parents = photons/dt
     elif model.interface_light and p.curve is None and fields is not None:
         thermal = U.at[:, 2].add(-cascade.energy(extra.KL))
         rho, _, P, _ = gas.primitive_gas(g, thermal).T
@@ -306,7 +311,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
             _, Tc = cloud_skin.temperatures(C, skin, model.clouds.temperature)
         T, x, _, _ = _mixed(net, weights, P/rho, Tc, hot0, cold0, model.exchange_depth)
         photons = _cooling(p, T, P, x, spectrum=True)
-        light = (photons*(book.radiation/dt)[..., None]).sum(axis=0)
+        rates = photons*(book.radiation/dt)[..., None]
+        light = rates.sum(axis=0)
+        if parents is not None:
+            parents = rates
     extra = medium.record(extra, growth=book.grow, shedding=book.loss,
                           dissolved=book.remnant[..., 0],
                           splits=book.fragment, mergers=book.coagulate,
@@ -337,7 +345,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     extra = extra._replace(KL=extra.KL if KL is None else book.KL,
                            surface=extra.surface if surface is None else book.surface,
                            cold=cold, retained_mass=book.retained_mass,
-                           grains=material[:, ni:], interface=light)
+                           grains=material[:, ni:], interface=light, interface_by_stream=parents)
     lost = book.radiation.sum()+book.collision_loss.sum()
     if work is not None:
         after = after.at[:, 2].add(-work)
