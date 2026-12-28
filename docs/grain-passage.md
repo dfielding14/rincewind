@@ -1,0 +1,75 @@
+[Dust physics](dust.md) · [Cloud capture law](interface-law.md) · [Source](../rincewind/radhydro/grain_passage.py) · [Tests](../tests/test_grain_passage.py)
+
+# Dust returned by a cooling interface
+
+Gas can leave a cloud, mix with the wind, cool and return. Counting only net mass growth misses the thermal sputtering of grains in returning cloud gas. This distinction matters even when most of the original gas is cool at the time of observation, as [Hu & Gronke (2026)](https://arxiv.org/abs/2607.05524) show in cloud-crushing simulations.
+
+The wind already erodes grains at the temperature of each resolved phase. **Use this option only when a successful capture also passes through an unresolved hot layer.** Given a medium with dust and independent cloud streams, enable it with
+
+~~~python
+from dataclasses import replace
+from rincewind.cloud_laws import MixingParcel
+
+law = MixingParcel(cooling_path=True, deterministic=True)
+clouds = replace(medium.clouds, law=law)
+medium = replace(medium, clouds=clouds, capture_dust=True)
+~~~
+
+Supply this medium to a new `Wind`. Capture requires a finite isobaric cooling time. This parcel law assumes a fixed descent time and a constant escape probability per unit time. Alternatively use the [head and tail model](cloud-growth.md) with, for example, `CloudTail(cooling_fraction=.98)`. Enabling grain processing leaves the mixing law and its prompt radiation unchanged. A different depletion can affect subsequent rates.
+
+## Which grains participate?
+
+In a substep with hot capture $G$, cold stripping $L$, and initial and final cloud masses $M$ and $M'$, let $A=M'+\sqrt{M M'}$. The [transfer solver](../rincewind/cloud_sources.py) leaves $G'=GA/(A+L)$ of the hot donor and $M'-G'$ of the original cold donor in the cloud. Using the full gross $G$ here would process material stripped again during the same step.
+
+The capture clock assigns $r$ grams of resident gas per gram of hot gas, where
+
+$$
+r = \frac{f_\mathrm{mix}}{f_\mathrm{cool}}
+   \left(\frac{(P/\rho)_h}{(P/\rho)_c}\right)^{1/2}.
+$$
+
+Both temperatures in this ratio are thermal. Zero hot feed gives no erosion by capture. In `MixingParcel` the two feed rates determine this ratio. In `CloudTail`, the head loses material and the tail also collects it. **Applying the clock's trial composition to all the collected gas is an extra assumption.** The supply of resident gas from the head alone can be much lower.
+
+The operator samples grains in $G'$ and $r G'$, subject to two bounds. In one cooling time the sampled resident mass cannot exceed $M'-G'$, and the total sampled hot mass across all simultaneous passages cannot exceed the diffuse mass in that cell. If necessary, reduce both samples by the same factor, first per stream and then across the cell. Material outside these bounds transfers normally with no extra erosion.
+
+The operator processes each donor and each layer separately before combining the survivors. The cycled cold mass is capped at the available amount. The wind retries the step if the requested fraction exceeds the cloud step limit. Over many steps, the same grains can participate repeatedly. Histories are mixed within each size bin. Use the [size grid](dust-evolution.md) for a population with a range of exposure times.
+
+In the output of `wind.transfers(state)`, `dust_capture_processed` counts grain mass entering these passages and `dust_capture_eroded` counts the amount removed. Both are grams, with rows for the hot and resident donors and columns for graphite and silicate. Repeated exposure can make the first sum exceed the inventory. **Both erosion rows are already included in the cloud row of `dust_eroded`.** Gross exchanges in `dust_received` retain their usual meaning.
+
+## What does a passage cost?
+
+Use the same initial specific energy, final kinetic temperature and cooling table as the [capture clock](../rincewind/radhydro/capture.py). The initial energy includes any configured `slip_heat` and, in NEI mode, the actual donor ionization energy. The interior of the path uses collisional ionization equilibrium (CIE) at fixed gas abundances and pressure. For material $j$ the radius decrement is
+
+$$
+\Delta a_j = \int_{h_c}^{h_m}\frac{n_{\rm H}\,Y_j(T)}{\mathcal L(h)}\,dh.
+$$
+
+Here $h$ is specific enthalpy including any ionization contribution, $\mathcal L=-dh/dt$ is the positive cooling power per mass and $Y_j$ is the [default thermal erosion coefficient](dust-evolution.md) or the one selected in the mixture. If both rates scale with density, a completed passage is independent of pressure. The *probability* of completion still depends on pressure. Collisional de-excitation can break the cancellation.
+
+The carrier receives sputtered nuclei as neutral gas. Its mass, momentum, total energy and ionization potential are unchanged by this step. For a tail with `cooling_fraction` $p$, stop at $h_c+(1-p)(h_m-h_c)$, where the gas meets its capture criterion. The dynamical transfer solver removes $q$ in thermal enthalpy and relative kinetic energy per gram of captured hot material. If the trajectory costs more, stop earlier at $h_m-q/(1+r)$. This excludes turbulent dropout and losses of escaping parcels. It uses the transfer cost before any subsequent redistribution into heating or turbulent support. **Do not add the CIE energy drop to the radiated energy.**
+
+## A prescribed path
+
+For separate calculations `grain_passage.exposure` accepts a 1D temperature grid and arrays indexed by temperature along their last axis. For example, take a fully ionized gas with constant mean particle mass and a constant cooling coefficient per H nucleus pair.
+
+~~~python
+import numpy as np
+from rincewind import dust
+from rincewind.radhydro import grain_passage
+
+T = np.geomspace(1.e5, 3.e6, 121)                 # K
+nH = 1.e5 / T                                      # cm^-3
+h = 2.5 * 1.380649e-16 * T / (0.62 * 1.673e-24)   # erg/g
+power = nH * 1.e-22 / (1.4 * 1.673e-24)           # erg/g/s
+t, paid, da = grain_passage.exposure(
+    model, T, nH, h, power, h[-1], h[0], limit=1.e13)
+ions, grains = dust.erode(model, net, ions, grains, da)
+~~~
+
+`ions` and `grains` are the inventories supplied to this example. Outputs are seconds, erg/g and cm per size bin. Omit `limit` to require a completed path. A stalled or unsupported complete descent gives infinite elapsed time, zero release and zero decrement. A finite residence can include time spent at a stall. Samples of both power and erosion speed are linear in $h$. The code integrates that interpolant analytically and clips the final interval to the time available.
+
+## Limits
+
+* Processing a fraction of a cloud and returning it immediately is a first-order approximation in time. Check the results against a smaller step and finer grain grid. No material is stored in transit. Escape, breakup, entrainment and drift can interrupt a passage. An escaping donor gets no additional erosion here and evolves at its new resolved temperature.
+* The calculation requires a `CloudTail` or deterministic `MixingParcel` path and whole-cloud exchange. Surface-only transfer, sectional streams and a separate stripped-gas carrier are unsupported. A well-mixed returning parcel has one thermal history shared by all its layers.
+* Grain cooling of the layer and enriched gas cooling during a single passage are absent. Both can shorten hot passages substantially. The unmeasured hot-to-cold feed ratio often matters more than the numerical accuracy of the integral. This calculation does not calibrate that ratio or predict the number of excursions of individual grains.

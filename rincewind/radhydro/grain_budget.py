@@ -5,6 +5,7 @@ import jax.numpy as jnp
 
 ENTRIES = ("initial", "injected", "inner_inflow", "outer_inflow",
            "inner_outflow", "outer_outflow", "received", "accreted", "eroded")
+PASSAGE = ("capture_processed", "capture_eroded")
 
 
 def _materials(p, mass):
@@ -42,7 +43,7 @@ def transport(p, source, flux):
 def record(extra, *, phase=slice(None), **values):
     budget = extra.dust_budget
     for key, value in values.items():
-        budget = budget.at[ENTRIES.index(key), phase].add(value)
+        budget = budget.at[(ENTRIES+PASSAGE).index(key), phase].add(value)
     return extra._replace(dust_budget=budget)
 
 
@@ -59,7 +60,7 @@ def react(p, extra, before, after):
 
 def transfers(budget):
     """Include the totals and the contribution of each boundary."""
-    t = dict(zip(ENTRIES, budget))
+    t = dict(zip(ENTRIES+PASSAGE, budget))
     if t:
         for flow in ("inflow", "outflow"):
             t[flow] = t["inner_"+flow]+t["outer_"+flow]

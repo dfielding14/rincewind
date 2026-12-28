@@ -8,8 +8,8 @@ import jax.numpy as jnp
 from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import (buoyancy, capture, charge, coupling, events, gas, grain_budget, internal,
-               matter, medium, occupied, response, stress, stripped)
+from . import (buoyancy, capture, charge, coupling, events, gas, grain_budget,
+               grain_passage, internal, matter, medium, occupied, response, stress, stripped)
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -142,6 +142,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     track = None if p.medium.grains is None else partial(grain_budget.layers, p)
     emit = partial(_emit, p, opt) if model.interface_light == "path" else None
     stir = model.internal.incident if model.internal and model.internal.capture else None
+    erode = partial(grain_passage.erode, p, opt) if model.capture_dust and model.clouds.f_cool else None
     clouds, fields = model.clouds, partial(cooling_times, p, opt)
     transfer = 0.
     if model.stripped is not None:
@@ -185,9 +186,13 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
         cloud_density=density, volume_credit=gap, cell_volume=cell,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track,
-        retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False)
+        retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False, erode=erode)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
+    if book.passage is not None:
+        processed, lost = book.passage
+        extra = grain_budget.record(extra, capture_processed=processed, capture_eroded=lost)
+        extra = grain_budget.record(extra, phase=1, eroded=lost.sum(0))
     if extra.axial is not None:
         removed = book.grow.sum(0)/(U[:, 0]+.5*book.loss.sum(0))
         source = book.wake_energy.sum(0)*(1.-.5*removed)

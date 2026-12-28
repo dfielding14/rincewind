@@ -100,6 +100,7 @@ The initial stopping times are 67 and 115 kyr for graphite and silicate. Followi
 ## Rates, controls and checks
 
 - [Sputtering, accretion and conserved elemental budgets](dust-evolution.md)
+- [Thermal sputtering during cloud capture and repeated return](grain-passage.md)
 - [Default optical properties](dust-optics.md) and [published grain tables](dust-tables.md)
 - [Scattering, radiation pressure and tests for M82](dust-scattering.md)
 - [Photoelectric heating and collisional cooling](dust-thermal.md)
