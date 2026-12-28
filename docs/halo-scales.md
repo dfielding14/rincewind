@@ -97,7 +97,37 @@ $$
 
 If $a$ and the cooling coefficient stay roughly fixed, $\dot M\propto s M^{5/3} H^{2/3}$, $M_g/(f_b M)\propto s^{1/2} M^{2/3}H^{-1/3}$ and the halo crossing time scales as $s^{-1/2}/H$. Cooling depends strongly on temperature and composition. Recompute the loss and the sonic solution for quantitative comparisons. For example, at $10^{13}\,M_\odot$ and the other default inputs, the required gas mass is already $3.21 f_b M$.
 
-There is also an exact scaling at fixed $V$, composition, $s$ and $r_0/R$. Changing the redshift while holding $MH$ fixed rescales every length by $\ell=H_{\rm old}/H_{\rm new}$. Velocity and temperature at fixed $r/R$ are unchanged. Density and pressure scale as $1/\ell$, travel times and $\dot M$ as $\ell$ and gas mass as $\ell^2$. This follows from the equations with two-body radiative losses. A fixed external radiation background introduces an additional rate scale.
+## Separate the effect of the sky from the effect of gravity
+
+Compare halos at the **same circular speed**. Hold $MH$, composition,
+$R_s/R$ and $r_0/R$ fixed. Changing redshift then multiplies every length
+by $\ell=H_{\rm old}/H_{\rm new}$. At corresponding radii and times,
+temperature and velocity are unchanged. Density and pressure scale as
+$1/\ell$, travel times and $\dot M$ as $\ell$, and gas mass as $\ell^2$.
+Check the baryon budget again because the total halo mass scales only as $\ell$.
+
+The scaling also works when ions take time to react and the gas absorbs
+its own radiation. Two-body emission per unit volume scales as
+$1/\ell^2$. The path is $\ell$ times as long and the absorbing column is
+unchanged, so the intensity produced by the gas scales as $1/\ell$ even
+in opaque regions. Scale the incident sky in each frequency band by
+$1/\ell$ too. Reaction rates per ion now scale as $1/\ell$, and the
+gas spends $\ell$ times as long in each shell. **Ion fractions and ion
+columns agree** at equal $tV/R$ and impact parameter $b/R$.
+
+For example, compare $10^{12}\,M_\odot$ at $z=0$ with
+$3.30\times10^{11}\,M_\odot$ at $z=2$. Both have $V\simeq143$ km s⁻¹.
+First illuminate the smaller halo with $3.03$ times the low-redshift sky.
+Then repeat using the measured or modeled high-redshift sky. Any change
+between the two smaller halos comes from the radiation. The ratio
+$\ell\,\Gamma_{\rm new}/\Gamma_{\rm old}$ of photoionization exposures
+for each ion helps predict the response in transparent gas.
+
+This test assumes identical dimensionless gravity and ion populations
+at the start and in the supply. It applies to the isolated flow with
+two-body rates and fixed cross sections. A stellar source, evolving halo
+potential, or density-dependent line suppression can break the scaling.
+The [hydrogen test](../tests/test_halo_flow.py) runs both rescaled halos.
 
 ## Could the gas reach the sonic point?
 

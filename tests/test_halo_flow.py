@@ -63,6 +63,28 @@ class CoolingHalo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run(illuminated, b, other, out, (0., -1.))
 
+    def test_same_circular_speed_with_rescaled_background(self):
+        """Optical depths and ion histories are unchanged at equal r/R and tV/R."""
+        halo = Halo(1.e11)
+        scale = halo.hubble / Halo(halo.mass_msun, 2.).hubble
+        twin = Halo(halo.mass_msun * scale, 2.)
+        net = hydrogen()
+        sky = np.full_like(net.photon, 3.e4)
+
+        def evolve(h, background):
+            w, x, meta = build(h, net, .01, "both", cells=24, annuli=6,
+                               background=background)
+            x = w.advance(x, .05 * meta["rs"] / h.v200)
+            return snapshot(w, x, meta)
+
+        a, b = evolve(halo, sky), evolve(twin, sky / scale)
+        for key, power in dict(edge=1, time=1, mdot=1, density=-1, flux=-1,
+                               velocity=0, temperature=0, fractions=0,
+                               budget_photons=2).items():
+            with self.subTest(key=key):
+                assert_allclose(b[key] / scale**power, a[key], rtol=2.e-8)
+        self.assertGreater(a["budget_energy"][1], 0.)  # absorbed light
+
     def test_preilluminated(self):
         halo, net = Halo(1.e11), hydrogen()
         sky = np.ones_like(net.photon)*1.e5
