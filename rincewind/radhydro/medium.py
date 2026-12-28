@@ -38,6 +38,8 @@ class Medium:
     return along a CloudTail or deterministic MixingParcel path.
     capture_eddy_heat is the fraction of the captured diffuse eddy energy
     that thermalizes before the mixed gas starts to cool.
+    capture_nei > 0 evolves the donor ions along that path. The value
+    sets the target fractional temperature change per reaction step.
     interface_light="path" integrates prompt emission along that path.
     True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
@@ -75,6 +77,7 @@ class Medium:
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
     capture_eddy_heat: float = field(default=0., kw_only=True)
+    capture_nei: float = field(default=0., kw_only=True)
     capture_lines: bool = field(default=False, kw_only=True)
     selective_capture: SelectiveCapture | None = field(default=None, kw_only=True)
     capture_dust: bool = field(default=False, kw_only=True)
@@ -223,6 +226,15 @@ class Medium:
         if self.capture_eddy_heat and (self.turbulence is None or not capture.enabled(law) or
                                        getattr(law, "partial_cooling", False)):
             raise ValueError("capture_eddy_heat requires diffuse turbulence and a full cooling path")
+        if not 0. <= self.capture_nei <= .2:
+            raise ValueError("Use capture_nei between 0 and 0.2")
+        if self.capture_nei:
+            if not (isinstance(law, CloudTail) and self.clouds.f_cool and self.interface_light == "path"):
+                raise ValueError("capture_nei requires CloudTail growth and interface_light='path'")
+            if self.slip_heat != 1. or (self.turbulence is not None and self.capture_eddy_heat != 1.):
+                raise ValueError("capture_nei requires full heating by slip and captured eddies")
+            if self.molecular is not None or self.interface_cx or self.skin_heat or self.selective_capture:
+                raise ValueError("capture_nei excludes molecules, interface CX, skin_heat and selective capture")
         if not all(0. <= f <= 1. for f in (self.ambient_dust, self.wind_dust, self.cloud_dust)):
             raise ValueError("Seed dust fractions must be between zero and one")
 

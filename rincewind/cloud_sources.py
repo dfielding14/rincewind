@@ -303,6 +303,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     stir = geom.pop("stir", None)
     selective = geom.pop("selective", None)
     erode = geom.pop("erode", None)
+    react = geom.pop("react", None)
     cell = geom.pop("cell_volume", None)
     K = geom.get("cloud_K")
     original = geom.get("retained_mass")
@@ -453,7 +454,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     if skin is not None:
         # Both growth and stripping carry the step-mean skin enthalpy.
         dh, cmatter, hc, hot_donor, cold_donor = cloud_skin.exchange(skin, U, C, G, L, donors=True)
-        if erode is not None:
+        if erode is not None or react is not None:
             donors = cloud_skin.retained_donors(skin, C, G, L, hot_donor)
         C = C.at[..., 5:].set(cmatter)
     de = cstar*dp + (hc+phi-.5*cstar**2)*dm
@@ -476,14 +477,14 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         hot = jnp.concatenate((hot, -change), axis=-1)
 
     passage = None
-    if selective is not None or (erode is not None and skin is None):
+    if selective is not None or (skin is None and (erode is not None or react is not None)):
         # Some of the incoming hot material can be stripped during the
         # same step. Recover the two positive contributions in _transfer.
         mass = C[..., 0]
         ac = mass+jnp.sqrt(safe)*jnp.sqrt(jnp.maximum(mass, 0.))
         received = G*(ac/jnp.where(ac+L > 0., ac+L, 1.))
         donors = received, mass-received, hot_donor, c, 0.
-    if erode is not None and selective is None:
+    if erode is not None and selective is None and react is None:
         received, remaining, incoming, resident, core = donors
         new, passage, fraction = erode(mid, received, remaining, cost, incoming, resident,
                                        C[..., 5:], duration=dt*used, hot_mass=hm,
@@ -554,7 +555,10 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         ledger = ledger._replace(received=jnp.stack((shed.sum(axes), captured.sum(axes))))
     if stir is not None:
         ledger = ledger._replace(stirring=stir(mid, ledger))
-    if emit is not None:
+    if react is not None:
+        cold, ledger, fraction = react(mid, ledger, cold, donors, dt*used, hm)
+        peak = jnp.maximum(peak, fraction)
+    elif emit is not None:
         ledger = ledger._replace(photons=emit(mid, ledger))
     return U+hot, cold, ledger, jnp.max(peak), used
 
@@ -582,6 +586,8 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
         empty = empty._replace(stirring=z)
     if geom.get("selective") is not None:
         empty = empty._replace(capture_spread=z, capture_unsampled=z)
+    if geom.get("react") is not None:
+        empty = empty._replace(capture_unsampled=z)
     if geom.get("emit") is not None:
         empty = empty._replace(photons=geom["emit"](None, empty))
 
@@ -631,7 +637,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
                    skin=None, track=None, cloud_K=None, cloud_density=None, volume_credit=None,
                    cell_volume=None, retained_mass=None, emit=None, stir=None, binary=True,
-                   erode=None, selective=None):
+                   erode=None, selective=None, react=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -673,6 +679,9 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     Limits supply duration, diffuse mass, slip and any protected interior.
     Cost is the energy removed per captured hot mass. The callback
     returns the passive record, grain budgets and mass fraction cycled.
+    react(midpoint, ledger, cold, donors, duration, hot_mass) instead
+    updates the surviving ions, erosion, radiation and photons together.
+    It returns the new cold record, ledger and peak cycled fraction.
     With selective capture, supplied, remaining and after each have a
     leading cohort axis. Cost excludes kinetic energy kept by the cohorts.
     Donor entries refer to the streams present during exchange, which
@@ -718,6 +727,10 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
         if track is None or binary:
             raise ValueError("Grain passages need tracked streams and separate binary events")
         geom["erode"] = erode
+    if react is not None:
+        if selective is not None or binary or emit is None or U.shape[-1] < 5:
+            raise ValueError("Reacting capture needs emitting streams with separate population events")
+        geom["react"] = react
     if retained_mass is not None:
         R = jnp.asarray(retained_mass)
         if binary:

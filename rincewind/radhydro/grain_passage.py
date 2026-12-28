@@ -118,13 +118,22 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
     capture these arrays and the extensive record after have a leading
     cohort axis. The cooling path and time limit belong to the parent.
     """
-    m, net, cfg = p.medium.grains, p.plasma, opt.medium
+    cfg = opt.medium
     ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
     if cfg.internal is not None and cfg.internal.capture:
         cost = cost-cfg.internal.capture_work(s, slip, 1.)
     paid = (1.-cfg.skin_heat)*cost + capture.eddy_heat(cfg, s)
     shift = _returned(p, opt, s, paid/(1.+ratio))
     sampled, cycled, fraction = _pairs(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
+    donors = supplied, remaining, hot, cold, protected
+    new, passage = sputter(p, opt, donors, sampled, cycled, after, shift)
+    return new, passage, fraction
+
+
+def sputter(p, opt, donors, sampled, cycled, after, shift):
+    """Apply the paid exposure to both donors and return neutral atoms."""
+    m, net, cfg = p.medium.grains, p.plasma, opt.medium
+    supplied, remaining, hot, cold, protected = donors
     untouched = protected + (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
     before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))
     # The last layer field holds gas enthalpy. Preserve it. Only change
@@ -141,4 +150,4 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
     loss = jnp.maximum(loss, 0.).sum(axes)
     changed = (sampled > 0.) & jnp.any(shift > 0., -1)
     new = jnp.where(changed[..., None], new.reshape(after.shape), after)
-    return new, jnp.stack((exposed, loss)), fraction
+    return new, jnp.stack((exposed, loss))

@@ -91,6 +91,45 @@ Even with `CloudTail(cooling_fraction=.98)`, captured gas owes the full excess e
 
 This is a model of a cooling parcel. [Transport and shear dissipation](https://arxiv.org/abs/2211.01395) can shift emission into colder gas. [Delayed recombination and irradiation](https://arxiv.org/abs/2203.15814) can produce high ions even when the equilibrium temperature is low. Check hard photons against evolving charges.
 
+## Returning the cooled ions
+
+The equilibrium spectrum can miss photons from recombination of highly charged ions inherited from the hot gas. In the default wind these ions enter the cloud and can emit there. The following small wind evolves both donors' ions during capture and delivers the **resulting** charges to the cloud. It also uses the reacting gas to estimate the growth and stripping rates. All inputs are in cgs units.
+
+~~~python
+from rincewind import radhydro as rh
+from rincewind.cloud_laws import CloudTail
+from rincewind.clouds import Clouds
+
+net = rh.hydrogen([13.6, 54.4, 500.])     # photon band edges in eV
+clouds = Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(cooling_fraction=.98))
+medium = rh.Medium(clouds=clouds, slip_heat=1., interface_light="path",
+                   capture_nei=.04)
+w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=medium)
+s = w.initial(1., 1.e6, 5.e7, ions=[0., 1.],
+              clouds=rh.CloudSeed(1.e-25, temperature=1.e4))
+s = w.advance(s, 2.e8)
+b = w.transfers(s)
+print(b["growth"], b["capture_unsampled"])   # g
+print(s.medium.interface.sum(0))            # photons/s by band
+print(w.residuals(s)["energy"])             # erg
+~~~
+
+Set `capture_nei=0.` to use the equilibrium path. Positive values up to 0.2 specify the target fractional temperature change within a reaction step. Halve this value and the wind timestep separately to check convergence. The [tests](../tests/test_reacting_interface.py) include an analytic recombination count and an independent stiff integration.
+
+The reacting model assumes immediate thermalization of all the prompt energy, including the work of settling onto the cloud. Set `capture_eddy_heat=1.` when diffuse turbulence is present. Stirring of internal cloud motions is deducted first. For prompt mechanical loss $Q$ and hot gain $G$, the thermal enthalpy of one mixed gram starts at $h_c+fQ/G$. The return time measures loss of the requested fraction of **excess thermal enthalpy**. This permits an ionized parcel to return. Its binding energy remains part of the wind inventory. For the photons and final charges, integration continues to $h_c$ at the diffuse thermal pressure. The final kinetic temperature can differ from that of the cloud.
+
+Only material surviving the exchange can supply ions for this correction. As for [grain passages](grain-passage.md), the resident mass and the hot mass shared among streams limit the simultaneous throughput. Each receiving layer keeps its own elemental abundances. The net radiative loss is $Q-\Delta B$ where $\Delta B$ is the increase in the transferred ions' binding energy. The same charge populations produce the photons. Sputtered atoms enter the cloud as neutrals at the end of the passage. Their cooling during transit is omitted.
+
+Inspect `capture_unsampled` relative to `growth`. Mechanical energy associated with unsampled mass keeps the equilibrium spectrum. This includes hot gas shed again during the substep, inadequate donor supply and a corrected trajectory that misses the return criterion. A stall after satisfying the criterion also leaves some mechanical loss with the equilibrium spectrum. The mass counter excludes this residual heat. The model excludes molecular chemistry, interface charge exchange, selective capture and retained skin heat. It assumes a dark parcel with optically thin atomic cooling and omits direct grain cooling. Irradiation can prevent an otherwise successful return.
+
+The [integrator](../rincewind/radhydro/reacting.py) steps in electron exposure $D=\int n_e\,dt$. For the collisional rate matrix $A$ at the estimated midpoint, let $r_i=-DA_{ii}$ and $w_i=1/(2+r_i)$. Solve
+
+$$
+x'-x=DA\,\bar x,\qquad \bar x_i=w_ix_i+(1-w_i)x_i'.
+$$
+
+The explicit part leaves $2w_i x_i$ in stage $i$ and adds nonnegative transfers from its neighbors. The remaining tridiagonal implicit solve preserves positivity. The weights approach a midpoint rule for short steps. Using $D\bar x$ for the band emissivity and the atomic losses gives a consistent count of reaction photons. The thermal debit includes both the losses and the change in binding. In fully neutral gas, only neutral collisions can cool the mixture. The integration stops at a table edge, a stall or its step limit.
+
 ## When do collisions limit cooling?
 
 In a dense layer, a collision can remove an excitation before the ion emits a photon. To account for this in the return time and the fraction of heat radiated, supply [two- or three-level atoms](cold-lines.md#include-density-effects-during-evolution) and enable `capture_lines`. For an existing `Clouds` source with a `MixingParcel` law, use
