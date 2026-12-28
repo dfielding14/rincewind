@@ -1,4 +1,6 @@
-"""Bound the depth of a radiating layer without choosing a steady branch."""
+"""Bound the depth and mass of a radiating layer without choosing a branch."""
+
+from typing import NamedTuple
 
 import numpy as np
 
@@ -69,6 +71,67 @@ def _time(xp, a, b, left, right, increment, k, beta):
     return xp.where(usable, xp.maximum(turn, xp.minimum(Q, refined)), Q)
 
 
+class Inventory(NamedTuple):
+    """Maximum volume and donor mass per uptake on the supplied loss table."""
+
+    capacity: object    # inverse volume per uptake [g/cm³/s]
+    cloud_time: object  # resident cloud mass per uptake [s]
+    wind_time: object   # incoming wind mass per uptake [s]
+
+
+def _coordinates(xp, x, k, beta, left, entry, exit, eta):
+    """Greatest possible y below each enthalpy knot. See docs/layer-budget.md."""
+    a, b = x[..., :-1], x[..., 1:]
+    dx = b-a
+    k = k[..., None]
+    # (dx/dy)² = beta² - 4 k x + eta J(x). 'left' is J(a).
+    # entry + exit = J(b)-J(a), and the loss is linear in x.
+    slack = 16.*x.shape[-1]*xp.finfo(x.dtype).eps
+    large = eta[..., None]*(left+(2.*entry+exit)/3.)
+    mean = large+beta**2-2.*k*(a+b)
+    # Jensen's inequality gives a minimum passage time through each bin.
+    dt = dx/xp.sqrt(xp.maximum(slack, mean+slack*(1.+large)))
+    remaining = xp.cumsum(dt[..., ::-1], axis=-1)[..., ::-1]-dt
+    backward = 1.-remaining
+
+    # A lower bound on eta gives a maximum time to rise from the cold
+    # end. Bound the quadratic below by its chord or endpoint tangents.
+    low = 4.*k*(1.-k) - beta**2 + xp.maximum(1.-2.*k, 0.)**2
+    low = xp.maximum(0., low-slack)
+    def lower(x, integral):
+        return (1.-slack)*(beta**2+low*integral) - (1.+slack)*4.*k*x
+
+    first = lower(a, left)
+    last = lower(b, left+entry+exit)
+    middle = lower(.5*(a+b), left+xp.minimum(entry, .5*(entry+exit)))
+    root = xp.sqrt(xp.maximum(0., middle))
+    l = root+xp.sqrt(xp.maximum(0., first))
+    r = root+xp.sqrt(xp.maximum(0., last))
+    valid = (first >= 0.) & (last >= 0.) & (middle >= 0.) & (l*r > 0.)
+    dt = dx/xp.where(valid, l, 1.) + dx/xp.where(valid, r, 1.)
+    dt = xp.where(valid | (dx == 0.), dt, 1.)
+    forward = xp.cumsum(dt, axis=-1)
+    if beta == 0.:
+        # A return to the cold end requires at least sqrt(8(1-k)/k)
+        # in y. At high slip it may fit. Allow repeated crossings.
+        forward = xp.where(k >= 8./9.-slack, 1., forward)
+    return xp.clip(xp.minimum(forward, backward)+slack, 0., 1.)
+
+
+def inventory(energy, density, loss, cold, hot, slip, marker=0., beta=0., *, xp=np):
+    """Bound both donor masses [g] per incident uptake [g/s].
+
+    Use the same table and assumptions as capacity(). The wind
+    fraction goes from marker at the cloud edge to one at the wind.
+    Both density and loss interpolate linearly in total enthalpy.
+    Zero capacity means that no positive flux is certified. Both
+    times are then placeholders set to zero.
+    """
+    if density is None:
+        raise ValueError("Supply the density on the pressure curve")
+    return _bound(energy, loss, cold, hot, slip, beta, xp, density, marker)
+
+
 def capacity(energy, loss, cold, hot, slip, beta=0., *, xp=np):
     """Sufficient mass flux per area per unit maximum depth [g/cm³/s].
 
@@ -79,6 +142,10 @@ def capacity(energy, loss, cold, hot, slip, beta=0., *, xp=np):
     beta is the fraction of incident energy reaching the cloud.
     Zero means the table cannot certify a positive rate.
     """
+    return _bound(energy, loss, cold, hot, slip, beta, xp)
+
+
+def _bound(energy, loss, cold, hot, slip, beta, xp, density=None, marker=0.):
     if not 0. <= beta < 1.:
         raise ValueError("The fraction reaching the cloud must be in [0, 1)")
     h, power = xp.broadcast_arrays(xp.asarray(energy), xp.asarray(loss))
@@ -94,12 +161,12 @@ def capacity(energy, loss, cold, hot, slip, beta=0., *, xp=np):
     knots = xp.clip(h, cold[..., None], hot[..., None])
     x = (knots-cold[..., None])/A[..., None]
     dh = xp.where(span > 0., span, 1.)
-    def interpolate(edge):
+    def interpolate(edge, values):
         t = xp.clip((edge-h[..., :-1])/dh, 0., 1.)
-        return (1.-t)*power[..., :-1]+t*power[..., 1:]
+        return (1.-t)*values[..., :-1]+t*values[..., 1:]
 
-    first = interpolate(knots[..., :-1])
-    last = interpolate(knots[..., 1:])
+    first = interpolate(knots[..., :-1], power)
+    last = interpolate(knots[..., 1:], power)
     dx = xp.diff(x, axis=-1)
     pieces = dx*(first+last)
     integral = xp.cumsum(pieces, axis=-1)
@@ -110,4 +177,34 @@ def capacity(energy, loss, cold, hot, slip, beta=0., *, xp=np):
     right = left+dx*xp.minimum(2.*first, first+last)/unit
     eta = _time(xp, x[..., :-1], x[..., 1:], left, right, pieces/unit, k, beta)
     rate = 2.*total/(A*eta)
-    return xp.where(ok & xp.isfinite(rate) & (rate > 0.), rate, 0.)
+    ok = ok & xp.isfinite(rate) & (rate > 0.)
+    if density is None:
+        return xp.where(ok, rate, 0.)
+
+    # x(y) <= y-k y². For high slip the layer can heat above the wind.
+    peak = xp.where(k > .5, cold+.25*A/xp.maximum(k, .5), hot)
+    rho = xp.broadcast_arrays(power, xp.asarray(density))[1]
+    marker = xp.asarray(marker)
+    ok = ok & (peak <= h[..., -1]) & (marker >= 0.) & (marker <= 1.)
+    ok = ok & xp.all(xp.isfinite(rho) & (rho > 0.), axis=-1)
+    y = _coordinates(xp, x, k, beta, left, dx*first/unit, dx*last/unit,
+                     xp.where(ok, eta, 1.))
+
+    # Add each positive density drop until the last possible crossing of
+    # its upper knot. Ignoring any rises also covers irregular tables.
+    edge = interpolate(knots[..., 1:], rho)
+    drops = xp.maximum(0., interpolate(knots[..., :-1], rho)-edge)
+    end = xp.max(xp.where((knots[..., 1:] == hot[..., None]) & (dx > 0.), edge, 0.), axis=-1)
+    top = xp.max(xp.where(h >= hot[..., None], rho, 0.), axis=-1)
+    base = xp.maximum(end, top)
+
+    # Integrate 2(1-y) times the resident and incoming fractions exactly.
+    m = marker[..., None]
+    resident = (2./3.)*(1.-m)*y*(3.-3.*y+y*y)
+    incoming = y*(2.*m + y*(1.-2.*m-(2./3.)*(1.-m)*y))
+    cloud = (2./3.)*(1.-marker)*base+xp.sum(resident*drops, axis=-1)
+    wind = (1.+2.*marker)*base/3.+xp.sum(incoming*drops, axis=-1)
+    safe = xp.where(ok, rate, 1.)
+    ct, wt = cloud/safe, wind/safe
+    ok = ok & xp.isfinite(ct) & xp.isfinite(wt)
+    return Inventory(xp.where(ok, rate, 0.), xp.where(ok, ct, 0.), xp.where(ok, wt, 0.))

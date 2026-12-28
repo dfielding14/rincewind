@@ -401,6 +401,7 @@ class Local(NamedTuple):
     layer_drive: jax.Array | None = None    # fraction of interface heat in motions
     shock_variance: jax.Array | None = None # incoming normal stress / density
     face_variance: jax.Array | None = None  # participating cloud layer, one direction
+    layer_demand: jax.Array | None = None   # cloud, wind, open volume fractions per g/s
 
 
 def sphere_measure(C):
@@ -549,15 +550,17 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
         return s
     supplied = {} if fields is None else fields(s)
     allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold",
-               "inv_capture", "release", "capture_limit", "layer_drive", "shock_variance"}
+               "inv_capture", "release", "capture_limit", "layer_drive", "layer_demand", "shock_variance"}
     if set(supplied) - allowed:
         raise ValueError(f"Cloud fields must supply one or more of {sorted(allowed)}")
     checked = {}
     for key, value in supplied.items():
         mask = active
         groups = getattr(model.law, "n_paths", 1)
-        if key in ("inv_capture", "capture_limit", "layer_drive") and groups > 1:
+        if key in ("inv_capture", "capture_limit", "layer_drive", "layer_demand") and groups > 1:
             mask = jnp.broadcast_to(active, (groups, *M.shape))
+        if key == "layer_demand":
+            mask = jnp.broadcast_to(mask[..., None], (*mask.shape, 3))
         checked[key] = _checked(jnp.broadcast_to(value, mask.shape), mask)
     s = s._replace(**checked)
     if supply_rate is not None:
@@ -594,6 +597,8 @@ def _checked(value, mask, slip=None):
 def _rates(s, model, cooling):
     if (isinstance(model.mass, Sizes) and callable(model.law)
             and type(model.law) not in _registry("law").values()):
+        if s.layer_demand is not None:
+            raise ValueError("Layer inventories require joint evaluation of all cloud sizes")
         # User laws may depend on the injected mass and rate of each bin.
         def evaluate(i, m):
             row = s._replace(passive_hot=None)

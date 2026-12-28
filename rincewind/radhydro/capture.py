@@ -431,6 +431,18 @@ def fields(p, opt, s, *, hot_fraction=None):
     return fields
 
 
+def _demand(s, depth, budget):
+    """Fraction of the surface mass, wind mass and open volume per g/s."""
+    if s.hot_mass is None:
+        raise ValueError("Supply the diffuse mass to budget radiating layers")
+    cold = jnp.where(s.M > 0., depth*s.M, 1.)
+    hot = jnp.where(s.hot_mass > 0., s.hot_mass, 1.)
+    # rho is intrinsic. hot/rho is the volume open to the wind.
+    c = budget.capacity
+    volume = jnp.where(c > 0., s.rho/(hot*jnp.where(c > 0., c, 1.)), 0.)
+    return jnp.stack((budget.cloud_time/cold, budget.wind_time/hot, volume), axis=-1)
+
+
 def _fields(p, opt, s, blend, hot_fraction=None):
     clouds, grid = opt.medium.clouds, p.medium.capture
     law = clouds.law
@@ -442,12 +454,19 @@ def _fields(p, opt, s, blend, hot_fraction=None):
             return dict(inv_capture=inverse)
         radius = s.radius*jnp.cbrt(s.retained)
         cold = path_data[3]
+        fields = dict(inv_capture=inverse)
         if front is not None:
             slip = blend.speed_ratio*s.slip
             flux = entropy_drive.flux(drive, front, cold, slip, blend.hot, radius, inverse)
             loss = path_data[7]*front.density**2
-            capacity = layer_depth.capacity(front.energy, loss, cold, front.hot, slip,
-                                            opt.medium.skin_heat, xp=jnp)
+            if drive.inventory:
+                budget = layer_depth.inventory(front.energy, front.density, loss, cold, front.hot,
+                                               slip, blend.hot, opt.medium.skin_heat, xp=jnp)
+                capacity = budget.capacity
+                fields["layer_demand"] = _demand(s, opt.medium.exchange_depth, budget)
+            else:
+                capacity = layer_depth.capacity(front.energy, loss, cold, front.hot, slip,
+                                                opt.medium.skin_heat, xp=jnp)
             flux = jnp.minimum(flux, drive.width*radius*capacity)
             strength = jnp.where(front.ok, front.share, 0.)
         else:
@@ -459,7 +478,7 @@ def _fields(p, opt, s, blend, hot_fraction=None):
         # Gas must circulate through the real cloud even if the isobar
         # compresses the edge of the layer to a much higher density.
         flux = limit_circulation(flux, s.cold_pressure/s.temperature, s.face_variance, blend.hot)
-        return dict(inv_capture=inverse, capture_limit=flux/s.rho, layer_drive=strength)
+        return dict(fields, capture_limit=flux/s.rho, layer_drive=strength)
     T, supported, first, last, energy, rate = path_data[:6]
     escape = None
     if hot_fraction is None and getattr(law, "partial_cooling", False):

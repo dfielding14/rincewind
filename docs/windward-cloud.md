@@ -81,7 +81,9 @@ for name in ("uptake", "power"):
 
 Compare the whole surface at ambient pressure, the current round heads, and upper bounds for any arrangement of slopes. The units are g/s of wind captured and erg/s of mechanical power available to the layers before circulation, cooling and heating of the cloud. The power includes the incident slip energy and the net thermal and turbulent enthalpy. It excludes atomic binding, additional dissipated eddies and any radiation powered by the existing cloud. Growing the area, changing the wind or evolving to a later time changes the bound.
 
-Let $j_0$ be the capture per unit area of path 0. Keep the area $A$, the silhouette $a$ and the local donors fixed. Assume that sheltered gas still receives $j_0$ and each incident ray hits only once. For any flux $j(\mu)$ on a supersonic patch,
+With [`EntropyDrive(inventory=True)`](layer-budget.md), the current uptake and power include the restriction on combined layer inventories. The ambient and maximum estimates omit it. Changing the face can free up material for other patches.
+
+Let $j_0$ be the capture per unit area of path 0 before this restriction. Keep the area $A$, the silhouette $a$ and the local donors fixed. Assume that sheltered gas still receives at most $j_0$ and each incident ray hits only once. For any flux $j(\mu)$ on a supersonic patch,
 $$
 \dot m\le A j_0+a\sup_{\mu_0\le\mu\le1}
              \frac{[j(\mu)-j_0]_+}{\mu} .
