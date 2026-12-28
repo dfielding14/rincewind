@@ -16,9 +16,9 @@ from . import _shear, _shear_limits
 class Layer:
     """A quadrature ordered by wind fraction, from the cloud to the wind.
 
-    'light' gives fractions of the total bolometric power. Multiply 'mass'
+    'light' gives radiated fractions of the incident power. Multiply 'mass'
     and 'volume' by the rate of mass capture to get the amount in each
-    interval. 'available' is the energy lost per unit captured mass.
+    interval. 'available' is the incident energy per unit captured mass.
     """
 
     fraction: np.ndarray
@@ -33,6 +33,7 @@ class Layer:
     hot_density: float
     wind_ratio: float     # light-weighted mean of Y/(1-Y)
     temperature: np.ndarray | None = None   # kelvin when called from radhydro
+    to_cloud: float = 0.   # fraction of incident power conducted into the cloud
 
     @property
     def wind_time(self):
@@ -55,7 +56,7 @@ class Layer:
         return self.speed(diffusivity) * self.hot_density * self.volume.sum()
 
 
-def _prepare(enthalpy, density, loss, cold, hot, slip, exponent):
+def _prepare(enthalpy, density, loss, cold, hot, slip, exponent, to_cloud=0.):
     cold, hot, slip, exponent = map(float, (cold, hot, slip, exponent))
     h = np.asarray(enthalpy, float)
     rho = np.broadcast_to(np.asarray(density, float), h.shape)
@@ -79,19 +80,24 @@ def _prepare(enthalpy, density, loss, cold, hot, slip, exponent):
     hot_density = np.interp(hot, h, rho)
     g = (rho / hot_density)**(1. - exponent)
     rate = np.interp(edge, h, q * g)
-    if not np.all(np.isfinite(rate)) or rate[0] <= 0.:
+    if not np.all(np.isfinite(rate)):
+        raise ValueError("Supply finite weighted losses")
+    if to_cloud == 0. and rate[0] <= 0.:
         raise ValueError("The insulated surface requires a positive one-sided loss")
-    curve = _shear.Curve((edge - cold)/available, rate, k, (hot - cold)/available)
+    curve = _shear.Curve((edge - cold)/available, rate, k, (hot - cold)/available, to_cloud)
     thin = hot_density * available / (2. * curve.normal)
     return h, rho, g, curve, available, thin, hot_density
 
 
-def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
+def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.):
     """Estimate steady fronts joining two gases at the same pressure.
 
     Supply an increasing table of specific enthalpy, density and net
     radiated power per volume. 'cold' and 'hot' are specific enthalpies.
     'slip' is the relative tangential velocity. Use consistent units.
+    'to_cloud' is the fraction of incident power conducted into the
+    cloud. The default insulates the cloud. The weights in 'light' add
+    up to 1 - to_cloud, even on a path with a temperature reversal.
 
     The thermal, momentum and material diffusivities are all
     D = D0 * (rho_hot / density)**exponent * (1 - wind_fraction)**2.
@@ -101,8 +107,11 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
     Returns a tuple. A rising profile comes first when one exists.
     The search for temperature reversals can miss closely spaced branches.
     """
+    to_cloud = float(to_cloud)
+    if not 0. <= to_cloud < 1.:
+        raise ValueError("Choose to_cloud in [0, 1)")
     h, rho, g, curve, available, thin, hot_density = _prepare(
-        enthalpy, density, loss, cold, hot, slip, exponent)
+        enthalpy, density, loss, cold, hot, slip, exponent, to_cloud)
     k, cold = curve.k, float(cold)
 
     profiles = []
@@ -110,8 +119,8 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
         y, e, intensity, dy = _shear.sample(x, power, gradient, length)
         light = intensity * (1. - y)
         r = dy @ (intensity * y)
-        moment = 4.*k*(1.-k) + (1. - 2.*k + r)**2
-        if not (abs(dy @ light - 1.) < 2.e-8 and np.min(dy * light) >= -1.e-12
+        moment = 4.*k*(1.-k) - to_cloud**2 + (1. - 2.*k + r)**2
+        if not (abs(dy @ light / (1.-to_cloud) - 1.) < 2.e-8 and np.min(dy * light) >= -1.e-12
                 and abs(moment - ratio) < 2.e-7 * (1. + ratio)):
             raise ValueError("Could not close the energy budget along this path")
         enthalpies = cold + available * e
@@ -119,8 +128,9 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
         volume = time / hot_density * (1. - y) * dy * np.interp(enthalpies, h, g)
         mass = volume * np.interp(enthalpies, h, rho)
         maximum = cold + available * x.max()
-        profiles.append(Layer(y, enthalpies, dy*light, mass, volume, available,
-                              maximum, time, thin, hot_density, r))
+        thin_time = thin * (1.-to_cloud)*(1.+to_cloud)
+        profiles.append(Layer(y, enthalpies, dy*light, mass, volume, available, maximum,
+                              time, thin_time, hot_density, r/(1.-to_cloud), to_cloud=to_cloud))
     if not profiles:
         raise ValueError("No resolved steady path between the cloud and wind")
     return tuple(profiles)

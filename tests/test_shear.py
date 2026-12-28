@@ -9,6 +9,46 @@ from rincewind.shear import layers, limits
 
 
 class ShearLayers(unittest.TestCase):
+    def test_heat_into_cloud(self):
+        # Constant loss with both rising and turning profiles.
+        for k in (0., .35, .92):
+            for b in (.001, .17, .77):
+                gap = 1.-k
+                front, = layers([0., 1.], 1., 1., cold=0., hot=gap,
+                                 slip=np.sqrt(2.*k), to_cloud=b)
+                y = front.fraction
+                assert_allclose(front.enthalpy, b*y+(gap-b)*y*y)
+                assert_allclose(front.time, 2.*(1.-b))
+                assert_allclose(front.light.sum()+front.to_cloud, 1.)
+                assert_allclose(front.wind_ratio, 1.)
+                assert_allclose(front.thin_time, (1.-b*b)/(2.*gap))
+
+    def test_cloud_in_thermal_balance(self):
+        # Loss vanishes at the cold edge. A nonzero flux can still
+        # depart from it, with e'' = w² e in this example.
+        for w in (2., 8.):
+            b = w / np.sinh(w)
+            front, = layers([0., 1.], 1., [0., w*w], cold=0., hot=1.,
+                             slip=0., to_cloud=b)
+            assert_allclose(front.enthalpy, np.sinh(w*front.fraction)/np.sinh(w))
+            assert_allclose(front.time, 1.)
+            assert_allclose(front.light.sum(), 1.-b)
+        for b in (-.1, 1., np.nan):
+            with self.assertRaisesRegex(ValueError, "to_cloud"):
+                layers([0., 1.], 1., 1., cold=0., hot=1., slip=0., to_cloud=b)
+
+    def test_minimum_heat_to_cross_a_gap(self):
+        data = ([0., .1, .8], 1., [0., 0., 5.])
+        cfg = dict(cold=0., hot=.8, slip=np.sqrt(.4))
+        with self.assertRaisesRegex(ValueError, "gap"):
+            layers(*data, **cfg, to_cloud=.2)
+        front, = layers(*data, **cfg, to_cloud=.4)
+        gap = front.enthalpy < .1
+        y = front.fraction[gap]
+        assert_allclose(front.enthalpy[gap], .4*y - .2*y*y)
+        assert_allclose(front.light[gap], 0.)
+        assert_allclose(front.light.sum(), .6)
+
     def test_constant_loss(self):
         front, = layers([1., 4.], 1., 2., cold=np.float32(1.),
                         hot=np.float32(4.), slip=np.float32(2.))

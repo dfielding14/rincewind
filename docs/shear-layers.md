@@ -105,6 +105,26 @@ A negative slope means the layer peaked above $h_h$. The thin estimate works whe
 
 Try changing the `CloudSeed` temperature to 11,800 K. Path 0 at the rim now gives three profiles with $r=0.748$, $0.240$ and $0.058$. Here $2k-1=0.494$, so the last two turn over. The first two widths agree to one part in a million, yet their wind masses differ by a factor of 4.3. All three widths are still comparable to the head radius.
 
+## What if the surface absorbs some heat?
+
+Pass `to_cloud=0.03` to `shear.layers` or `rh.shear_layers` to conduct 3% of the incident power into the cloud. In each solution `front.light.sum() + front.to_cloud` is 1. Multiply either by `G * front.available` to get the power in erg/s. This changes the temperature profile. Simply reducing the normalization of the original spectrum can miss the effect.
+
+For heat fraction $\beta$, $h'(0)=A\beta$. Add $A^2\beta^2$ to the first integral above. In particular a steady front with time $\tau$ requires
+$$
+\beta^2 \ \ge\ \max_{0\le e\le 1-k}
+ \left[4ke-\frac{2\tau}{\rho_h A^2}\int_{h_c}^{h_c+Ae}g(h)\mathcal L(h)\,dh\right].
+$$
+
+A positive right-hand side rules out an insulated cloud at that rate. If losses vanish all the way up to $h=h_b$, the boundary flux per unit incident mass must exceed $|w|\sqrt{2(h_b-h_c)}$ to cross the gap. The code needs positive integrated loss between cloud and wind. When $\beta>0$ the loss can vanish at the surface.
+
+With $r=$ `front.wind_ratio` and $q=(1-\beta)r$, the wind slope becomes $h'(1)/A=1-2k+q$ and
+$$
+\frac{\tau}{\tau_{\rm thin}(\beta)}
+ = 1+\frac{2(1-2k)q+q^2}{1-\beta^2},\qquad
+\tau_{\rm thin}(\beta)=(1-\beta^2)\tau_{\rm thin}(0).
+$$
+Use `front.cloud_time`, `wind_time` and `volume` on each solution. The [fast tests of material supply](layer-limits.md) and the stability criterion below assume $\beta=0$.
+
 ## Can a temperature disturbance grow?
 
 If $1-2k+r<0$, the temperature has passed through a maximum. **That layer has a growing thermal mode if the cloud maintains its temperature and wind capture rate.** This result is for the isobaric model above. Compare the growth time with the cloud age. The sign alone gives no estimate of the rate. An insulated cloud whose temperature can change has a different response.
