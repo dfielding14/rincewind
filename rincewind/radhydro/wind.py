@@ -662,6 +662,7 @@ class Wind:
                 for key in ("beam_reserve", "beam_column", "beam_motion", "beam_rate", "beam_total"):
                     optional[key] = model.beam
                 optional["h2_rate"] = optional["h2_total"] = model.molecular
+                optional["interface_by_stream"] = model.interface_sources
                 optional["opening"] = model.breakup
                 optional["separation_work"] = model.breakup.binding if model.breakup else None
                 optional["compression_bias"] = model.response if model.displacement else None

@@ -60,6 +60,12 @@ def exposure(weights, volume, diameter, paths, area, photons):
     return matter.flatten(eta), matter.flatten(own)
 
 
+def embedded(fractions, volume, photons):
+    """Move selected prompt photons inside the surviving layers of their own stream."""
+    fraction = jnp.where(volume > 0., jnp.asarray(fractions), 0.)
+    return matter.flatten(fraction[..., None]*photons[:, :, None, :])
+
+
 def sources(p, opt, g, a, extra, fixed, y, ne, at):
     """True absorption and escaped emissivity of the shell ensemble."""
     grain, volume, diameter, paths, scatter = fixed
@@ -107,6 +113,17 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
         interface = groups.split(interface)
         if screen is not None:
             screen = screen[..., groups.parent]
+    # The photon ledger already counts the full prompt spectrum in field().
+    # Only the location of emission changes. The gas paid for the photons
+    # through its mixing loss in the preceding mechanical step.
+    intrinsic = emitted
+    if opt.self_light and extra.interface_by_stream is not None:
+        parents = extra.interface_by_stream
+        if groups is not None:
+            parents = groups.split(parents)
+        inside = embedded(opt.medium.interface_sources, volume, parents)
+        emitted = emitted.at[:, 1:].add(inside)
+        interface = jnp.maximum(0., interface-inside.sum(1))
     extinction = area if scatter is None else area+scatter
     eta, own = jnp.ones_like(area), jnp.zeros_like(area)
     if opt.medium.clouds is not None:
@@ -117,7 +134,7 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     k = (eta*extinction).sum(1)/g.volume[:, None]
     opacity = k if screen is None else k+screen
     wind = (eta*emitted).sum(1) + (interface if opt.self_light else 0.)
-    return Sources(lost, emitted, area, eta, own, opacity, wind, line_dust)
+    return Sources(lost, intrinsic, area, eta, own, opacity, wind, line_dust)
 
 
 def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, incident=None):

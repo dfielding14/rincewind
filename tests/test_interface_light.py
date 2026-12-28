@@ -1,6 +1,8 @@
 """A cooling layer partitions its prompt loss among photon bands."""
 
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
@@ -16,6 +18,64 @@ from rincewind.clouds import Clouds, Sizes
 from rincewind.radhydro import (CloudSeed, Displacement, Medium, StrippedGas, Wind,
                                capture, hydrogen, interface)
 from rincewind.radiation.atoms import K_B
+
+
+class EmbeddedLight(unittest.TestCase):
+    def test_empty_stream_and_fractions(self):
+        from rincewind.radhydro.irradiance import embedded
+
+        volume = np.array([[[3., 1.]], [[0., 0.]]])
+        photons = np.array([[[4.]], [[10.]]])
+        assert_allclose(embedded((.5, .25), volume, photons)[0, :, 0], [2., 1., 0., 0.])
+        assert_allclose(embedded((0., 0.), volume, photons), 0.)
+        clouds = Clouds(0., 0., 1.e28, 1.e12)
+        model = Medium(clouds=clouds, layers=2, implicit=True)
+        for values in ([.4, .8], [1.], [-1., 0.], [np.nan, 1.], [0., np.inf]):
+            with self.assertRaises(ValueError):
+                replace(model, interface_sources=values)
+        with self.assertRaises(ValueError):
+            replace(model, implicit=False, interface_sources=(1., 0.))
+
+    def test_energy_and_return_to_parent(self):
+        from rincewind.radhydro import charge, irradiance, matter
+
+        net = hydrogen([13.6, 55., 500.])
+        net.bands[:] = net.power[..., None]*np.array([.3, .1])/net.photon
+        sizes = Sizes((1.e28, 1.e30), (.5, .5))
+        clouds = Clouds(0., 0., sizes, 8.e11, law=MixingParcel(partial_cooling=True))
+        model = Medium(clouds=clouds, layers=2, implicit=True, slip_heat=1.,
+                       interface_light="path", interface_sources=(.5, .25))
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model, self_light=True)
+        s = w.initial(1., 1.e6, 1.e7, ions=[0., 1.], clouds=CloudSeed(1.e-25, temperature=1.e4))
+        end = w.advance(s, 1.e7)
+        light = w.phases(end)["interface_by_stream"]
+        self.assertGreater(light.sum(), 0.)
+        assert_allclose(light.sum(0), end.medium.interface, rtol=1.e-13)
+        with TemporaryDirectory() as directory:
+            file = Path(directory)/"light.npz"
+            w.save(end, file)
+            assert_allclose(w.resume(file).medium.interface_by_stream, light)
+        err = w.residuals(end)
+        assert_allclose(err["energy"]/s.initial[2], 0., atol=1.e-12)
+        assert_allclose(err["photons"]/(1.+end.photons.sum(0)), 0., atol=1.e-12)
+
+        # Isolate the embedding step at fixed opacity and ionic populations.
+        g = w.grid(end)
+        a = matter.phases(g, end.U, end.ions, end.medium, model.layers)
+        x = matter.fractions(net, a)
+        ne, T = matter.thermal(net, a, x)
+        fixed = irradiance.optics(w.inputs, model, a, end.medium)
+        args = fixed, x.reshape(-1, len(net.weight)), ne.ravel(), charge.interval(net.logT, T.ravel())
+
+        def source(extra):
+            return irradiance.sources(w.inputs, w.options, g, a, extra, *args)
+
+        inside = source(end.medium)
+        outside = source(end.medium._replace(interface_by_stream=None))
+        absorbed = (inside.area*(inside.own-outside.own)).sum(1)
+        self.assertGreater(absorbed.sum(), 0.)
+        assert_allclose(inside.wind+absorbed, outside.wind, rtol=1.e-12)
+        assert_allclose(inside.lost, outside.lost, rtol=1.e-12)
 
 
 class PromptSpectra(unittest.TestCase):

@@ -97,6 +97,23 @@ This is a model of a cooling parcel. [Transport and shear dissipation](https://a
 
 Compare a growing cloud to a [thin radiating front](thin-front.md) with the same launch and stirring. It uses a different time for uptake and a different distribution of the radiated energy.
 
+## Where are the photons born?
+
+The default emits all the mixing light directly into the wind. It can then irradiate other clouds. Some cooling gas could lie in folds or channels inside its parent cloud. Would absorption there protect the exposed surfaces elsewhere? Try
+
+~~~python
+medium = rh.Medium(clouds=source, implicit=True, layers=(.8, .2),
+                   interface_light="path", interface_sources=(0., .5))
+~~~
+
+Half the light is now emitted isotropically and uniformly throughout the outer layer of each stream's own clouds. The rest enters the surrounding wind directly. Try `(1., 0.)` for a deeply embedded source. Neither choice resolves a fold or predicts its depth. The fractions give **locations of emission**. The opacity of each layer determines how many photons reach the ambient gas.
+
+Supply one nonnegative fraction per layer, from the center out, with sum at most one. This prescription needs independent cloud streams and implicit radiation. It also works with the single-temperature spectrum. If the parent vanishes, its photons enter the wind directly. To include absorption and re-emission during evolution, use time-dependent ionization (`mode="nei"`) and `self_light=True` on the wind. Diagnostic band sightlines include the placement even if self-irradiation is disabled.
+
+The exchange pays the full radiative loss once. [Transfer](../rincewind/radhydro/irradiance.py) counts each band photon once, divides it between escape and local absorption, and uses the latter in the ordinary grain and ion reactions. The ensuing gas emission follows the supplied rate tables. This option adds no recombination spectrum to those tables. It changes neither the directly emitted charge-exchange cascades nor the prescribed cooling history of an individual unresolved parcel.
+
+With placement enabled, `w.phases(s)["interface_by_stream"]` gives the intrinsic photon rate in s⁻¹ by stream, mesh cell and band. Its sum over streams is `s.medium.interface`. To project an individual line, account for attenuation from its specified source layer as well as through the rest of the wind. See the [two-stream example and budget tests](../tests/test_interface_light.py).
+
 ## Returning the cooled ions
 
 The equilibrium spectrum can miss photons from recombination of highly charged ions inherited from the hot gas. In the default wind these ions enter the cloud and can emit there. The following small wind evolves both donors' ions during capture and delivers the **resulting** charges to the cloud. It also uses the reacting gas to estimate the growth and stripping rates. All inputs are in cgs units.
