@@ -395,8 +395,6 @@ def setup(model, net, radius, g, curve):
             raise ValueError("Use dust.Collisions with cloud streams")
         if grains is None or grains.edges is None:
             raise ValueError("Grain collisions require dust.mixture(..., mixing=True)")
-        if grains.area_optics is not None:
-            raise ValueError("Grain collisions cannot yet transport grain area")
         if model.grain_collisions.plasma and model.internal is not None:
             yield_table = model.grain_collisions.photo_yield*plasma_drag.table(grains)
     surface = None if model.interface_cx is None else cx.setup(model.interface_cx, net)
