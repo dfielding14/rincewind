@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import _shear, _shear_limits
+from . import _shear, _shear_limits, _shear_stability
 from ._shear_react import react
 
 
@@ -35,6 +35,7 @@ class Layer:
     wind_ratio: float     # light-weighted mean of Y/(1-Y)
     temperature: np.ndarray | None = None   # kelvin when called from radhydro
     to_cloud: float = 0.   # fraction of incident power conducted into the cloud
+    stability: _shear_stability.Stability | None = None
 
     @property
     def wind_time(self):
@@ -90,7 +91,8 @@ def _prepare(enthalpy, density, loss, cold, hot, slip, exponent, to_cloud=0.):
     return h, rho, g, curve, available, thin, hot_density
 
 
-def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0., refine=0):
+def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.,
+           refine=0, stability=False):
     """Estimate steady fronts joining two gases at the same pressure.
 
     Supply an increasing table of specific enthalpy, density and net
@@ -109,6 +111,7 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.
     The search for temperature reversals can miss closely spaced branches.
     Set refine to 1, 2, 4, ... to sample each solution more densely,
     especially near the two ends, before transporting reacting species.
+    stability=True also tests for growing real modes at fixed uptake.
     """
     to_cloud = float(to_cloud)
     if not 0. <= to_cloud < 1.:
@@ -134,8 +137,13 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.
         mass = volume * np.interp(enthalpies, h, rho)
         maximum = cold + available * x.max()
         thin_time = thin * (1.-to_cloud)*(1.+to_cloud)
+        modes = None
+        if stability:
+            decreasing = _shear_stability.decreasing(h, rho, g, cold, maximum)
+            modes = _shear_stability.response(curve, ratio, x, power, gradient, length, decreasing)
         profiles.append(Layer(y, enthalpies, dy*light, mass, volume, available, maximum,
-                              time, thin_time, hot_density, r/(1.-to_cloud), to_cloud=to_cloud))
+                              time, thin_time, hot_density, r/(1.-to_cloud),
+                              to_cloud=to_cloud, stability=modes))
     if not profiles:
         raise ValueError("No resolved steady path between the cloud and wind")
     return tuple(profiles)
