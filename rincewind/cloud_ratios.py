@@ -124,7 +124,7 @@ def hot_fraction(s, clouds):
     return blends(s, clouds).hot
 
 
-def _gauss(x, mass, n):
+def _gauss(x, mass, n, ratios):
     """Gaussian quadrature for a discrete distribution of compositions."""
     # Orthonormalize the polynomials 1, x, ... in the mass measure.
     # Rescale x for narrowly spaced or very small input fractions.
@@ -142,6 +142,12 @@ def _gauss(x, mass, n):
             raise ValueError("Too few distinct mixture compositions")
         basis[k] = v/norm
         v = y*basis[k]
+        if 0 < k <= len(ratios):
+            # Multiplying by y/d(x) adds a pole outside the speed
+            # interval. Keep 1 and y themselves in the subspace.
+            hot, cold = ratios[k-1]
+            d = hot*x + cold*(1.-x)
+            v *= (hot*x.max() + cold*(1.-x.max()))/d
     # The projected multiplication operator gives nodes and weights.
     nodes, vectors = np.linalg.eigh((basis*y) @ basis.T)
     return x.min()+span*np.clip(nodes, 0., 1.), vectors[0]**2
@@ -214,15 +220,19 @@ class MixingRatios:
     def compress(self, groups, *, hot_fraction):
         """Represent many mixtures with a few velocities at birth.
 
-        At the specified mean wind fraction, preserve mass-weighted
-        moments of the wind fraction through degree 2*groups-1. In
-        particular, two or more streams preserve the spread in speed.
-        Both donor masses remain exact at every mean wind fraction.
+        For one mean wind fraction, preserve the first 2*groups-1
+        mass-weighted speed moments there. A sequence of up to groups-1
+        fractions preserves the variance at each one. Both donor
+        masses remain exact at every mean wind fraction.
         """
         if not isinstance(groups, int) or not 1 <= groups <= len(self.hot):
             raise ValueError("Choose a positive number of groups up to the input count")
-        if not 0. < hot_fraction < 1.:
-            raise ValueError("Use a wind mass fraction strictly between zero and one")
+        fractions = np.atleast_1d(np.asarray(hot_fraction, float))
+        if fractions.ndim != 1 or not 1 <= len(fractions) <= max(1, groups-1):
+            raise ValueError("Use one wind fraction or at most groups-1 fractions")
+        if not np.all((fractions > 0.) & (fractions < 1.)):
+            raise ValueError("Use wind mass fractions strictly between zero and one")
+        hot_fraction = fractions[0]
         if groups == len(self.hot):
             return self
         if groups == 1:
@@ -233,7 +243,9 @@ class MixingRatios:
         # Work with the less abundant donor to avoid subtracting its
         # small mean fraction from one.
         x = (hot if hot_fraction <= .5 else cold)/mass
-        nodes, weights = _gauss(x, mass, groups)
+        other = fractions[1:]
+        d = np.column_stack((other*(1.-hot_fraction), hot_fraction*(1.-other)))
+        nodes, weights = _gauss(x, mass, groups, d if hot_fraction <= .5 else d[:, ::-1])
         h, c = weights*nodes, weights*(1.-nodes)
         if hot_fraction > .5:
             h, c = c[::-1], h[::-1]
