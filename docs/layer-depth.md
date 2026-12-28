@@ -48,7 +48,7 @@ $$
 Omit rising solutions if the unforced trajectory reaches $H$ before the end. Use the best of the three bounds and allow at least $1-\beta^2$ for turns. Call the result $Q$.
 
 On each thermal interval $[a,b]$, bound $J$ below by the shallower of its chord and the tangent at $a$. The resulting ratios of linear functions take their extrema at the ends. Across a bin containing $d$, the exact integral also satisfies
-$J(x)\ge [J(b)-J(a)](x-a)^2/(b-a)^2$. Hence $(x-d)/J(x)\le(b-a)^2/[4(d-a)(J(b)-J(a))]$ there. This can give a finite bound even if there is no cooling at the cold end of the bin.
+$J(x)\ge [J(b)-J(a)]\,(x-a)^2/(b-a)^2$. Hence $(x-d)/J(x)\le(b-a)^2/[4(d-a)(J(b)-J(a))]$ there. This can give a finite bound even if there is no cooling at the cold end of the bin.
 
 ## A tighter limit using one integration
 

@@ -96,3 +96,28 @@ $$
 $$
 
 The two terms follow from the area of the capsule and the [pressure integrated over its projected face](windward-cloud.md#pressure-and-heat). A bound above one is inconclusive. Even a resolved excess could draw energy from the wind through heating or pressure work. The ratio attributes energy to gas currently in the layer. It cannot tell which donor supplied that energy. For a layered cloud check the energy in the participating skin separately. The [resolved energy diagnostic](shear-drive.md#can-the-layer-already-be-in-the-cloud) includes chemical binding and shear.
+
+## Can a shorter layer carry the same momentum?
+
+In [an initially cold layer](forming-layer.md), the wind can lose much of its tangential speed at the entrance. Let $b$ be the tangential speed relative to the cloud just inside the entrance divided by the nonzero incident slip. With constant supply $G$ and a steady momentum current, the volume up to $b$ is
+
+$$
+V=(2b-b^2)\,\frac{G\tau}{2\rho_h}.
+$$
+
+Here $\tau$ is the mixing time passed as `time` and $\rho_h$ is the density at the hot end of the patch’s reference pressure curve. Integrate $2(1-y)\,dy$ only as far as $b$. For $b=0.04$ the layer carries the full momentum current in just 7.84% of the nominal volume. A region flowing at the full wind speed beyond the shearing gas would add to this volume.
+
+Assume the two materials share the same local specific energy. If the wind label is also steady, the resident share of stored thermal and isotropic turbulent energy at constant pressure becomes
+
+$$
+\frac{2(1-m)}{3}\,\frac{3-3b+b^2}{2-b}.
+$$
+
+For small $b$ this approaches $1-m$. During assembly use the measured label instead. For a single output `q` of `rh.forming_layer`, calculate
+
+~~~python
+volume = q.mass / q.density
+resident_share = (1 - q.origin) @ volume / volume.sum()
+~~~
+
+A nearly constant luminosity or delivery rate can coexist with a growing volume. Track all three. Try `entry=0.99` to send 1% of the kinetic energy released at the entrance outside the slab. Its effect on the volume can be much larger than its effect on the light. This test keeps the incoming impulse fixed.

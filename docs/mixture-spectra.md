@@ -59,3 +59,40 @@ Following the idea of [positive quadrature on a finite set](https://arxiv.org/ab
 - Check the kinetic energy at **other** donor ratios. The one-sided bound for `compress` does not apply here. At every ratio the two donor totals and the total momentum still match.
 
 For light from gas that has already evolved, [summarize each parent ion's temperatures and velocities](emission-moments.md) and evaluate new line rates later.
+
+## How soon do the electrons appear?
+
+A small amount of wind can heat neutral cloud gas rapidly. As it
+ionizes, each new electron helps ionize the remaining atoms. The
+temperature and the charge states of the metals can change long
+before a bright line appears. Even when the light peaks after hundreds
+of years, you may need to resolve the first few years of mixing.
+
+Estimate the time to remove half the original H I. Let $x_0$ be the
+initial fraction of ionized hydrogen, $n_H$ the density of hydrogen
+nuclei and $n_{e,0}$ the electron density. Obtain the electron impact
+coefficient $C$ and the photoionization rate $\Gamma$ at birth.
+Assume constant $C$, $\Gamma$, $n_H$ and the number of electrons from
+other species. Neglect recombination and charge exchange. For $C>0$,
+put $z=n_{e,0}/n_H-x_0+\Gamma/(n_H C)$. Then
+
+$$
+\dot x=(1-x)n_H C(x+z),\qquad
+t_{1/2}=\frac{\ln[1+(1+z)/(x_0+z)]}{n_H C(1+z)} .
+$$
+
+The result applies when there is initially some neutral H and at
+least one way to produce ions. With photoionization alone, use
+$t_{1/2}=\ln(2)/\Gamma$.
+
+For a trial with $x_0=0.01$, $n_H=1$ cm⁻³, $n_{e,0}=0.012$ cm⁻³,
+$C=3\times10^{-8}$ cm³/s and no light, the estimate is 4.7 yr.
+Holding the electron density fixed would give 61 yr. Both estimates
+can fail if ionization and line cooling exhaust the available heat.
+
+Follow [one reacting parcel](parcel-cooling.md#follow-evolving-charge-states)
+through this stage. Compare the light through each age with a stream
+receiving fresh gas. Vary [the duration of each birth
+interval](stripped-gas.md#keep-successive-generations-apart) separately
+from the number of velocities. The estimated time above does not
+change any rates or timestep in the solver.

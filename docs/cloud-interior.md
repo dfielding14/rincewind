@@ -82,4 +82,20 @@ Advance mixing for half a step before the wind update and half a step after it. 
 
 Replace `3` in `linspace` by `5` and then `9`. Average the ion fractions with mass weights over the original inner 10% before comparing them. Also try a smaller `max_step`. Accurate early uptake can hide errors in the time it takes material near the center to see the surface. If the heated 20% occupies a large fraction of the radius, refine that region too. With surface exchange enabled, changing the last layer's mass also changes the prescribed donor depth.
 
+**Check short-lived species in the skin separately.** Suppose molecules
+arrive from the core at a net rate $J$ and starlight destroys them much
+faster than the wind step $\Delta t$. The last half step of mixing can
+leave about $J\Delta t/2$ of freshly transported H₂ in the skin. The
+reported molecular reaction rates come from the preceding chemistry
+update. A short final step to reach a requested output age can therefore
+change both the skin abundance and the apparent destruction rate.
+
+Repeat a short interval from the same state, calling
+`wind.advance(state, stop)` at evenly spaced times. Halve the spacing
+until the skin inventory and the observable of interest stabilize at
+the same final age. In a two-layer wind test, reducing the last steps
+from 128 to 0.03125 yr lowered the skin H₂ mass from 2.93 to
+0.023 solar masses. Total H₂ changed by less than 0.003%. Conservation
+and an accurate total mass alone cannot resolve a short chemical lifetime.
+
 The [tests](../tests/test_cloud_interior.py) cover the exchange limit, transport through a sphere, timestep accuracy and budgets in a flared, irradiated wind with grains and H₂. They do not establish a universal physical value of the efficiency or mixing length.

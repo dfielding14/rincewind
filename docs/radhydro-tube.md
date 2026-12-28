@@ -47,7 +47,7 @@ For gas supplied by a surrounding halo, choose between [steady accretion through
 A sightline across a starburst can miss both pointed lobes. To give the hot gas a finite width at the midplane, wrap the outer area law in [`Disk`](../rincewind/radhydro/disk.py). Start the grid at $z=0$. Supply the mass, power and stellar photons for **one** lobe. Here $R$ is the height of the source. Its radius at the midplane is $a_0$.
 
 $$
-A(z) = \pi a_0^2 + [A(R)-\pi a_0^2](z/R)^2, \qquad 0 \le z \le R.
+A(z) = \pi a_0^2 + [A(R)-\pi a_0^2]\,(z/R)^2, \qquad 0 \le z \le R.
 $$
 
 The wall has zero slope at the plane. Above $R$ the original area law is unchanged. Its slope can jump at $R$. Gas and stars are supplied uniformly per volume. Each lobe has source volume $R[2\pi a_0^2+A(R)]/3$. In this example $a_0=R$ and the inner and outer walls join smoothly, with $A(z)=\pi(R^2+z^2)$ throughout.

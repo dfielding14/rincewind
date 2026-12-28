@@ -106,6 +106,8 @@ transmission applies to light entering with an unfiltered spectrum.
 Each entry has two values, diffuse first and all clouds second.
 `w.phases(s)` includes the first three rows as rates per second
 for each shell and phase from the last implicit update.
+With several layers, [check the mixing time and the last step
+in the skin](cloud-interior.md#check-the-interior-resolution).
 The primary absorptions are also included in `s.photons`.
 `w.residuals(s)["h2"]` compares the remaining inventories with
 initial + source − export + transfer + formed − lw − euv − collisional.

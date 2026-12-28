@@ -90,7 +90,8 @@ At fixed width, increase the count until no groups have to be combined
 over the time of interest. Compare line fluxes, dust survival and cool
 mass before and after individual boundaries. Then decrease the width.
 Even the youngest group can contain gas that ionizes faster than the
-duration of one interval.
+duration of one interval. Estimate [when hydrogen supplies the first
+electrons](mixture-spectra.md#how-soon-do-the-electrons-appear).
 
 [Entropy calculation](../rincewind/radhydro/cohort_entropy.py) ·
 [Independent check against phase temperatures and densities](../tests/test_cohort_entropy.py) ·
