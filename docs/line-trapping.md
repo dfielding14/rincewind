@@ -105,6 +105,10 @@ $\beta_i$ measures escape, $D_{ij}$ absorption by dust in layer $j$,
 and $P_{ij}$ net absorption by ions there, including stimulated emission.
 The [chord integrals](../rincewind/radhydro/shell_transfer.py) weight
 these fractions by the emitting layer's Gaussian velocity profile.
+Each ray crosses the innermost layer it reaches once and all layers
+farther out twice. Reversing the ray gives the same path between two
+layers. This lets us reuse the integral of the product of their line
+profiles, even when their widths differ.
 The [level solver](../rincewind/radhydro/shell_lines.py) balances
 collisions and radiation in all layers together. The resulting
 gas loss $Q_i$ and grain heating $G_i$ are
@@ -122,7 +126,9 @@ and [the spherical construction](https://pages.astro.umd.edu/~jpha/sp_notes.pdf)
 
 Start with two layers. Check angular and spectral convergence by
 repeating with `line_samples=(6, 48)`, especially for unequal widths
-or very opaque lines. Then vary the number and masses of the layers.
+or very opaque lines. To speed up longer runs, try `(3, 12)` and
+compare all three powers at representative cloud states with the
+finer calculation. Then vary the number and masses of the layers.
 Budget closure alone cannot test either resolution. The calculation
 couples every pair of layers in each wind chemistry sweep.
 It uses a [quasi-Newton iteration](../rincewind/radhydro/shell_lines.py)
