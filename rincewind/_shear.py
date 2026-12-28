@@ -276,7 +276,7 @@ def _shape(p, z, direction):
     return result
 
 
-def sample(x, power, speed, length):
+def sample(x, power, speed, length, refine=0):
     """Quadrature for the exact temperature profile in each linear cooling bin."""
     knots = np.r_[0., np.cumsum(length)]
     if not np.all(length > 0.) or not abs(knots[-1] - 1.) < 1.e-8:
@@ -289,13 +289,25 @@ def sample(x, power, speed, length):
 
     # Near a cooling minimum the profile can be flat over almost the
     # whole bin. Put additional quadrature nodes near its two edges.
-    use = np.flatnonzero(z < 4.)
+    extra = np.array([])
+    if refine:
+        ends = np.geomspace(1.e-10, .1, 24*refine+1)
+        extra = np.unique(np.r_[ends, 1.-ends, np.linspace(0., 1., 16*refine+1)])
+    start = np.searchsorted(extra, knots[:-1], side='right')
+    stop = np.searchsorted(extra, knots[1:])
+    divide = (z >= 4.) | (stop > start)
+    use = np.flatnonzero(~divide)
     ids = [np.repeat(use, t.size)]
     nodes = [np.tile(t, use.size)]
     widths = [(length[use, None] * weight).ravel()]
-    for i in np.flatnonzero(z >= 4.):
-        edge = np.arange(2., min(40., .5*z[i]), 2.) / z[i]
-        bounds = np.r_[0., edge, .5, 1.-edge[::-1], 1.]
+    for i in np.flatnonzero(divide):
+        bounds = np.array([0., 1.])
+        if z[i] >= 4.:
+            edge = np.arange(2., min(40., .5*z[i]), 2.) / z[i]
+            bounds = np.r_[0., edge, .5, 1.-edge[::-1], 1.]
+        if stop[i] > start[i]:
+            cut = (extra[start[i]:stop[i]]-knots[i])/length[i]
+            bounds = np.unique(np.r_[bounds, np.clip(cut, 0., 1.)])
         step = np.diff(bounds)[:, None]
         ids.append(np.full(step.size * t.size, i, dtype=int))
         nodes.append((bounds[:-1, None] + step*t).ravel())

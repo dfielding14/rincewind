@@ -153,7 +153,7 @@ def shear_limits(wind, state, cell, *, stream=0, path=0, composition=0., exponen
 
 
 def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.,
-                 to_cloud=0.):
+                 to_cloud=0., refine=0):
     """Steady CIE profiles [cgs] at the pressure of one cloud encounter.
 
     Hold elemental abundances fixed at a blend of the cloud (composition=0)
@@ -164,7 +164,8 @@ def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponen
     diagnostic leaves the simulated exchange unchanged. See docs/shear-layers.md.
     """
     h, rho, power, logT, gas = _layer_inputs(wind, state, cell, stream, path, composition)
-    profiles = shear.layers(h, rho, power, exponent=exponent, to_cloud=to_cloud, **gas)
+    profiles = shear.layers(h, rho, power, exponent=exponent, to_cloud=to_cloud,
+                            refine=refine, **gas)
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 

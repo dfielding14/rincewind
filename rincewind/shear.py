@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import _shear, _shear_limits
+from ._shear_react import react
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ def _prepare(enthalpy, density, loss, cold, hot, slip, exponent, to_cloud=0.):
     return h, rho, g, curve, available, thin, hot_density
 
 
-def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.):
+def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0., refine=0):
     """Estimate steady fronts joining two gases at the same pressure.
 
     Supply an increasing table of specific enthalpy, density and net
@@ -106,17 +107,21 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.
 
     Returns a tuple. A rising profile comes first when one exists.
     The search for temperature reversals can miss closely spaced branches.
+    Set refine to 1, 2, 4, ... to sample each solution more densely,
+    especially near the two ends, before transporting reacting species.
     """
     to_cloud = float(to_cloud)
     if not 0. <= to_cloud < 1.:
         raise ValueError("Choose to_cloud in [0, 1)")
+    if not isinstance(refine, (int, np.integer)) or refine < 0:
+        raise ValueError("Choose a nonnegative integer refinement")
     h, rho, g, curve, available, thin, hot_density = _prepare(
         enthalpy, density, loss, cold, hot, slip, exponent, to_cloud)
     k, cold = curve.k, float(cold)
 
     profiles = []
     for ratio, x, power, gradient, length in curve.paths():
-        y, e, intensity, dy = _shear.sample(x, power, gradient, length)
+        y, e, intensity, dy = _shear.sample(x, power, gradient, length, refine)
         light = intensity * (1. - y)
         r = dy @ (intensity * y)
         moment = 4.*k*(1.-k) - to_cloud**2 + (1. - 2.*k + r)**2

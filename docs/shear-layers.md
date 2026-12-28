@@ -2,6 +2,8 @@
 
 # Can a steady mixing layer fit around a cloud?
 
+Once you have a profile, [follow a trace element](layer-reactions.md) to test how much each donor has to supply for a line to form.
+
 A wind flowing past a cold cloud can transfer momentum, heat and material across its surface. Consider a layer in which turbulence dies away at the edge facing the undisturbed wind. Can the layer radiate the incident energy? **How much gas and how much time would it need?**
 
 This is a diagnostic for a single interface. The wind solver and its cloud growth law are unchanged. A steady solution may require many times the mass present in the cell, or longer to assemble than the age of the wind.
