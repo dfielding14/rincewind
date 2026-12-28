@@ -36,6 +36,16 @@ Masses are in solar masses. They include the photoionized skins. The change on t
 
 **Check the units of cloud temperature.** `Clouds.temperature` is $P/\rho$ in erg/g at injection. For gas fractions $x$ this equals `K_B*T*(x @ (net.weight + net.electrons))`. Use `Medium(cloud_ions=...)` to change the initially neutral stage distribution. `CloudSeed.temperature`, `Medium.cloud_floor` and the temperatures in `wind.phases` are in kelvin. `CloudSeed.density` is stream mass divided by shell volume.
 
+## How far have the clouds traveled?
+
+A newly launched stream can spread numerically far ahead of its leading clouds. A faint tail can dominate a distant sightline. To sharpen the front, use `Medium(clouds=cold, cloud_advection="linear")`. The default `"upwind"` assumes uniform mass per volume in each cell. Use the default with [volume displacement](displacement.md), which needs matching cloud and diffuse energy fluxes.
+
+For dilute streams, mass per radial length $q=A\rho_{\rm stream}$ obeys $\partial_t q+\partial_r(v q)=0$ between sources. The linear option reconstructs $q$ from $M/\Delta r$ for each stream. It limits the centered slope so each face value lies between neighboring cell averages. The outgoing mass is the face value times the distance traveled relative to the face. This preserves a steady stream of constant $q$ and $v$ through a varying area, even on a moving grid. Exact remapping of stationary uniform **volume** density in a varying area is a property of the default method.
+
+At each [Runge–Kutta stage](https://www.math.umd.edu/~tadmor/pub/linear-stability/Gottlieb-Shu-Tadmor.SIREV-01.pdf), the two face values sum to $2q$. Outward travel of at most half a cell width at each face therefore cannot exhaust more than the available mass. Larger displacements suppress the slope locally. A step that overdraws a donor is retried. All layers, species, grains and moments travel with the same fraction of the donor. Velocity and composition gradients still mix at first order.
+
+In a [contracting tube test](../tests/test_cloud_advection.py) with 96 cells and constant acceleration, the fraction of a uniform packet in cells wholly ahead of its exact leading edge falls from 17.1% to 5.7%. The integrated absolute mass error for a smooth Gaussian falls from 45.3% to 5.2%. Neither method enforces a strict arrival time. Compare cloud counts, `stream_loss` and the signal in the aperture of interest as you refine the radial mesh.
+
 ## Find the cloud skins
 
 ```python

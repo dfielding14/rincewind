@@ -31,7 +31,7 @@ def _metrics(x, geometry):
     return volume, first/volume
 
 
-def _limit(C, w, volume, area, g, cfl, vsrc=None):
+def _limit(C, w, distance, g, vsrc=None):
     v = velocity(C)
     speed = jnp.maximum(abs(v-w[:-1]), abs(v-w[1:]))
     active = C[..., 0] > 0.
@@ -39,8 +39,6 @@ def _limit(C, w, volume, area, g, cfl, vsrc=None):
         injected = jnp.maximum(abs(vsrc-w[0]), abs(vsrc-w[1]))
         speed = speed.at[..., 0].max(jnp.where(vsrc > 0., injected, 0.))
         active = active.at[..., 0].set(active[..., 0] | (vsrc > 0.))
-    # Either face can be the larger one in a contracting tube.
-    distance = cfl*volume/jnp.maximum(area[:-1], area[1:])
     signal = speed + jnp.sqrt(speed**2 + 2*abs(g)*distance)
     return jnp.min(jnp.where(active & (signal > 0.), 2*distance/signal, jnp.inf))
 
@@ -49,7 +47,8 @@ def wave_limit(C, x, w, gravity, cfl, vsrc, *, geometry=None):
     """Limit travel relative to both faces, including a half-step gravity kick."""
     volume, r = _metrics(x, geometry)
     area = 4*jnp.pi*x**2 if geometry is None else geometry.area(x, jnp)
-    return _limit(C, w, volume, area, _acceleration(r, gravity), cfl, vsrc)
+    distance = cfl*volume/jnp.maximum(area[:-1], area[1:])
+    return _limit(C, w, distance, _acceleration(r, gravity), vsrc)
 
 
 def _cells(grid):
@@ -57,12 +56,14 @@ def _cells(grid):
     return _Cells(grid.edge, grid.volume, grid.phi, grid.face_phi, a)
 
 
-def wave_limit_grid(C, grid, motion, cfl):
+def wave_limit_grid(C, grid, motion, cfl, *, linear=False):
     """Time limit in s for populated cells. motion contains face speeds in cm/s.
 
     Apply to both the cloud inventory and any launch rates, then take the minimum.
     """
-    return _limit(C, motion, grid.volume, grid.area, _cells(grid).acceleration, cfl)
+    distance = (jnp.minimum(cfl, .5)*jnp.diff(grid.edge) if linear
+                else cfl*grid.volume/jnp.maximum(grid.area[:-1], grid.area[1:]))
+    return _limit(C, motion, distance, _cells(grid).acceleration)
 
 
 def launch_velocity(model):
@@ -124,25 +125,30 @@ def _mean_area(grid, next_grid):
 
 
 def transport_grid(C, grid, next_grid, dt, src, hc, sink=False, *, area=None, source_phi=None,
-                   faces=False):
+                   faces=False, linear=False):
     """Transport class inventories on a cgs grid with a prescribed potential.
 
     C and src hold M, p, E, wind mass, count and optional passive inventories
     or their launch rates. Set hc=None to transport enthalpy stored in E.
     Pass the launch potential if it differs from the endpoint average.
-    area is the mean area along each face displacement. A moving inner
-    face requires an open sink and explicit area.
+    With linear=True, reconstruct mass per radial length. Otherwise area is
+    the mean area along each face displacement. A moving inner face requires
+    an open sink and, for volume transport, an explicit area.
     With faces=True, outward contains separate inner and outer transfers.
     """
     fixed = next_grid.edge[0] == grid.edge[0]
-    valid = fixed | (sink & (area is not None))
-    if area is None:
-        area = grid.area if next_grid is grid else _mean_area(grid, next_grid)
+    valid = fixed | (sink & (linear or area is not None))
+    if linear:
+        area = None
+    else:
+        if area is None:
+            area = grid.area if next_grid is grid else _mean_area(grid, next_grid)
+        valid &= jnp.all(area >= 0.)
     if source_phi is None:
         source_phi = .5*(grid.phi+next_grid.phi)
     result = _transport(jnp.asarray(C), _cells(grid), _cells(next_grid), dt,
                         jnp.asarray(src), hc, sink, area, source_phi, faces)
-    return result._replace(ok=result.ok & valid & jnp.all(area >= 0.))
+    return result._replace(ok=result.ok & valid)
 
 
 def transport_step(C, x, xn, dt, src, gravity, hc, sink, *, geometry=None):
@@ -157,11 +163,29 @@ def transport_step(C, x, xn, dt, src, gravity, hc, sink, *, geometry=None):
     return _transport(C, cells(x), cells(xn), dt, src, hc, sink, area, potential(mid, *gravity))
 
 
+def _line_fractions(mass, width, left, right):
+    """Outgoing fractions from a limited linear profile of mass per length."""
+    q = mass/width
+    a, b = jnp.diff(q)[:-1], jnp.diff(q)[1:]
+    h = width[1:-1]
+    # Extrapolate the centered radial slope by half the cell width.
+    # Bound both face values by their respective neighbors.
+    centered = (a+b)*(h/(width[:-2]+2*h+width[2:]))
+    bound = jnp.minimum(abs(a), abs(b))
+    change = .5*(jnp.sign(a)+jnp.sign(b))*jnp.minimum(bound, abs(centered))
+    delta = jnp.zeros_like(q).at[1:-1].set(change)/jnp.where(q > 0., q, 1.)
+    lo, hi = left/width, right/width
+    # Each face can take at most its half of the reconstructed profile.
+    # Motion or newly populated cells can exceed the predicted Courant limit.
+    delta = jnp.where(jnp.maximum(lo, hi) <= .5, delta, 0.)
+    return lo*(1.-delta), hi*(1.+delta)
+
+
 def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis, faces=False):
     """Advance M, Mv, M(v²/2 + hc + Phi), wind mass and cloud count.
 
     The source has the same energy closure at the midpoint mesh. Two gravity
-    half-kicks bracket first-order upwind transport with SSPRK2. A fixed
+    half-kicks bracket upwind transport with SSPRK2. A fixed
     inner wall reflects incident streams unless the sink is open. Neither
     open boundary supplies clouds. Outward flux and force are time integrals.
 
@@ -194,9 +218,13 @@ def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis, faces=False):
 
     def stage(state, cells):
         v = velocity(state)
-        vol = cells.volume
-        lo = area[:-1]*jnp.maximum(dx[:-1]-dt*v, 0.)/vol
-        hi = area[1:]*jnp.maximum(dt*v-dx[1:], 0.)/vol
+        back = jnp.maximum(dx[:-1]-dt*v, 0.)
+        ahead = jnp.maximum(dt*v-dx[1:], 0.)
+        if area is None:
+            lo, hi = _line_fractions(state[:, 0], jnp.diff(cells.edge), back, ahead)
+        else:
+            lo = area[:-1]*back/cells.volume
+            hi = area[1:]*ahead/cells.volume
         stay = 1.-(lo+hi)
         ok = jnp.all((stay >= 0.) | (state[:, 0] == 0.))
         # Both donors can cross the same face. Keep their momenta distinct

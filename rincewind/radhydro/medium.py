@@ -54,6 +54,8 @@ class Medium:
     interface_cx returns diffuse oxygen through an atomic H skin, with
     sequential capture, reionization and radiation in the implicit solve.
     Dust factors scale the initial depletion separately in each source.
+    cloud_advection="linear" reconstructs cloud mass per radial length
+    to reduce spreading of dilute streams.
     """
 
     clouds: Clouds | None = None
@@ -86,8 +88,13 @@ class Medium:
     stress: WakeStress | None = None
     cascade_delay: bool = field(default=False, kw_only=True)
     interface_cx: cx.InterfaceCX | None = field(default=None, kw_only=True)
+    cloud_advection: str = field(default="upwind", kw_only=True)
 
     def __post_init__(self):
+        if self.cloud_advection not in ("upwind", "linear"):
+            raise ValueError("Choose cloud_advection='upwind' or 'linear'")
+        if self.cloud_advection == "linear" and (self.clouds is None or self.displacement is not None):
+            raise ValueError("Linear cloud advection requires dilute cloud streams")
         if self.cascade_delay not in (True, False) or (self.cascade_delay and self.turbulence is None):
             raise ValueError("Use cascade_delay=True with a Cascade")
         if self.interface_cx is not None:
