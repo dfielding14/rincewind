@@ -110,13 +110,41 @@ If the solution reaches the initializer's `temperature_floor` (default $10^4$ K)
 
 ## Supply, accretion and escape
 
-With `reservoir=flow`, the gas profile at the two edges fixes the reservoir states. The entering ions are in dark equilibrium at the original outer density and pressure. To prescribe different ion fractions, use `radhydro.Reservoir(flow(rin), flow(rout), fractions)`. The array of fractions must sum to one for each element. The inner radius must be positive.
+With `reservoir=flow`, the gas profile at the two edges fixes the reservoir states. The entering ions are in dark equilibrium at the original outer density and pressure. To prescribe different ion fractions, use `radhydro.Reservoir(flow(rin), flow(rout), fractions)`. The array of fractions must sum to one for each element. The inner radius must be positive. The following boundary conditions apply by default.
 
 - At the outer face, while the gas is moving inward, the supplied mass flux and entropy are fixed. The interior pressure determines the incoming density and speed. This prescription assumes a subsonic exterior. Fresh gas carries its prescribed ions and no wind tracer. If the flow turns outward, the actual gas, ions and tracer escape across the outer edge.
 - At a supersonic inner sink, the flow leaves freely. When at least three cells are moving inward and the first two are supersonic, the solver extrapolates density, speed and pressure to the sink with limited logarithmic slopes. The ratio of each extrapolated variable to its cell value is capped at $\sqrt{2}$. Check the inner cell width as a moving grid stretches. At subsonic inflow the original inner state supplies the exterior side of the Riemann problem. The sink cannot inject gas. A local outflow at this edge sees a reflecting boundary. A starburst can drive an outward wind farther out while some ejecta continue to accrete.
 - `state.boundary[0]` and `state.boundary[1]` give cumulative **signed exports** at the inner and outer boundaries. Each contains mass, radial momentum flux integrated over time (including pressure), gas energy including gravity, wind mass, and stored ionization energy. Inflow gives positive inner mass and negative outer mass. Export of negative specific energy can be negative. The two rows sum to `state.out` up to roundoff.
 
 Use `wind.residuals(state)` to check conservation. The ionization energy assigned by instantaneous equilibrium is in `state.energy[4]`. NEI draws changes in that energy from the gas and photons. A closed budget alone cannot guarantee accurate ion fractions. Compare the accreted mass, local $4\pi r^2\rho v$, temperature where the inflow cools, and ionic columns as you halve the time step and refine the gas and ray grids separately. An unresolved cold layer can hide large abundance errors even at nearly constant mass flux. Following a [material surface](radhydro.md#follow-the-edge-of-the-bubble) during the wind helps test mixing between shocked wind and swept halo.
+
+### A pressure sink at the inner cutout
+
+The default sink switches to a wall when the gas next to it starts moving outward. Near zero velocity, a small perturbation or change of cell width can select between two long-lived states. Gas several cells farther out can join the wind in either state.
+
+Use **`Wind(..., reservoir=flow, pressure_sink=True)`** if the excised region should maintain a specified pressure and accept escaping gas. Supply a valid inflow profile as usual. The outlet uses only the pressure of its inner state. The outer condition is unchanged. The outlet can drain gas even if the adjacent **cell average** is moving outward. A high back pressure closes it with exactly zero mass and energy flux. A sufficiently low pressure chokes the flow, after which reducing the pressure has no further effect. Choose a positive inner radius. The single gas wave excludes `Displacement` and a disk with a reflecting midplane.
+
+This choice holds the external pressure at the central cutout fixed as the wind evolves. It cannot return gas to the domain. Look at the sink mass `state.boundary[0, 0]` and the wind mass in it `state.boundary[0, 3]`. Check the result against both the cutout radius and the width of the innermost cells.
+
+<details>
+<summary>How the pressure determines the escaping state</summary>
+
+For density $\rho$, outward velocity $u$, axial pressure $p$ and local wave index $\Gamma$, put $c^2=\Gamma p/\rho$. In the [boundary Riemann problem](https://arxiv.org/pdf/1101.2752#page=46) a candidate pressure $P$ at the left edge changes the velocity to
+
+$$
+U(P)=u+\begin{cases}
+2c\,[(P/p)^{(\Gamma-1)/(2\Gamma)}-1]/(\Gamma-1), & P\le p,\\
+(P-p)/(\rho D), & P>p,\qquad D^2=[(\Gamma+1)P+(\Gamma-1)p]/(2\rho).
+\end{cases}
+$$
+
+Take $P$ from the reservoir. Preventing mass supply is an additional constraint. If $U(P)\ge0$, use the pressure that gives $U=0$, or zero pressure if the gas expands away from the wall into vacuum. Otherwise sample the wave at the stationary face. If the expansion fan straddles that face, the gas there moves inward at its local sound speed. For an initially stationary cell with $\Gamma=5/3$, choking occurs at $P/p\le(3/4)^5$. The mass flux per unit area is then $-\rho c(3/4)^4$. Supersonic accretion is unaffected until a compression is strong enough to send a shock into the domain ($u+D>0$). A stationary shock has the same conservative fluxes on either side.
+
+For an ideal gas $\Gamma=5/3$. With [directional wakes](wake-stress.md), the wave uses a **frozen** pressure index $5/3\le\Gamma\le3$. For a mixture of isotropic and axial pressure, the active specific energy exceeds $p/[(\Gamma-1)\rho]$ by $3(\Gamma-5/3)(3-\Gamma)p/[4(\Gamma-1)\rho]$. The escaping gas carries this offset, and transverse energy follows the mass separately. A finite wave can change the pressure mixture, so the frozen wave is an approximation.
+
+The fastest incoming shock occurs at the pressure that would stop the gas. For $u<0$ write $b=(\Gamma+1)|u|/(4c)$. Using $\sqrt{1+b^2}\le1+b$ gives $u+D\le c+(\Gamma-1)|u|/2\le c+|u|$. The head of a rarefaction travels at $u+c$. Both waves respect the local time step bound.
+
+</details>
 
 ## Choose how the halo feeds a lobe
 

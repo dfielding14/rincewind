@@ -7,7 +7,7 @@ import numpy as np
 
 from rincewind.inflow import Reservoir
 from rincewind.physics import GAMMA, Transport, conduct, potential
-from rincewind.radial import centers, face_fluxes, rate, volumes
+from rincewind.radial import centers, face_fluxes, pressure_outlet, rate, volumes, wall_pressure
 from rincewind.riemann import hllc
 
 
@@ -79,6 +79,36 @@ class FluxSplit(unittest.TestCase):
             np.testing.assert_allclose(F[:, 1], expected, rtol=2.e-14)
             np.testing.assert_array_equal(np.asarray(F)[:, [0, 2, 3]], 0.)
             np.testing.assert_array_equal(extra, 0.)
+
+    def test_pressure_outlet_chokes_and_closes_continuously(self):
+        q = jnp.array([1., 0., 1./GAMMA, .5])
+        solve = jax.jit(pressure_outlet)
+        flux, p, v = solve(q, .01)
+        # The sonic point of the fan has c=3/4 and rho=(3/4)^3.
+        np.testing.assert_allclose([flux[0], p, v], [-.75**4, .75**5/GAMMA, -.75])
+        np.testing.assert_array_equal(solve(q, .02)[0], flux)
+        for u in (-1.e-12, 1.e-12):
+            np.testing.assert_allclose(solve(q.at[1].set(u), .01)[0], flux, rtol=1.e-11)
+        for u in (-.3, 0., .3, 4.):
+            gas = q.at[1].set(u)
+            p = wall_pressure(gas)
+            closed = np.asarray(solve(gas, p+1.)[0])
+            np.testing.assert_array_equal(closed[::2], 0.)
+            np.testing.assert_allclose(closed[1], p, rtol=1.e-14)
+            np.testing.assert_allclose(solve(gas, p*(1.-1.e-12))[0], [0., p, 0.], atol=1.e-11)
+
+    def test_outlet_shock_entering_supersonic_gas_preserves_energy_flux(self):
+        # At a stationary shock the two traces have identical fluxes.
+        for index in (GAMMA, 2.5, 3.):
+            q = jnp.array([1., -1.5, 1./index, .5, 1., index])
+            stationary = q[2]*(2.*index*1.5**2-index+1.)/(index+1.)
+            left, p1, v1 = pressure_outlet(q, stationary*(1.-1.e-12))
+            right, p2, v2 = pressure_outlet(q, stationary*(1.+1.e-12))
+            self.assertGreater(p2, p1)
+            self.assertGreater(v2, v1)
+            heat = q[2]*(1.-.5*(index-GAMMA))/(GAMMA-1.)
+            np.testing.assert_allclose(left[2], -1.5*(.5*1.5**2+heat+q[2]))
+            np.testing.assert_allclose(left, right, rtol=1.e-11)
 
     def test_conduction_integral_per_cell(self):
         x = jnp.linspace(1., 2., 5)

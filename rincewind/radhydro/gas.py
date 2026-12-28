@@ -33,6 +33,13 @@ class Reservoir(NamedTuple):
     ions: np.ndarray
 
 
+class _PressureReservoir(NamedTuple):
+    """Only the pressure of the inner state enters the outlet problem."""
+    back_pressure: float
+    outer: np.ndarray
+    ions: np.ndarray
+
+
 def tube_cells(x, geometry, xp):
     """Area, volume, centroid and first moment of the wall force."""
     a = geometry.area(x, xp)

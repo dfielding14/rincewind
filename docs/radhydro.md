@@ -67,6 +67,7 @@ Give `Wind` edges in cm and a source radius within the grid. Emission and inject
 | `injected` | Charge fractions of the ejecta, summing to one for each element. Defaults to the local charge distribution |
 | `enrichment` | Multipliers of metal/H number ratios by atomic number for the hot source |
 | `reservoir` | Gas profile function or `Reservoir(inner, outer, ions)`. Enables an inner sink and outer gas supply |
+| `pressure_sink` | Set `True` to use the inner reservoir pressure at a [one-way outlet](halo-accretion.md#a-pressure-sink-at-the-inner-cutout). Default `False` |
 | `screen` | Optional stationary absorption coefficient [cm⁻¹] with shape `(shells, groups)` |
 
 Source histories are piecewise linear and constant beyond the first and last ages. Steps end at history knots. A scalar photon rate is repeated in **every** group. Initial hydrogen density $n_{\rm H}$ [cm⁻³], temperature [K] and radial velocity [cm/s] may each vary by shell. Supply `ions` to prescribe initial ionic fractions. Otherwise the initial state balances electron impact, recombination and the unattenuated background at the chosen temperature. Stars, wind light and charge exchange enter on the first step.

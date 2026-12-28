@@ -7,7 +7,8 @@ import unittest
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from rincewind.radhydro import Reservoir, Wind, gas, hydrogen, plasma
+from rincewind.clouds import Clouds
+from rincewind.radhydro import Displacement, Medium, Reservoir, Wind, gas, hydrogen, plasma
 from rincewind.radiation.atoms import K_B, M_H
 
 
@@ -33,10 +34,44 @@ class ReservoirFlow(unittest.TestCase):
             rho = M_H*x**-1.5
             return np.column_stack((rho, -1.e7*x**-.5, rho*1.e12))
 
-        w = Wind(edges, edges[2], hydrogen(), reservoir=profile)
-        s = w.initial_flow(profile)
-        F, _ = gas.fluxes(w.inputs.grid, s.U, w.inputs.reservoir)
-        assert_allclose(F[0, 0], -4*np.pi*edges[0]**2*M_H*1.e7, rtol=2.e-13)
+        for flag in (False, True):
+            w = Wind(edges, edges[2], hydrogen(), reservoir=profile, pressure_sink=flag)
+            s = w.initial_flow(profile)
+            F, _ = gas.fluxes(w.inputs.grid, s.U, w.inputs.reservoir)
+            assert_allclose(F[0, 0], -4*np.pi*edges[0]**2*M_H*1.e7, rtol=2.e-13)
+
+    def test_pressure_sink_drains_expanding_gas_and_its_ions(self):
+        net = frozen()
+        flow = [1.4*M_H, -6.e5, K_B*1.e4]
+        options = dict(reservoir=Reservoir(flow, flow, NEUTRAL), material_face=2,
+                       potential=lambda r: np.full_like(r, -2.5e12))
+        w = Wind(EDGES, EDGES[1], net, pressure_sink=True, **options)
+        start = w.initial(1., 5.e4, [1.e5, 0., -1.e5, -5.e5], ions=BARE)
+        s = w.advance(start, 1.e10)
+        sink, outer = np.asarray(s.boundary)
+        self.assertGreater(sink[0], 0.)
+        self.assertLess(outer[0], 0.)
+        lost = np.array([sink[0]*BARE, outer[0]*NEUTRAL])
+        assert_allclose(s.boundary[:, 4], lost @ net.binding)
+        assert_allclose(s.ions.sum(0), start.ions.sum(0)-lost.sum(0), rtol=1.e-12)
+        assert_allclose(s.U.sum(0), s.initial[:4]+s.source[:4]-s.out[:4], rtol=1.e-12)
+        default = Wind(EDGES, EDGES[1], net, **options)
+        ordinary = Wind(EDGES, EDGES[1], net, pressure_sink=False, **options)
+        self.assertEqual(default._signature, ordinary._signature)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"draining.npz"
+            w.save(s, path)
+            assert_array_equal(w.resume(path).boundary, s.boundary)
+            with self.assertRaises(ValueError):
+                default.resume(path)
+        with self.assertRaisesRegex(ValueError, "reservoir"):
+            Wind(EDGES, EDGES[1], net, pressure_sink=True)
+        with self.assertRaisesRegex(ValueError, "pressure_sink"):
+            Wind(EDGES, EDGES[1], net, pressure_sink="yes", **options)
+        clouds = Clouds(0., 2.e6, 1.e29, 7.e11)
+        with self.assertRaisesRegex(ValueError, "dilute"):
+            Wind(EDGES, EDGES[1], net, pressure_sink=True, **options,
+                 medium=Medium(clouds=clouds, displacement=Displacement(1.e25)))
 
     def test_cie_at_profile_pressure_even_with_incident_light(self):
         net = hydrogen([14., 17.])

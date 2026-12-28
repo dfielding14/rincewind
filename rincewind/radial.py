@@ -85,14 +85,50 @@ def wall_pressure(q):
     return p*jnp.where(mach > 0., rare, shock)
 
 
-def inflow_fluxes(flux, lo, hi, outer, *, probes=None, sample=None):
-    # Outward gas sees a reflecting inner face. The sign of a nominally
-    # zero Riemann mass flux must not choose the pressure at that wall.
-    mirror = lo[0, 1] > 0.
-    wall = jnp.array([0., jnp.where(mirror, wall_pressure(lo[0]), lo[0, 2]), 0.])
-    # A subsonic sink cannot supply gas from the excised region.
-    closed = mirror | (flux[0, 0] > 0.)
-    flux = flux.at[0].set(jnp.where(closed, wall, flux[0]))
+def pressure_outlet(q, back_pressure):
+    """Flux, pressure and velocity at a stationary one-way inner outlet."""
+    rho, u, p = q[:3]
+    gamma = q[5] if q.shape[0] > 4 else GAMMA
+    g = gamma-1.
+    c = jnp.sqrt(gamma*p/rho)
+    wall = wall_pressure(q)
+    ratio = jnp.minimum(back_pressure, wall)/p
+    # A rarefaction reaches the outlet at most up to the sonic point.
+    sonic = jnp.clip((2.-g*u/c)/(gamma+1.), 0., 1.)
+    t = jnp.maximum(sonic, ratio**(.5*g/gamma))
+    d = t**(2./g)
+    expansion = jnp.array([rho*d, u+2.*c*(t-1.)/g, p*d*t*t])
+    # A compression changes the outlet only if its shock enters the gas.
+    speed = jnp.sqrt(((gamma+1.)*ratio+g)*p/(2.*rho))
+    z = jnp.where(u+speed > 0., ratio, 1.)
+    a = g/(gamma+1.)
+    shock = jnp.array([rho*(z+a)/(1.+a*z), u+(z-1.)*p/(rho*speed), p*z])
+    density, velocity, pressure = jnp.where(ratio > 1., shock, expansion)
+    closed = back_pressure >= wall
+    velocity = jnp.where(closed, 0., jnp.minimum(velocity, 0.))
+    pressure = jnp.where(closed, wall, pressure)
+    # Match the active internal energy in hllc when the frozen pressure
+    # index mixes isotropic and axial stresses. Carry the excess with mass.
+    excess = .75*(gamma-GAMMA)*(3.-gamma)*p/(g*rho)
+    mass = density*velocity
+    energy = mass*(.5*velocity**2+excess)+velocity*gamma*pressure/g
+    return jnp.array([mass, mass*velocity+pressure, energy]), pressure, velocity
+
+
+def inflow_fluxes(flux, lo, hi, outer, *, back_pressure=None, probes=None, sample=None):
+    if back_pressure is None:
+        # Outward gas sees a reflecting inner face. The sign of a nominally
+        # zero Riemann mass flux must not choose the pressure at that wall.
+        mirror = lo[0, 1] > 0.
+        sink_p = jnp.where(mirror, wall_pressure(lo[0]), lo[0, 2])
+        sink_v = 0.
+        wall = jnp.array([0., sink_p, 0.])
+        replace = mirror | (flux[0, 0] > 0.)
+        flux = flux.at[0].set(jnp.where(replace, wall, flux[0]))
+    else:
+        sink, sink_p, sink_v = pressure_outlet(lo[0], back_pressure)
+        flux = flux.at[0].set(sink)
+        replace = True
     # Prescribe inflow mass and entropy. The interior supplies the pressure.
     rho, speed, p = outer
     pressure = hi[-1, 2]
@@ -106,10 +142,10 @@ def inflow_fluxes(flux, lo, hi, outer, *, probes=None, sample=None):
     if probes is None:
         return flux
     face_p, face_v, hlle = sample
-    sink = (probes == 0) & closed
+    sink = (probes == 0) & replace
     supply = (probes == len(lo)) & inflow
-    face_p = jnp.where(sink, wall[1], jnp.where(supply, pressure, face_p))
-    face_v = jnp.where(sink, 0., jnp.where(supply, v, face_v))
+    face_p = jnp.where(sink, sink_p, jnp.where(supply, pressure, face_p))
+    face_v = jnp.where(sink, sink_v, jnp.where(supply, v, face_v))
     return flux, (face_p, face_v, hlle & ~(sink | supply))
 
 
@@ -118,7 +154,8 @@ def face_fluxes(lo, hi, area, w, face_phi, reservoir, *, probes=None):
     tensor = lo.shape[1] > 4
     left = jnp.vstack((jnp.asarray(lo[0]).at[1].multiply(-1.), hi))
     right = jnp.vstack((lo, hi[-1]))
-    if reservoir is not None:
+    back = getattr(reservoir, "back_pressure", None)
+    if reservoir is not None and back is None:
         # Absorb supersonic accretion. At subsonic inflow the exterior supplies
         # the incoming acoustic characteristic through the boundary Riemann solve.
         index = lo[0, 5] if tensor else GAMMA
@@ -134,9 +171,10 @@ def face_fluxes(lo, hi, area, w, face_phi, reservoir, *, probes=None):
         flux, sample = flux
     if reservoir is not None:
         if probes is None:
-            flux = inflow_fluxes(flux, lo, hi, reservoir.outer)
+            flux = inflow_fluxes(flux, lo, hi, reservoir.outer, back_pressure=back)
         else:
-            flux, sample = inflow_fluxes(flux, lo, hi, reservoir.outer, probes=probes, sample=sample)
+            flux, sample = inflow_fluxes(flux, lo, hi, reservoir.outer, back_pressure=back,
+                                         probes=probes, sample=sample)
         right = right.at[-1, 3].set(0.)
     flux = flux.at[:, 2].add(flux[:, 0] * face_phi)
     fraction = jnp.where(flux[:, 0] >= 0., left[:, 3], right[:, 3])
