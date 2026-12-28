@@ -1,4 +1,4 @@
-"""Transonic accretion in the truncated isothermal potential, in cgs units."""
+"""Transonic cooling inflows, in cgs units."""
 
 import jax
 import jax.numpy as jnp
@@ -28,7 +28,7 @@ def _cie(net, T):
     return theta, loss + coupling.neutral_loss(net, at, ions)
 
 
-def _cooling(net, vc, floor, curve):
+def _cooling(net, vc, floor, curve, max_cs2=0.):
     """Tabulate the loss against ln(c_s²/v_c²), preserving both sets of knots."""
     if net.exchange is not None:
         raise ValueError("CIE inflow requires a plasma without charge exchange")
@@ -41,7 +41,7 @@ def _cooling(net, vc, floor, curve):
         floor = max(floor, T[0])
         knots = np.r_[knots, np.log10(T)]
     low = np.log10(floor)
-    high = np.ceil(np.log10(3*vc**2/(g*K_B*float(net.nuclei.sum()))))
+    high = np.ceil(np.log10(max(3*vc**2, max_cs2)/(g*K_B*float(net.nuclei.sum()))))
     if low >= high:
         raise ValueError("Temperature floor exceeds the outer temperature")
     knots = np.sort(np.r_[low, knots[(knots > low) & (knots < high)], high])
@@ -75,11 +75,11 @@ def _joined(x, knots, *, inverse=False):
 
 
 def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_floor=1.e4,
-                 geometry=None):
+                 geometry=None, gravity=None):
     """Return profile(r) = [rho, v, P] and the positive accretion rate [g/s].
 
-    Radii are in cm and circular speed is in cm/s. The isothermal halo
-    truncates at rout, where the gas has zero Bernoulli parameter. Cooling
+    Radii are in cm and circular speed is in cm/s. By default an isothermal
+    halo truncates at rout, where the gas has zero Bernoulli parameter. Cooling
     follows the instantaneous collisional equilibrium model in Wind, with
     optional (T [K], loss/n_H² [erg cm³/s]). The pressure counts free
     electrons. Binding energy is excluded from the enthalpy as in CIE.
@@ -89,16 +89,47 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
     truncation or a steep cooling curve can preclude this branch.
     Supply the same geometry as Wind to solve in a stationary tube.
     The area must increase at the sonic point, away from any joins.
+
+    For spherical flow, gravity may supply potential(r), speed2(r) = dPhi/dlnr
+    and speed2_slope(r) = d(speed2)/dlnr for scalar or array radii.
+    Give vc at rout. The potential must be attractive and negative, with
+    its zero at infinity. The outer Bernoulli parameter remains zero.
+    Pass gravity.potential to Wind.
     """
     if not (0. < rin < rout < np.inf and 0. < sonic < rout and 0. < vc < np.inf
             and 0. < temperature_floor < np.inf):
         raise ValueError("Need positive finite radii, speed and floor with rin and sonic below rout")
-    loss = _cooling(plasma, vc, temperature_floor, cie_curve)
+    xmax = np.log(rout/sonic)
+    binding, depth, gradient, max_cs2 = 1+xmax, 1., 0., 0.
+    if gravity is not None:
+        if geometry is not None:
+            raise ValueError("Variable gravity requires spherical geometry")
+        if not np.isclose(gravity.speed2(rout)/vc**2, 1., rtol=1.e-9, atol=0.):
+            raise ValueError("Supply the circular speed at rout")
+        vs2 = gravity.speed2(sonic)
+        if not 0. < vs2 < np.inf:
+            raise ValueError("Need positive finite squared circular speed at the sonic point")
+        # Normalize speeds by the local circular speed. B <= 0 bounds the
+        # enthalpy everywhere by the depth of the potential at the cutout.
+        vc = np.sqrt(vs2)
+        depth = -gravity.potential(rout)/vc**2
+        binding = -gravity.potential(sonic)/vc**2
+        gradient = gravity.speed2_slope(sonic)/vc**2
+        max_cs2 = -(g-1)*gravity.potential(min(rin, sonic))
+        if not (0. < depth < binding < np.inf and 0. < max_cs2 < np.inf
+                and np.isfinite(gradient)):
+            raise ValueError("Need a negative attractive potential and finite sonic slope")
+        if binding <= 1.:
+            raise ValueError("Gravity at the sonic point precludes a bound cooling flow")
+
+    def force(x):
+        return 1. if gravity is None else gravity.speed2(sonic*np.exp(x))/vc**2
+
+    loss = _cooling(plasma, vc, temperature_floor, cie_curve, max_cs2)
     floor = np.exp(loss.x[0])/g
-    if g*floor >= g-1:
+    if g*floor >= (g-1)*depth:
         raise ValueError("Temperature floor exceeds the outer temperature")
     # x = ln(r/Rs), w = u²/vc², a = cs²/vc². At Rs, w = a = a0.
-    xmax = np.log(rout/sonic)
     eps = min(1.e-5, xmax/10)
     h, j = 2., 0.
     joins = np.array([])
@@ -125,7 +156,7 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
         b = g*delta-h*(g-1)
         d = h-alpha*delta
         coeff = (g-1)*d-b-2*delta
-        disc = coeff**2+4*(g+1)*(b*d+(h-1)*delta+j)
+        disc = coeff**2+4*(g+1)*(b*d+(h-1)*delta+j-gradient/a0)
         y = (-coeff-np.sqrt(max(disc, 0.)))/(2*(g+1))
         return np.array([2*y, b-(g-1)*y]), disc
 
@@ -142,12 +173,12 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
             slope_A = geometry.dlog_area(r)
             dilution = np.exp(x-state[0])*area_s/geometry.area(r)
         q = (h*a0-1)*dilution*rate/loss(np.log(a0))
-        y = (slope_A*a-1-q)/(w-a)
+        y = (slope_A*a-force(x)-q)/(w-a)
         return np.array([2*y, g*q/a-(g-1)*(slope_A+y)])
 
     def boundary(start, end, param):
         w, a = param[0]*np.exp(end)
-        return np.r_[start-eps*launch(param[0])[0], .5*w+a/(g-1)-1.]
+        return np.r_[start-eps*launch(param[0])[0], .5*w+a/(g-1)-depth]
 
     # Solve for the sonic temperature and the subsonic branch together.
     # Seed with the spherical asymptotes u² ~ 1/r and P/rho ~ 2vc²/3.
@@ -165,7 +196,7 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
 
     guess = .82
     a = guess+(2*g/3-guess)*(1-np.exp(-x))
-    a *= 1-.4*np.expm1(1.8*x)/np.expm1(1.8*xmax)
+    a *= (1-.4*np.expm1(1.8*x)/np.expm1(1.8*xmax))*force(x)
     trial = np.array([-x, np.log(a/guess)])
 
     def match(initial):
@@ -181,8 +212,8 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
             slope, _ = launch(guess)
             outer = match(trial+(slope[:, None]*x-trial)*np.exp(-x/.1))
     a0 = outer.p[0]
-    # Cooling requires q_s > 0 and B_s/vc² = 2a0-1-xmax < 0.
-    if not outer.success or not 1/h < a0 < (1+xmax)/2:
+    # Cooling requires q_s > 0 and B_s/vc² = 2a0-binding < 0.
+    if not outer.success or not 1/h < a0 < binding/2:
         raise ValueError("Could not match zero outer Bernoulli. Try increasing rout/sonic")
     slope, disc = launch(a0)
     if (disc <= 0. or slope[0] >= slope[1] or np.any(outer.y[0] >= outer.y[1])
@@ -218,8 +249,10 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
         cold_speed = _cold_tube(geometry, sonic, floor, xc, xmin, a0*np.exp(inner.y[0, -1]),
                                 mdot*loss(loss.x[0])/vc**4)
     elif inner.status:
-        cold = solve_ivp(lambda x, w: 2*w*(2*floor-1)/(w-floor), (xc, xmin),
+        cold = solve_ivp(lambda x, w: 2*w*(2*floor-force(x))/(w-floor), (xc, xmin),
                          a0*np.exp(inner.y[:1, -1]), dense_output=True, rtol=1.e-10, atol=1.e-12)
+        if gravity is not None and (not cold.success or np.any(cold.y <= g*floor)):
+            raise ValueError("Isothermal core lost its supersonic inflow")
 
     def profile(r):
         r = np.asarray(r, float)
