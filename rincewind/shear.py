@@ -148,21 +148,27 @@ class Limits:
     thin_time: float     # estimate, can lie on either side of the true time
 
 
-def limits(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
+def limits(enthalpy, density, loss, *, cold, hot, slip, exponent=1., to_cloud=0.):
     """Test the material requirements without solving for a layer.
 
     Use the same inputs as layers(). Multiply volume, cloud_time and
     wind_time by the capture rate. If any exceeds its local supply,
     the steady prescription fails at that rate. The bounds cover
     temperatures that rise past the wind temperature and return to it.
+    'to_cloud' is the fraction of incident power conducted into the
+    cloud. 'light_error' is also a fraction of the incident power.
     See docs/layer-limits.md.
     """
+    to_cloud = float(to_cloud)
+    if not 0. <= to_cloud < 1.:
+        raise ValueError("Choose to_cloud in [0, 1)")
     h, rho, g, curve, energy, thin, hot_density = _prepare(
-        enthalpy, density, loss, cold, hot, slip, exponent)
+        enthalpy, density, loss, cold, hot, slip, exponent, to_cloud)
     edge = float(cold) + energy * curve.x
     ratio = np.interp(edge, h, rho)/hot_density
-    eta, budget = _shear_limits.budgets(curve, ratio, np.interp(edge, h, g))
+    eta, budget = _shear_limits.budgets(curve, ratio, np.interp(edge, h, g), to_cloud)
     tau = thin*eta
     volume, cloud_mass, wind_mass = tau*budget
+    error = _shear_limits.light_error(curve, to_cloud, eta)
     return Limits(tau, volume/hot_density, cloud_mass, wind_mass,
-                  _shear_limits.light_error(curve), thin)
+                  error, thin*(1.-to_cloud)*(1.+to_cloud))
