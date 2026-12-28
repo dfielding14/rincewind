@@ -262,6 +262,8 @@ def _surface(model, excess, s, C, dt, G, L):
         return None
     drive = dt*model.law.stretch_rate(s, G, L)
     damping = (G/3.+L)/jnp.where(s.M > 0., s.M, 1.)
+    if hasattr(model.law, "shape_decay"):
+        damping += dt*model.law.shape_decay(s)
     # Integrate dx/dt = drive - damping*x at frozen stage coefficients.
     mean = jnp.where(damping > 0., -jnp.expm1(-damping)/jnp.where(damping > 0., damping, 1.), 1.)
     return sphere_measure(C)*(1.+excess*jnp.exp(-damping)+mean*drive)

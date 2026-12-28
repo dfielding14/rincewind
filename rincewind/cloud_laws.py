@@ -248,6 +248,8 @@ class CloudTail:
 
     stretch: float = 1.
     cooling_fraction: float = 1.
+    bow_shock: bool = False
+    dispersal: float = 0.
     retained_mass = True
     cooling_path = True
 
@@ -256,12 +258,20 @@ class CloudTail:
             raise ValueError("stretch must be nonnegative and finite")
         if not 0. < self.cooling_fraction <= 1.:
             raise ValueError("cooling_fraction must be in (0, 1]")
+        if not isinstance(self.bow_shock, bool):
+            raise ValueError("bow_shock must be True or False")
+        if not isfinite(self.dispersal) or self.dispersal < 0.:
+            raise ValueError("dispersal must be nonnegative and finite")
 
     @staticmethod
-    def mixing_area(retained, shape):
-        """Effective cooling area divided by the equal-volume sphere area."""
+    def mixing_area(retained, shape, mach2=None):
+        """Area in spherical units, optionally discounting a sheltered tail."""
         head = jnp.cbrt(retained)
-        return head*(head+(shape-1.))
+        tail = shape-1.
+        if mach2 is not None:
+            # Use the normal shock speed ratio as the exposed tail fraction.
+            tail *= .25 + .75/jnp.maximum(1., mach2)
+        return head*(head+tail)
 
     def stretch_rate(self, s, grow, loss):
         """Rate of increase in tail length, in units of two cloud radii."""
@@ -269,10 +279,23 @@ class CloudTail:
         factor = (1.-z)/jnp.maximum(z, 1.-z)
         return .5*self.stretch*factor*jnp.abs(s.slip)/s.radius
 
+    def shape_decay(self, s):
+        """Lose coherent tail area when lateral motions cross a head radius."""
+        if not self.dispersal:
+            return 0.
+        if s.cold_sigma is None:
+            raise ValueError("CloudTail dispersal requires internal cloud turbulence")
+        head = jnp.cbrt(s.retained)
+        spread = 2.*(s.shape-1.)*s.cold_sigma
+        q = head*jnp.abs(s.slip)/jnp.where(spread > 0., spread, 1.)
+        # Rayleigh probability for two independent transverse velocities.
+        chance = jnp.exp(-.5*q*q)
+        rate = self.dispersal*s.cold_sigma/(s.radius*jnp.where(head > 0., head, 1.))
+        return jnp.where((spread > 0.) & (head > 0.), chance*rate, 0.)
+
     def __call__(self, s, model, cooling):
         head = jnp.cbrt(s.retained)
         core = s.radius*head
-        surface = self.mixing_area(s.retained, s.shape)
         cool = s.inv_capture
         if cool is None:
             # Constant molecular weight and full thermalization of the slip.
@@ -295,11 +318,18 @@ class CloudTail:
 
         # N * 4 pi R^2 * rho. Only the surviving head intercepts pressure.
         scale = 3.*s.M/(s.chi*s.radius)
+        mach2 = s.slip**2/cs2
+        surface = self.mixing_area(s.retained, s.shape, mach2 if self.bow_shock else None)
         grow = model.f_cool*scale*surface*speed
         loss = model.f_mix*scale*head**2*jnp.sqrt(s.chi)*v*escaped
-        pressure = stagnation_excess(s.slip**2/cs2)
-        drag = model.c_drag*.25*scale*head**2*pressure*(cs2/GAMMA)*jnp.sign(s.slip)
-        return Exchange(grow, loss, drag)
+        pressure = stagnation_excess(mach2)
+        force = model.c_drag*.25*scale*head**2*pressure*(cs2/GAMMA)
+        if self.bow_shock:
+            # Capture brings the full incident momentum. Discount at most
+            # that impulse from pressure above one ambient pressure on A.
+            ambient = .25*scale*head**2*(cs2/GAMMA)
+            force = jnp.maximum(force-grow*jnp.abs(s.slip), jnp.minimum(force, ambient))
+        return Exchange(grow, loss, jnp.sign(s.slip)*force)
 
 
 LAWS = {"dutta25": Dutta25, "ng24-loss": NG24Loss, "fb22-net": FB22Net,

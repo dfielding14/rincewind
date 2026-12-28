@@ -70,6 +70,50 @@ class CloudGrowth(unittest.TestCase):
         with self.assertRaises(ValueError):
             CloudTail(cooling_fraction=0.)
 
+    def test_bow_shock_discounts_only_captured_momentum(self):
+        # Unit head radius, three head areas of tail and either sign of slip.
+        speed = np.sqrt(GAMMA*100.)
+        q = np.tile([1., 0., 100., 0.], (4, 1))
+        q[:, 1] = speed*np.array([.5, 3., -3., 3.])
+        C = np.tile([4.*np.pi*100./3., 0., 0., 0., 1.], (4, 1))
+
+        def model(bow):
+            law = CloudTail(bow_shock=bow)
+            return rates(q, C, replace(self.model, law=law, c_drag=.5), None,
+                         fields=lambda s: dict(inv_capture=np.array([1.e12, 1.e12, 1.e-6, 0.])),
+                         surface=4.*sphere_measure(C), retained_mass=C[:, 0])
+
+        base, trial = model(False), model(True)
+        # A Mach 3 shock gives v2/v1 = 1/3. The head stays fully exposed.
+        np.testing.assert_allclose(trial.grow, base.grow*np.array([1., .5, .5, 1.]))
+        np.testing.assert_allclose(trial.loss, base.loss)
+        np.testing.assert_allclose(trial.drag, [base.drag[0], 100.*np.pi,
+                                   base.drag[2]-q[2, 1]*trial.grow[2], base.drag[3]])
+
+    def test_lateral_dispersal_needs_coherent_length_and_internal_motion(self):
+        from rincewind.cloud_sources import _surface
+        from rincewind.clouds import local
+        from rincewind.radhydro import Medium
+
+        law = CloudTail(dispersal=1.)
+        model = replace(self.model, law=law)
+        q = np.tile([1., 2., 100., .7], (4, 1))
+        q[2, 1] = 0.
+        C = np.tile([100., 0., 0., 0., 1.], (4, 1))
+        K = (1.5*C[:, 0]*[1., 1., 4., 0.])[:, None]
+        area = sphere_measure(C)
+        s = local(q, C, model, None, cloud_K=K, surface=area*np.array([1., 2., 2., 2.]),
+                  retained_mass=C[:, 0])
+        rate = np.array([0., np.exp(-.5), 2., 0.])/s.radius
+        np.testing.assert_allclose(law.shape_decay(s), rate)
+        # A completely original cloud has no stretching speed.
+        B = _surface(model, s.shape-1., s, C, .4, 0., 0.)
+        np.testing.assert_allclose(B/area, 1.+(s.shape-1.)*np.exp(-.4*rate))
+        with self.assertRaisesRegex(ValueError, "internal cloud turbulence"):
+            Medium(clouds=model)
+        with self.assertRaises(ValueError):
+            CloudTail(dispersal=-1.)
+
     def test_last_part_of_the_path(self):
         # Stop near the cutoff only if the requested drop in enthalpy fits.
         q = np.array([[1., 1., 100., 0.]])
@@ -129,12 +173,15 @@ class CloudGrowth(unittest.TestCase):
     def test_radiating_wake_restart(self):
         from rincewind import radhydro as rh
         from rincewind.cascade import Cascade
+        from rincewind.cloud_internal import CloudTurbulence
         from rincewind.feedback import Wake
         from rincewind.geometry import Flared
 
         R = 3.e18
-        clouds = Clouds(1.e18, 2.e6, 1.e29, 7.e11, f_cool=1., f_mix=1., law=CloudTail())
+        law = CloudTail(bow_shock=True, dispersal=1.)
+        clouds = Clouds(1.e18, 2.e6, 1.e29, 7.e11, f_cool=1., f_mix=1., law=law)
         medium = rh.Medium(clouds=clouds, slip_heat=1., layers=2,
+                           internal=CloudTurbulence(dispersion=2.e5, capture=1.),
                            turbulence=Cascade(.1, R/10, separate_wakes=True), wake=Wake())
         wind = rh.Wind(np.linspace(0., 2.*R, 7), R, rh.hydrogen(),
                        mass=1.e19, power=1.e34, photons=1.e42, medium=medium,
@@ -146,6 +193,8 @@ class CloudGrowth(unittest.TestCase):
         checks = rh.cloud_checks(wind, shaped)
         np.testing.assert_allclose(f["cloud_head_radius"], .5*f["cloud_radius"])
         np.testing.assert_allclose(f["cloud_tail_length"], 2.*f["cloud_radius"])
+        # This initial flow is subsonic, so the whole tail is exposed.
+        np.testing.assert_allclose(f["capture_area"], f["interface_area"])
         np.testing.assert_allclose(checks["tail_radius_ratio"],
                                    f["cloud_tail_length"]/wind.profile(start)["radius"])
         np.testing.assert_allclose(checks["tail_pressure_change"], 0., atol=1.e-13)

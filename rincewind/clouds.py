@@ -386,6 +386,7 @@ class Local(NamedTuple):
     release: jax.Array | None = None
     cold_pressure: jax.Array | None = None
     retained: jax.Array | None = None
+    cold_sigma: jax.Array | None = None
 
 
 def sphere_measure(C):
@@ -524,7 +525,8 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
               jnp.zeros_like(M), None, q[:, 4:] if q.shape[1] > 4 else None,
               C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None,
               confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure,
-              retained=retained)
+              retained=retained,
+              cold_sigma=None if cloud_K is None else jnp.sqrt(jnp.maximum(support, 0.)))
     if fields is None:
         return s
     supplied = fields(s)
@@ -622,5 +624,7 @@ def _coupled(s, model, cooling):
     r = _rates(s, model, cooling)
     if model.stretching:
         drive = model.law.stretch_rate(s, r.grow, r.loss)
+        if hasattr(model.law, "shape_decay"):
+            drive = jnp.maximum(drive, model.law.shape_decay(s)*(s.shape-1.))
         counts = counts._replace(frequency=jnp.maximum(counts.frequency, drive/s.shape))
     return r, counts
