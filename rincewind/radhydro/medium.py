@@ -85,14 +85,15 @@ class Medium:
         if self.displacement is not None:
             if not isinstance(self.displacement, occupied.Displacement):
                 raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
-            if self.clouds is None or self.exchange_depth != 1.:
-                raise ValueError("Displacement requires whole clouds")
+            if self.clouds is None or self.clouds.population != "fixed":
+                raise ValueError("Displacement requires independent fixed cloud streams")
             if self.stress is not None:
                 raise ValueError("Displacement requires isotropic pressure support")
             if self.turbulence is not None and self.turbulence.flux_memory:
                 raise ValueError("Flux memory is unstable with displacement. Use diffusive mixing")
-            if self.clouds.population != "fixed" or self.clouds.law != "fb22":
-                raise ValueError("Displacement supports fixed streams with FB22 or StrippedGas")
+            law = self.clouds.law
+            if law != "fb22" and not isinstance(law, (CloudTail, MixingParcel)):
+                raise ValueError("Displacement supports FB22, CloudTail, MixingParcel or StrippedGas")
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:

@@ -10,9 +10,10 @@ import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from rincewind import cloud_sources, radhydro as rh
+from rincewind import cloud_skin, cloud_sources, radhydro as rh
 from rincewind.cascade import Cascade
-from rincewind.clouds import Clouds, Exchange, Sizes
+from rincewind.cloud_laws import CloudTail, MixingParcel
+from rincewind.clouds import Clouds, Exchange, Sizes, sphere_measure
 from rincewind.feedback import Wake
 from rincewind.geometry import Tabulated
 from rincewind.physics import GAMMA
@@ -98,6 +99,96 @@ class LocalTests(unittest.TestCase):
         expected = -187.5*np.expm1(GAMMA*np.log1p(change))
         assert_allclose(b.radiation, expected, rtol=1.e-7)
 
+    def test_surface_transfer_uses_compressed_layers_and_full_cell_geometry(self):
+        # P=100, V_hot=1, V_cloud=.25. The skin is twice as hot as the core.
+        weights = (.75, .25)
+        hot = jnp.array([[1., 0., 150., 1., 0., 0.]])
+        C = jnp.array([[[1., 0., 62.5, 0., 1., 37.5, 25.]]])
+
+        def probe(s, book):
+            return jnp.stack([s.pressure[0], s.volume[0], s.rho[0], s.temperature[0, 0]])
+
+        def transfer(grow, loss):
+            model = Clouds(0., 0., 1., 25., law=lambda *args: Exchange(grow, loss))
+            return cloud_sources.exchange_cells(
+                hot, C, jnp.ones(1), jnp.zeros(1), 1., model, temperature=jnp.array([[25.]]),
+                cell_volume=jnp.array([1.25]), skin=weights, emit=probe)[2]
+
+        # Peeling exposes cooler gas. It changes the open volume at constant P.
+        b = transfer(0., .02)
+        shed, final = cloud_skin.thermal(weights, C, jnp.zeros((1, 1)), jnp.full((1, 1), .01))
+        assert_allclose(b.photons, [100., 1.25, 1.01/(1.+.01*shed.item()/250.), .4*final.item()])
+        assert_allclose(b.radiation, 0.)
+
+        # Condensation keeps h_skin/h_hot fixed. Check cubic local error
+        # against the integrated pressure equation in docs/displacement.md.
+        errors = []
+        for grow in (.02, .01):
+            b = transfer(grow, 0.)
+            assert_allclose(b.photons[3], 40.*(b.photons[0]/100.)**.4)
+            exact = -187.5*np.expm1(GAMMA*np.log1p(-.48*grow))
+            errors.append(abs(b.radiation.item()-exact))
+        self.assertLess(errors[1], .14*errors[0])
+
+    def test_cloud_tail_uses_intrinsic_pressure_on_its_surviving_head(self):
+        # Each phase occupies half the cell. Hot rho=1, P_thermal=80,
+        # P_total=100. One cloud has volume 1 and a half-radius head.
+        hot = jnp.array([[1., 4., 158., 1.]])
+        C = jnp.array([[[4., -8., 258., 0., 1.]]])
+        model = Clouds(0., 0., 4., 25., c_drag=.5, law=CloudTail())
+        dt = 1.e-9
+        _, _, b, _ = cloud_sources.exchange_cells(
+            hot, C, jnp.ones(1), jnp.zeros(1), dt, model, cell_volume=jnp.array([2.]),
+            temperature=jnp.array([[25.]]), surface=4.*sphere_measure(C),
+            retained_mass=C[..., 0]/8., KL=jnp.array([[30., 30.]]), confinement=True,
+            fields=lambda s: dict(inv_capture=3.))
+        r = (3./(4.*np.pi))**(1./3.)
+        mach2 = 6.**2/(GAMMA*80.)
+        pressure = 80.*((1.+mach2/3.)**2.5-1.)  # subsonic stagnation excess
+        assert_allclose(b.drag/dt, .5*np.pi*(r/2.)**2*pressure, rtol=1.e-7)
+        v = 6.*model.f_turb
+        da = 3.*r/(2.*v)
+        speed = v*min(da**.5, da**.25)
+        area = 4.*np.pi*r*r*.5*(.5+3.)
+        assert_allclose(b.grow/dt, model.f_cool*area*speed, rtol=1.e-7)
+
+    def test_pressure_collapse_converges_in_a_closed_cell(self):
+        # Begin at P=1 and f=.001. Prescribe capture of 99.9% of the
+        # diffuse mass with no slip, transport or other cooling.
+        g, V = self.g, self.g.volume
+        C = V[:, None]*jnp.array([[[1., 0., .0025, 0., 1., .0025]]])
+        U, _ = occupied.release(g, V[:, None]*jnp.array([1., 0., 1.5, 1.]), C)
+        clouds = Clouds(0., 0., 1., .001, law=lambda s, *_: Exchange(s.volume[None]))
+
+        @jax.jit
+        def advance(n):
+            def capture(_, state):
+                s, lost = state
+                hot, E = occupied.intrinsic(g, s.hot, s.cold, True)
+                P = buoyancy.pressure(hot, E)
+                dt = (1.-.001**(1./n))*E[0, 0]/V[0]
+                theta = cloud_sources.cloud_temperature(s.cold, g.phi, clouds)
+                _, cold, b, _ = cloud_sources.exchange_cells(
+                    jnp.column_stack((E, jnp.zeros_like(V))), s.cold, hot.volume,
+                    g.phi, dt, clouds, temperature=theta, cell_volume=V)
+                B = s.hot+b.hot[:, :4]
+                B, end = multifluid.compress(g, B, s._replace(cold=cold), P, self.model)
+                return end._replace(hot=B), lost+b.radiation.sum()
+
+            start = self.s._replace(hot=U, cold=C)
+            return jax.lax.fori_loop(0, n, capture, (start, 0.))
+
+        errors = []
+        for n in (256, 512):
+            s, lost = advance(n)
+            hot, E = occupied.intrinsic(g, s.hot, s.cold, True)
+            P = buoyancy.pressure(hot, E)
+            errors.append(abs(P/(1.-.999**3)**GAMMA-1.).max())
+            assert_allclose(1.-hot.volume/V, 2./3., atol=.0002)
+            assert_allclose(s.hot[:, 2].sum()+s.cold[..., 2].sum()+lost, 1.5*V.sum(), rtol=2.e-13)
+        self.assertLess(errors[0], .0004)
+        self.assertLess(errors[1], .26*errors[0])
+
     def test_terminal_merger_heats_the_stream_and_compresses_the_gas(self):
         g, V = self.g, self.g.volume[:, None]
         model = replace(self.model, clouds=replace(self.model.clouds, f_turb=0.))
@@ -171,6 +262,73 @@ class LocalTests(unittest.TestCase):
 
 
 class DisplacedWindTests(unittest.TestCase):
+    def test_escaping_parcels_and_eddy_enthalpy_still_radiate_with_skin_heat(self):
+        R, dt = 1.e18, 1.e5
+        net = rh.hydrogen([13.6, 55., 500.])
+        net.bands[:] = net.power[..., None]*np.array([.3, .1])/net.photon
+        sizes = Sizes((1.e28, 1.e30), (.5, .5))
+        law = MixingParcel(partial_cooling=True, stretch=.2)
+        clouds = Clouds(0., 0., sizes, 8.e11, law=law)
+        model = rh.Medium(clouds=clouds, displacement=rh.Displacement(1.e24),
+                          layers=2, exchange_depth=.25, skin_heat=1., implicit=True,
+                          interface_light="path", slip_heat=1., turbulence=Cascade(),
+                          wake=Wake(), internal=rh.CloudTurbulence(1.e5, capture=.8))
+        w = rh.Wind([0., R, 2.*R], R, net, medium=model)
+        seed = rh.CloudSeed(5.e-23, velocity=[[-2.e6], [2.e6]], temperature=1.e4)
+        s = w.initial(1., 1.e6, 1.e7, ions=[0., 1.], clouds=seed, eddies=(4.e6, R/5.))
+        step = jax.jit(interface.exchange, static_argnames="opt")
+        U, ions, extra, loss, change, heat = step(
+            w.inputs, w.options, w.grid(s), s.U, s.ions, s.medium, 0., dt)
+        end = s._replace(U=U, ions=ions, medium=extra)
+        self.assertLess(change, 1.)
+        b = w.transfers(end)
+        for key in ("growth", "shedding", "internal_capture", "skin_heat", "partial_loss", "dropout"):
+            self.assertGreater(b[key], 0.)
+        # Midpoint compression changes the specific eddy energy slightly.
+        assert_allclose(loss-b["partial_loss"], GAMMA*b["dropout"], rtol=.002)
+        assert_allclose(dt*extra.interface.sum(0)*net.photon/loss, [.3, .1], rtol=1.e-12)
+        a, z = w.phases(s), w.phases(end)
+        V = w.grid(s).volume
+        assert_allclose((z["mass"]/z["density"]).sum(1), V)
+        pressure = w.profile(end)["total_pressure"]-w.profile(s)["total_pressure"]
+        kinetic = .5*(z["mass"]*z["velocity"]**2-a["mass"]*a["velocity"]**2).sum()
+        assert_allclose((pressure*V).sum()/(GAMMA-1.)+kinetic, -loss-heat.sum(), rtol=1.e-7)
+        for key in ("internal_energy", "turbulent_energy"):
+            assert_allclose(w.residuals(end)[key]/s.initial[2], 0., atol=2.e-14)
+
+    def test_moving_cloud_tail_preserves_head_and_area_through_viscous_work(self):
+        R = 3.e18
+        clouds = Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(cooling_fraction=.98))
+        model = rh.Medium(clouds=clouds, displacement=rh.Displacement(1.e25),
+                          layers=2, exchange_depth=.2, skin_heat=.1, implicit=True,
+                          slip_heat=1., interface_light="path")
+        w = rh.Wind(np.linspace(0., 2.*R, 7), R, rh.hydrogen(), medium=model,
+                    material_face=4, photons=1.e43)
+        s = w.initial(1., 1.e6, 3.e7, ions=[0., 1.],
+                      clouds=rh.CloudSeed(3.e-23, 1.e6, 1.e4))
+        # An already grown tail with half the sphere radius in its head.
+        m = s.medium._replace(retained_mass=s.medium.retained_mass/8., surface=4.*s.medium.surface)
+        s = s._replace(medium=m)
+        _, viscous, _, _ = multifluid.viscous(w.grid(s), s.U, m, 1.e7, model)
+        assert_array_equal(viscous.retained_mass, m.retained_mass)
+        assert_array_equal(viscous.surface, m.surface)
+        a = w.phases(s)
+        sphere = 4.*np.pi*a["cloud_radius"]**2*m.cold[..., 4]
+        assert_allclose(a["interface_area"]/sphere, .5*(.5+3.))
+        end = w.advance(s, 1.e7)
+        a = w.phases(end)
+        self.assertGreater(end.contact_radius, s.contact_radius)
+        assert_allclose((a["mass"]/a["density"]).sum(1), w.grid(end).volume, rtol=1.e-13)
+        self.assertLess(a["cloud_retained_mass"].sum(), m.retained_mass.sum())
+        self.assertTrue(np.all(a["cloud_retained_mass"] <= end.medium.cold[..., 0]))
+        t = w.transfers(end)
+        for key in ("growth", "shedding", "mixing_loss", "skin_heat", "viscous_heat"):
+            self.assertTrue(np.all(t[key] > 0.))
+        residual = w.residuals(end)
+        for i, key in enumerate(("mass", "momentum", "energy")):
+            assert_allclose(residual[key]/s.initial[i], 0., atol=2.e-12)
+        assert_allclose(residual["photons"]/end.photons.sum(), 0., atol=2.e-12)
+
     def test_entrained_eddies_keep_their_specific_energy(self):
         size = Sizes([1.e24, 3.e23], [1., 0.])
         clouds = Clouds(0., 0., size, 8.e11, f_mix=0., f_cool=1., c_drag=0.)

@@ -67,7 +67,7 @@ def _emit(p, opt, s, book):
     """Keep photons a surviving cloud can retain separate until the last substep."""
     full, escaped = book.radiation-book.partial, book.partial
     if opt.medium.skin_heat or book.stirring is not None:
-        donor = jnp.maximum(full-book.dropout, 0.)
+        donor = jnp.maximum(full-book.eddy_loss, 0.)
         stir = 0. if book.stirring is None else book.stirring
         reserve = stir + opt.medium.skin_heat*(donor-stir)
         full = jnp.stack((full-reserve, reserve))
@@ -205,7 +205,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     if model.skin_heat:
         # Only a surviving stream can accept heat. Turbulent dropout and
         # partial cooling of escaping parcels remain prompt losses.
-        donor = jnp.maximum(book.radiation-book.dropout-book.partial, 0.)
+        donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
         retained = jnp.where(cold[..., 0] > 0., model.skin_heat*donor, 0.)
         book = book._replace(radiation=book.radiation-retained)
         # Phase 0 is diffuse. The last layer of each stream is its surface.

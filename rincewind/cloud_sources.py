@@ -44,6 +44,12 @@ class Ledger(NamedTuple):
     retained_mass: jax.Array | None = None  # surviving launch material
     photons: jax.Array | None = None  # optional integrated photon counts
     stirring: jax.Array | None = None  # portion of radiation available to a surviving cloud
+    eddy_enthalpy: jax.Array | None = None  # midpoint eddy loss in occupied volumes
+
+    @property
+    def eddy_loss(self):
+        """Prompt cooling from diffuse eddies, including pressure work."""
+        return self.dropout if self.eddy_enthalpy is None else self.eddy_enthalpy
 
 
 def _sum_classes(y):
@@ -308,7 +314,10 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     stream = replace(model, population="fixed") if model.sectional else model
 
     def rates(q, C, t, M, eddies):
-        s = local(q, C, stream, cooling, time=t, **geom,
+        # Cloud separations use the whole cell. Gas pressure and density
+        # use only the volume open to the diffuse phase.
+        geometry = geom if cell is None else dict(geom, volume=cell)
+        s = local(q, C, stream, cooling, time=t, **geometry,
                   confining=_pressure(q, geom["volume"], eddies, confinement),
                   fields=_fields(fields, M, eddies, wake))
         return s, *_coupled(s, stream, cooling)
@@ -372,7 +381,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         # Evaluate the same midpoint law at the changed common pressure
         # and diffuse volume. A comoving withdrawal at matched enthalpy
         # leaves the thermodynamic states unchanged.
-        change = hc*(g-l)
+        change = shed*(g-l)
         if K is not None:
             change += GAMMA*(remaining-K).sum(-1)
         volume, initial = geom["volume"], p
@@ -388,6 +397,11 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
             km = cascade.adiabatic(km, volume*keep/geom["volume"])
             pressure -= (GAMMA-1.)*cascade.energy(km)/geom["volume"]
         geom["temperature"] = T*z
+        if skin is not None:
+            # The skin law reads its temperature from the transported
+            # layer records. Scale only their thermal enthalpies.
+            layer = cloud_skin.records(cmatter, skin).at[..., -1].multiply(z[:, None])
+            cmatter = layer.reshape(cmatter.shape)
         if K is not None:
             geom["cloud_K"] = remaining*z[:, None]
         qm = qm.at[:, 0].set(hm/geom["volume"]).at[:, 2].set(pressure)
@@ -408,6 +422,11 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     mid, r, counts = rates(qm, Cm, time+.5*dt, hm, km)
     midheat = hc if skin is None and cell is None else CP*mid.temperature
     peak = dt*jnp.maximum(freq, frequency(qm, hm, Cm, r, midheat, counts, skin))
+    if cell is not None:
+        # A failed prediction must trigger a retry. A negative thermal
+        # pressure would otherwise simply switch off the local rates.
+        valid = (geom["volume"] > 0.) & (hm > 0.) & (qm[:, 2] > 0.)
+        peak = jnp.where(jnp.all(valid) & jnp.all(cm >= 0.), peak, jnp.inf)
     G, L, D = (dt*value for value in r[:3])
     partial = dt*r.partial
     hh = CP*qm[:, 2]/qm[:, 0]
@@ -439,7 +458,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     hot = (-delta).at[..., 2].add(-radiation)
     if skin is not None:
         hot = jnp.concatenate((hot, dh), axis=-1)
-        peak = jnp.where(jnp.any((G > 0.) & (hh < hc)), jnp.inf, peak)
+        peak = jnp.where(jnp.any((G > 0.) & (hh < target)), jnp.inf, peak)
     elif U.shape[-1] > 4:
         transfer = jax.vmap(_transfer(Mh, safe, G, L), in_axes=(-1, -1, None), out_axes=-1)
         change, hot_donor, cold_donor = transfer(h, c, 0.)
@@ -477,6 +496,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
                     _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial,
                     work=work, cloud_K=retained, volume_credit=volume_credit)
+    if cell is not None and km is not None:
+        ledger = ledger._replace(eddy_enthalpy=loss)
     if original is not None:
         kept = _retained_mass(original, Mc, G, L, (C-remnant)[..., 0])
         ledger = ledger._replace(retained_mass=kept)
@@ -582,7 +603,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     balance, and the ledger retains the credit of surviving material.
     Optional skin gives a fixed tuple of layer mass fractions. Each
     cloud record ends in thermal enthalpy. See docs/cloud-skin.md.
-    When cell_volume is supplied, volume gives the diffuse volume.
+    When cell_volume is supplied, volume gives the diffuse volume and
+    the rate law receives the full cell_volume in Local.volume.
     The gas energy increment applies to E_hot − P V_cloud. The caller
     must apply the reversible pressure work. See docs/displacement.md.
     An optional linear track(record) selects passive quantities for
@@ -632,8 +654,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     if cell_volume is not None:
         if cloud_density is not None or volume_credit is not None:
             raise ValueError("Volume displacement requires instantaneous pressure balance")
-        if model.sectional or skin is not None or temperature is None:
-            raise ValueError("Volume displacement requires whole thermal streams")
+        if model.sectional or temperature is None:
+            raise ValueError("Volume displacement requires independent thermal streams")
         if KL is not None and not confinement:
             raise ValueError("Volume displacement requires total pressure confinement")
         geom["cell_volume"] = cell_volume
