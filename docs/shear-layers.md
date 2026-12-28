@@ -105,6 +105,22 @@ A negative slope means the layer peaked above $h_h$. The thin estimate works whe
 
 Try changing the `CloudSeed` temperature to 11,800 K. Path 0 at the rim now gives three profiles with $r=0.748$, $0.240$ and $0.058$. Here $2k-1=0.494$, so the last two turn over. The first two widths agree to one part in a million, yet their wind masses differ by a factor of 4.3. All three widths are still comparable to the head radius.
 
+## Can a temperature disturbance grow?
+
+If $1-2k+r<0$, the temperature has passed through a maximum. **That layer has a growing thermal mode if the cloud maintains its temperature and wind capture rate.** This result is for the isobaric model above. Compare the growth time with the cloud age. The sign alone gives no estimate of the rate. An insulated cloud whose temperature can change has a different response.
+
+To see why, use $e=(h-h_c)/A$, $C=\rho g/\rho_h$ and $R=\tau g\mathcal L/(\rho_h A)$. Hold the thermal pressure, $D_0$, the slip and the two reservoir temperatures fixed. With mass per area $m$ increasing toward the wind, the inward diffusive flux of wind material in units of $j$ is $Q=\rho^2 D\,\partial_m Y/j$. On the steady solution $Q=1-Y$ and $e''+2k=R(e)$, where primes denote derivatives in $Y$.
+
+Allow heat flux into the cloud during a disturbance. Write $f=\delta e$, $B=\delta Q$ with time dependence $\exp(\lambda t/\tau)$ and zero values of both at the endpoints. The mass per $dY$ in units of $j\tau$ is $C(1-Y)^2/Q$. Its evolution and heat diffusion at fixed $Y$ give
+$$
+(-\partial_Y^2 + R_e + \lambda C)f = 2RB/(1-Y),\qquad
+(-\partial_Y^2 + \lambda C)B = \lambda(1-Y)C_e f .
+$$
+
+Subscripts denote derivatives in $e$. With constant $C$, the material disturbance decays independently. The function $e'$ solves the undriven thermal equation at $\lambda=0$ and vanishes at the cloud. By the Sturm oscillation theorem, each internal zero of $e'$ gives one growing mode. For example, if $C=1$, $R_e=-\omega^2$ and $e\propto1-\cos(\omega Y)$, the largest thermal growth rate is $(\omega^2-\pi^2)/\tau$. [The analytic test](../tests/test_shear.py) crosses this threshold.
+
+For positive variable $C$ and bounded piecewise smooth coefficients, shoot the two equations from $Y=0$ with unit initial slopes in turn. These values at the wind are finite even if $f'$ diverges there for a trial slope. The determinant of their endpoint values is negative at $\lambda=0$ if $e'(1)<0$, since it equals $e'(1)/e''(0)$. At large positive $\lambda$ it is positive. Indeed a zero would require $\|B/(1-Y)\|_\infty\le\|C_e/C\|_\infty\|f\|_\infty$ by the maximum principle. At the largest $|f|$ the thermal equation then gives $\lambda\min C\le 2\max R\,\|C_e/C\|_\infty-\min R_e$. This bound holds as the coupling is turned off, when the large-$\lambda$ determinant is positive. Hence there is a zero at a positive growth rate. **A rising layer may still have other instabilities.**
+
 ## When should I distrust a steady layer?
 
 - The gases must be near pressure balance. Require $j/\rho$ well below the sound speed throughout the layer, especially where the density is lowest. Check that the surface can accept stress $jw$ and that the width is small compared with the local radius of curvature.
