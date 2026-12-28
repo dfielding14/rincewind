@@ -84,6 +84,31 @@ class LymanWernerTests(unittest.TestCase):
         assert_allclose(m + c + t, 1., rtol=5.e-16)
         assert_allclose(m[-1, 0], .98319194, rtol=1.e-8)
 
+    def test_subgroups_recover_slab_shielding(self):
+        w, sigma = lw.subgroups()
+        self.assertTrue(np.all(w > 0) and np.all(sigma >= 0))
+        assert_allclose(w.sum(), 1., rtol=5.e-16)
+        thin = lw.DRAINE_RATE/(lw.YIELD*lw.DRAINE_FLUX)
+        assert_allclose(w @ sigma, thin, rtol=5.e-16)
+        N = np.geomspace(1.e8, 1.e26, 301)
+        transmitted = np.exp(-N[:, None]*sigma)
+        rate = transmitted @ (w*sigma)/thin
+        assert_allclose(rate, lw.shielding(N), rtol=2.e-4, atol=1.e-8)
+        through = 1 - thin*N*lw.shielding(0., step=N)
+        assert_allclose(transmitted @ w, through, rtol=2.e-4)
+
+    def test_subgroups_share_external_and_internal_light_with_dust(self):
+        w, sigma = lw.subgroups()
+        N = np.geomspace(1.e8, 1.e26, 37)[:, None]
+        tau = np.r_[0., np.geomspace(1.e-9, 1.e6, 31)]
+        lines, dust = N[..., None]*sigma, tau[:, None]
+        eta, path = sphere_weights(lines+dust)
+        for internal, exposure in [(False, 2*eta/3), (True, path)]:
+            m = (lines*exposure) @ w
+            c = (dust*exposure) @ w
+            expected = lw.competition(N, tau, internal=internal)
+            assert_allclose([m, c, 1-m-c], expected, rtol=2.e-4, atol=1.e-14)
+
     def test_domain(self):
         for args in ((-1, 1), (1, -1), (np.inf, 0), (0, np.nan), (1, 1, [0, 2])):
             with self.assertRaises(ValueError):
