@@ -77,7 +77,7 @@ def _cool(matrix, rhs, e, loss, at_cloud, dt):
         pinned &= ~free
 
 
-def _step(dm, previous, K, loss, at_cloud, k, f, u, dt):
+def _step(dm, previous, K, loss, at_cloud, k, f, u, dt, entry=1.):
     """Advance tangential velocity, wind origin and excess enthalpy together."""
     y, z, cloud, e = previous
     a, d = _transport(dm, K, u, dt)
@@ -105,7 +105,7 @@ def _step(dm, previous, K, loss, at_cloud, k, f, u, dt):
     release = (Y-y)**2
     release[1:] -= a[2, :-1]*np.diff(Y)**2
     release[:-1] -= a[0, 1:]*np.diff(Y)**2
-    release[-1] += feed*(1.-Y[-1])**2
+    release[-1] += entry*feed*(1.-Y[-1])**2
     release[0] += dt*d[0]*Y[0]**2/dm[0]
     rhs = e + k*release
     rhs[-1] += (1.-k)*feed
@@ -136,7 +136,7 @@ def _tests(state, d, rates, density, variance, slip, flux):
 
 
 def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
-           time, marker, cells, step, supply):
+           time, marker, cells, step, supply, entry=1.):
     """Feed an all-cloud slab. Time and mass/uptake have the same units."""
     ages = np.asarray(ages, float)
     if (ages.ndim != 1 or not ages.size or not np.isfinite(ages).all()
@@ -150,10 +150,13 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
     k = .5*slip**2/energy
     if not 0. <= k < 1. or not 0. < marker <= 1.:
         raise ValueError("Check donor enthalpies and marker fraction")
+    if not 0. <= entry <= 1.:
+        raise ValueError("Choose the entry heating fraction in [0, 1]")
 
-    def account(x):
+    def account(x, braking):
         return dict(incoming=rate*x[0], momentum=rate*slip*x[1], captured=rate*x[2],
-                    heat=rate*energy*x[3], light=rate*energy*x[4])
+                    heat=rate*energy*x[3], light=rate*energy*x[4],
+                    external=rate*energy*(1.-entry)*braking)
 
     state = np.zeros((4, cells))
     state[2] = 1.
@@ -162,6 +165,7 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
     at_cloud = loss/(r*energy)
     t = 0.
     delivery_limit = 0.
+    brakes = 0.
 
     for age in ages:
         while t < age:
@@ -173,7 +177,9 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
                 raise ValueError("Supply a finite nonnegative rate multiplier")
             K = time*(r/hot_density)*(1.-state[0])**2
             state, current, d, L = _step(dm, state, K, loss/(r*energy), at_cloud,
-                                         k, marker, u, dt)
+                                         k, marker, u, dt, entry)
+            braking = k*u*(1.-state[0, -1])**2
+            brakes += dt*braking
             total += dt*current
             # Infinitely fast mixing maximizes cumulative delivery.
             entered = dt*u
@@ -185,7 +191,7 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
         z = np.where(z > .5, 1.-cloud, z)
         H = e+k*y**2
         stored = np.array([y, z, H]) @ dm
-        residual = stored + total[1:4] + [0., 0., total[4]] - total[0]
+        residual = stored + total[1:4] + [0., 0., total[4]+(1.-entry)*brakes] - total[0]
         checks = _tests(state, d, current, r, variance, slip, flux)
         checks["budget"] = np.max(abs(residual))/max(total[0], np.finfo(float).tiny)
         checks["cooling_error"] = dm @ np.where(e > 0., abs(L-loss/(r*energy)), 0.)
@@ -196,7 +202,8 @@ def evolve(ages, properties, *, rate, flux, mass, energy, slip, hot_density,
         checks["eddy_length"] = length.max()/checks["width"]
         checks["floor_light"] = dm @ np.where(e == 0., L, 0.)
         checks["delivery_limit"] = rate*delivery_limit
+        checks["entry_fraction"] = brakes/(k*total[0]) if k*total[0] > 0. else 0.
         if not np.isfinite(checks["budget"]) or checks["budget"] > 1.e-6:
             raise ArithmeticError("Unresolved energy or mass transfer. Try a smaller step")
         yield Surface(age, rate*dm, slip*y, z, energy*H, r, T,
-                      rate*energy*dm*L, account(current), account(total), checks)
+                      rate*energy*dm*L, account(current, braking), account(total, brakes), checks)

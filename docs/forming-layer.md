@@ -3,8 +3,8 @@
 # Can a surface shine before wind material reaches the cloud?
 
 Fresh wind can heat a cloud surface almost immediately. The first gas
-to cool there can be gas from the cloud itself. A large luminosity
-could then overstate the growth rate of the cloud.
+to cool there can be gas from the cloud itself. Luminosity could then
+overstate the delivery of newly captured wind to the cloud interior.
 
 `forming_layer` is a time-dependent **diagnostic** for this situation.
 It evolves a column of initially pure cloud material between a wind
@@ -62,13 +62,14 @@ unrealistically fast mixing.
 | `momentum` | Tangential impulse delivered to the interior |
 | `heat` | Power or energy delivered to the interior above the incoming cloud enthalpy |
 | `light` | Power or energy radiated by the slab |
+| `external` | Energy deposited outside the slab as the wind slows down |
 
 For example, the difference between `q.totals["incoming"]` and
 `q.totals["captured"]` equals `q.mass @ q.origin`, the wind mass
 still within the layer. Check the same balance for momentum, using
 `q.velocity`, and for energy, using `q.energy`. The wind enters at
 relative speed $w$ carrying $A=h_h-h_c+w^2/2$ per gram. Include
-light as a loss when balancing energy. `q.light` gives individual
+light and external heating as losses when balancing energy. `q.light` gives individual
 zone powers at `q.temperature` and `q.density`. This light would
 replace the wind's interface emission in an observation.
 
@@ -95,7 +96,7 @@ $\mathcal L/(\rho A)$, limited locally to keep $e\ge0$. This
 excludes radiation paid by the initial cloud gas. Cooling of gas
 already at the cloud enthalpy can radiate newly arriving power.
 
-All three fluxes at the wind edge equal $u$. At the cloud set
+By default all three fluxes at the wind edge equal $u$. At the cloud set
 $y=H=0$. Let $uj/f$ of local gas enter the interior and
 $uj(1-f)/f$ of resident gas return each second per unit area,
 where $f$ is the wind share of the [donor blend](cloud-growth.md).
@@ -111,6 +112,15 @@ a positive local rate $2kK(\partial_m y)^2$ of conversion from
 tangential kinetic energy to $e$ and an additional
 $uk(1-y)^2$ at the wind edge. Applying the transport separately
 to $e$ without these terms would lose energy.
+
+Check `entry_fraction`, the fraction of all incident slip energy
+converted at the wind boundary. It can approach one when a fast
+wind strikes initially slow, dense gas. Depositing this heat in
+the cloud gas can dominate the resulting luminosity. Try `entry=0`
+to send the entire boundary term to `external` or choose an
+intermediate fraction to deposit here. No temperature or spectrum
+is assigned to the rest. Momentum still arrives at the same rate.
+Use this as a sensitivity test of where braking occurs.
 
 ## A bound independent of the cooling law
 
@@ -135,12 +145,13 @@ $B^2/(2fM)$ can reach the interior in the continuum limit.
 
 ## What to check
 
-- Double `cells` and halve `step`, the fractional step in age.
+- Separately double `cells` and halve `step`, the fractional step in age.
   `budget` measures relative error in the three integrated balances.
   `cooling_error` compares the time step's radiated power to the
   cooling law at its end, relative to nominal incident power,
-  in zones above the floor. A small budget error alone says
-  little about profile accuracy.
+  in zones above the floor. An earlier step may have skipped a
+  narrow cooling peak even if this error is zero. Check the
+  temperatures as well as the total light on refinement.
 - Inspect `width` in cm. Compare `correlation` to the chosen
   stress limit and `origin` to 1. These estimate the required
   velocity and tracer covariances at zone centers. They can miss

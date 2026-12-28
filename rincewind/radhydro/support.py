@@ -231,14 +231,15 @@ def _local_loss(wind, curve, electrons, z):
 
 
 def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
-                  time=None, step=.01, supply=None):
+                  time=None, step=.01, supply=None, entry=1.):
     """Expose a fraction of one cloud to fresh wind. Ages in seconds.
 
     Return snapshots with physical mass, light and rates delivered to
     the cloud. By default the supply and diffusivity follow ShearDrive.
     Override its time with a steady profile's layer.time and use
     supply(t) as a multiplier of the incident rate. Conditions and
-    equilibrium cooling stay fixed. This leaves the wind unchanged.
+    equilibrium cooling stay fixed. Set entry=0 to deposit the energy
+    from braking at the wind edge elsewhere. The wind is unchanged.
     See docs/forming-layer.md.
     """
     from .. import _formation, shear_pressure
@@ -266,7 +267,7 @@ def forming_layer(wind, state, cell, ages, *, fraction, stream=0, cells=256,
     return tuple(_formation.evolve(
         ages, properties, rate=uptake, flux=flux, mass=fraction*float(local.M[point]),
         energy=available, slip=slip, hot_density=np.interp(hot, h, rho), time=time,
-        marker=marker, cells=cells, step=step, supply=supply))
+        marker=marker, cells=cells, step=step, supply=supply, entry=entry))
 
 
 def driven_limits(wind, state, cell, *, stream=0, strength=None, pivot=.01, refine=1):

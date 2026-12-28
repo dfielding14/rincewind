@@ -54,6 +54,13 @@ class FormationTest(unittest.TestCase):
         assert_allclose(q.origin, 1., atol=1.e-12)
         self.assertLess(q.checks["origin"], 1.e-8)
 
+    def test_braking_outside_the_layer(self):
+        q, = slab([.05], entry=.3)
+        used = sum(q.totals[k] for k in ("heat", "light", "external"))
+        assert_allclose(used+q.mass @ q.energy, q.age)
+        assert_allclose(q.totals["external"], .7*.35*q.age*q.checks["entry_fraction"])
+        self.assertGreater(q.totals["external"], 0.)
+
     def test_rapid_mixing_saturates_the_delivery_limit(self):
         options = dict(step=.005, cells=24)
         slow, = slab([.1], **options)
