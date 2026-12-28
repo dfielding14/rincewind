@@ -71,6 +71,34 @@ Inspect the following entries of `p.checks`.
   to the cloud mean, if parcels alone carry the heat at its surface.
   Large values require a broad range of temperatures or other transport.
 
+## Can the layer already be in the cloud?
+
+Old cloud material may contain wind from earlier encounters. If we
+assign some of it to a layer now, there must be energy as well as mass
+to support the inferred structure. For the recovered layer,
+`stored_energy` gives a lower bound in erg. It counts thermal and
+random kinetic energy, ionization energy where evolved, and the
+kinetic energy of shear about the layer's own mean velocity. With
+total pressure $P$, volume $V$, binding energy per gram $I$, slip $w$
+and velocity fraction $Y$, the bound is
+$$
+U=\frac{PV}{\gamma-1}+\int I\,dm+
+\frac{w^2}{2}\int(Y-\bar Y)^2 dm .
+$$
+The mass weights are the uptake rate times `p.layer.mass`. A different
+choice of rest frame can only increase the shear term. This estimate
+omits normal flow. In `rh.driven_limits` only the first term is used,
+with a lower bound on volume.
+
+`cloud_energy_fraction` divides $U$ by the enthalpy of the whole
+cloud stream in the radial cell, including random motions and ionization.
+Sum this fraction over patches of one stream. A value above one rules
+out fitting the layers entirely inside that cloud at its measured energy,
+even if it can recover all its stored pressure work. Layers can also
+occupy space and draw on energy from the surrounding wind. Delivery
+of that energy takes time. During formation, light from the interface
+can be different from its steady value.
+
 ## Could another solution form sooner?
 
 Inside the loop above, try

@@ -34,7 +34,7 @@ for i in range(law.annuli):
         print(rh.driven_limits(w, s, cell, stream=stream, path=i))
 ~~~
 
-The last two columns give the fraction of the exposed area and the wind captured in g/s. For a full solution use `rh.driven_layer(w, s, cell, stream=stream, path=i)`. Sum `cloud_fraction` across angles and `diffuse_fraction` across angles and streams. These inventory checks refer to gas in all the layers at one time. Measure the maximum `width_over_radius` separately. In a [startup test](forming-layer.md), give each layer its own `fraction` of cloud gas. Those fractions together cannot exceed one.
+The last two columns give the fraction of the exposed area and the wind captured in g/s. For a full solution use `rh.driven_layer(w, s, cell, stream=stream, path=i)`. Sum `cloud_fraction` and [`cloud_energy_fraction`](shear-drive.md#can-the-layer-already-be-in-the-cloud) across angles and `diffuse_fraction` across angles and streams. These inventory checks refer to gas in all the layers at one time. Measure the maximum `width_over_radius` separately. In a [startup test](forming-layer.md), give each layer its own `fraction` of cloud gas. Those fractions together cannot exceed one.
 
 ## Projected area limits the intercepted mass
 
@@ -67,6 +67,49 @@ Integration limits the pressure rise times area to the normal rise times the pro
 The wind solver calculates the [cooling and turbulent support](layer-entropy.md) separately on each surface. The shock only redistributes the energy of each captured gram. All contributions go to a single resolved cloud stream. The wind loses each gram's full incident momentum. Track the random enthalpy deposited with that mass, the energy retained as heat and stirring, and the cooling photons from **each** patch. Light from the shocked parts can have a different spectrum from the light from the wake.
 
 `bow_shock` is an independent, empirical law for reducing the accessible area and the pressure force. Like the original [cloud law](cloud-growth.md), it uses the thermal wind Mach number. Only the impulse brought by wind captured on the supersonic cap reduces this pressure force. The calculation of $P_2$ uses the total stress given above.
+
+## Could a different shape make the layer much brighter?
+
+Use the following check with atomic gas and the default unlimited local wind supply. Each array has axes $(\text{stream},\text{cell})$.
+
+~~~python
+b = rh.windward_bounds(w, s, intervals=128)
+for name in ("uptake", "power"):
+    for prefix in ("ambient_", "", "maximum_"):
+        print(prefix + name, b[prefix + name].sum())
+~~~
+
+Compare the whole surface at ambient pressure, the current round heads, and upper bounds for any arrangement of slopes. The units are g/s of wind captured and erg/s of mechanical power available to the layers before circulation, cooling and heating of the cloud. The power includes the incident slip energy and the net thermal and turbulent enthalpy. It excludes atomic binding, additional dissipated eddies and any radiation powered by the existing cloud. Growing the area, changing the wind or evolving to a later time changes the bound.
+
+Let $j_0$ be the capture per unit area of path 0. Keep the area $A$, the silhouette $a$ and the local donors fixed. Assume that sheltered gas still receives $j_0$ and each incident ray hits only once. For any flux $j(\mu)$ on a supersonic patch,
+$$
+\dot m\le A j_0+a\sup_{\mu_0\le\mu\le1}
+             \frac{[j(\mu)-j_0]_+}{\mu} .
+$$
+The extra flux acts over the projected element $\mu\,dA$. The inequality follows by adding those elements across the face. Per captured gram the shock preserves the wind energy. Higher pressure can only raise the variance carried into the cloud, so multiplying this mass bound by the available mechanical energy per gram of path 0 bounds the power as well.
+
+The calculation bounds $j$ throughout each angular interval. Double the number of intervals to reduce the excess from finite angular resolution. The four constraints are the incident wind, the sonic capture speed, circulation through the cloud and the shear stress. The bound may be generous when additional constraints such as slow cooling reduce the uptake.
+
+<details>
+<summary>How to bound the shear stress without solving for every angle</summary>
+
+On the [isobar](layer-entropy.md), denote the total pressure per density at the two equilibrium edges by $Q_c,Q_h$ and put $d=(Q_c/Q_h)^{2/3}$. Their chemical energies per gram differ by $\Delta I=I_h-I_c$. In the wind calculation the dimensionless stress $p$ is at most both $S_c/Q_c$ and $(S_h-d S_c)/(Q_h-d Q_c+2\Delta I/3)$. Adding the inequalities gives
+$$
+p(Q_h+2\Delta I/3)\le S_h.
+$$
+Let $Q_2=bP_2/\rho$ just behind the shock. The equilibrium hot edge has the same gas enthalpy as the incident gas after the shock. With $c_p=5/2$ in pressure-per-density units,
+$$
+Q_h+2\Delta I/3=Q_2+(I_{\rm in}-I_c)/c_p+4\Delta I/15\ge Q_2-D .
+$$
+Here $\Delta I\ge0$ and $D=[I_c-I_{\rm in}]_+/c_p$. To include all blends, use the greater value of $I_c$ for pure wind or pure cloud composition at the cloud temperature. The equilibrium binding there is linear in the abundances. Set $D=0$ for a wind without chemical energy.
+
+For correlation limit $C$ the shear constraint becomes
+$$
+j\le C P_2 p/u_2\le C \rho S_h/[b\,u_2(1-D/Q_2)] .
+$$
+Use the right endpoint for $b$ and $u_2$ and the left for $Q_2$. If the denominator could be zero or negative, discard this constraint. The wind marker $f$ is constant or decreases with $\mu$. Use its left endpoint for the circulation bound $\rho_c\sigma_c f/\sqrt{(4+f)(1-f)}$. The upper bound on $\rho u\mu$ uses the right endpoint. Divide the resulting positive excess over $j_0$ by the left endpoint of $\mu$.
+
+</details>
 
 ## Limitations
 

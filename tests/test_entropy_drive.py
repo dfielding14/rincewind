@@ -83,7 +83,7 @@ class EntropyDriveTest(unittest.TestCase):
 
     def test_wind_budgets_and_profiles(self):
         w, start = example()
-        s, _ = rh.cloud_rates(w, start)
+        s, rates = rh.cloud_rates(w, start)
         p = rh.driven_layer(w, start, 0)
         b, c = p.layer, p.checks
         self.assertLess(abs(c["share_error"]), 1.e-5)
@@ -93,6 +93,10 @@ class EntropyDriveTest(unittest.TestCase):
         self.assertGreater(c["face_rms"], 0.)
         self.assertGreater(c["imported"], 0.)
         self.assertEqual(c["power_deficit"], 0.)
+        P = float(s.pressure[0]+s.rho[0]*entropy_drive.wind_variance(w.options.medium, s)[0, 0])
+        thermal = 1.5*P*float(rates.grow[0, 0])*b.volume.sum()
+        self.assertGreater(c["stored_energy"], thermal)
+        self.assertGreater(c["cloud_energy_fraction"], 0.)
         lost = (1.-c["share"])*.5*float(s.slip[0, 0])**2 + .97*c["share"]*b.available
         assert_allclose(p.dy @ p.dissipation, lost, rtol=1.e-6)
         for key, limit in rh.driven_limits(w, start, 0).items():
@@ -192,6 +196,15 @@ class EntropyDriveTest(unittest.TestCase):
         pressure, _, _ = entropy_drive.edges(cfg, s, blend)
         upstream = s.pressure+s.rho*s.shock_variance
         assert_allclose(pressure/upstream, (5.*np.maximum(1., mu**2/beta)-1.)/4.)
+
+        coarse = rh.windward_bounds(w, start, intervals=16)
+        limit = rh.windward_bounds(w, start)
+        assert_allclose(limit["uptake"], rates.grow)
+        for name in ("power", "uptake"):
+            self.assertTrue(np.all(limit[name] <= (1.+1.e-10)*limit["maximum_"+name]))
+            self.assertTrue(np.all(limit["maximum_"+name] <= coarse["maximum_"+name]))
+            assert_allclose(limit[name][:, 1], limit["ambient_"+name][:, 1])
+            assert_allclose(limit[name][:, 1], limit["maximum_"+name][:, 1])
 
         # A stream keeps only part of the eddies it just received if
         # some of the captured material escapes in the same step.
