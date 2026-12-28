@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import charge, irradiance, matter, rays, scattered, tube
+from . import charge, coupling, irradiance, matter, rays, scattered, tube
 from .advance import forcing
 from .projection import CircularLobe
 
@@ -137,7 +137,7 @@ def intensity(wind, state, impact, *, view=None, transmission=False, subgroups=F
     if groups is not None:
         stars, sky = groups.split(stars), groups.split(sky)
     at = charge.interval(net.logT, q["temperature"])
-    emitted = charge.spectrum(net, at, n*q["ne"][:, None])
+    emitted = coupling.emission(net, at, n*q["ne"][:, None], n)
     diffuse = None
     if state.medium is not None:
         opacity, emitted, diffuse = _ensemble(wind, g, state, stars)

@@ -184,7 +184,8 @@ Start following the gas **before it cools**. A later change of mesh can recover 
 | `impact`, `recombination` | temperatures, ions | Rate coefficients [cm³/s] per electron and initial ion. Each reaction moves one stage |
 | `sigma`, optional `sigma2` | ions, groups | **Disjoint** cross sections [cm²] ejecting one or two electrons per absorbed photon |
 | `cx_ion`, `cx_rec` | temperatures, ions, 2 | Optional charge exchange [cm³/s] with H and He, in that order |
-| `cx_heat_ion`, `cx_heat_rec` | ions, 2 | Optional heat [eV] per exchange. Any remaining energy release escapes |
+| `cx_heat_ion`, `cx_heat_rec` | ions, 2 | Optional heat [eV] per exchange. Remaining energy is radiated |
+| `cx_emission_ion`, `cx_emission_rec` | ions, 2, groups | Optional [energy per exchange](thermal-capture.md) [erg] in each transported band. Radiation outside these bands escapes |
 
 In charge exchange $X^q+B^+\rightarrow X^{q+1}+B^0$ (`cx_ion`), or $X^q+B^0\rightarrow X^{q-1}+B^+$ (`cx_rec`), both partners react. Count He–H only once, as He with H. Use zero rates across element boundaries. Omit charge exchange in `"cie"`. For dark equilibrium with charge exchange set `mode="pie", self_light=False` and omit incident light.
 
