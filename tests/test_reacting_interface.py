@@ -28,16 +28,22 @@ class ReactingInterface(unittest.TestCase):
         r = .25     # surviving H+ fraction
         stop = .5*h*(1.+r)
         exact = .5*h*(1./r-1.-np.log(r))/(2.5*P*N*alpha)
-        calc = jax.jit(reacting.follow)
         errors = []
         for change in (.04, .02):
-            path = calc(net, P, np.array([0., 1.]), h, stop, change=change)
+            path = reacting.follow(net, P, np.array([0., 1.]), h, stop, change=change, stages=(1, 0))
             assert_allclose(path.ions, [1.-r, r], rtol=1.e-13)
             assert_allclose(path.photons, N*(1.-r), rtol=1.e-13)
             assert_allclose(path.emitted, h-stop+(1.-r)*net.binding[1], rtol=1.e-13)
             errors.append(abs(path.time/exact-1.))
         self.assertLess(errors[1], .5*errors[0])
         self.assertLess(errors[1], .003)
+        e = path.exposure
+        assert_allclose(e.time.sum(), path.time)
+        assert_allclose(e.pairs[:, 0]@net.bands[:, 1], path.photons)
+        assert_allclose(e.number.sum(-1), N*e.time, rtol=1.e-13)
+        ionized = .5*h*(1.-r-np.log(r))/(2.5*P*alpha)
+        assert_allclose(e.number[:, 0].sum(), ionized, rtol=.003)
+        assert_allclose(e.volume.sum(), .5*h*(exact+ionized/N)/(2.5*P), rtol=.003)
 
     def test_against_dark_bdf_and_zero_electron_stall(self):
         net = hydrogen([13.6, 54.4, 300.])

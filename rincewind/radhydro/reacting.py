@@ -12,6 +12,14 @@ from . import capture, charge, coupling, grain_passage, matter
 from .capture import CP
 
 
+class Exposure(NamedTuple):
+    """Residence and collision integrals on the plasma temperature grid."""
+    time: jax.Array     # s
+    volume: jax.Array   # cm³ s/g
+    number: jax.Array   # s/g, by selected charge stage
+    pairs: jax.Array    # s/(g cm³), by selected charge stage
+
+
 class Path(NamedTuple):
     ions: jax.Array       # gram equivalents per gram
     enthalpy: jax.Array   # specific thermal enthalpy [erg/g]
@@ -19,6 +27,20 @@ class Path(NamedTuple):
     emitted: jax.Array    # erg/g
     photons: jax.Array | None  # counts/g
     erosion: jax.Array | None  # lost grain radii [cm]
+    exposure: Exposure | None = None
+
+
+def _deposit(table, at, sample):
+    """Split each integral with exactly the atomic interpolation weights."""
+    i, w = at
+    row = jnp.arange(len(i))
+
+    def add(total, value):
+        fraction = w if value.ndim == 1 else w[:, None]
+        total = total.at[row, i].add((1.-fraction)*value)
+        return total.at[row, i+1].add(fraction*value)
+
+    return jax.tree.map(add, table, sample)
 
 
 def _charges(x, up, down):
@@ -53,8 +75,8 @@ def _trial(net, x, rho, at, D):
     return z, dt, pairs, loss
 
 
-@partial(jax.jit, static_argnames="light")
-def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=None):
+@partial(jax.jit, static_argnames=("light", "stages"))
+def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=None, stages=()):
     """Dark collisional trajectories to a specified thermal enthalpy [erg/g].
 
     Pressure [erg/cm³], start and stop broadcast over the leading ion axes.
@@ -62,6 +84,10 @@ def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=N
     an endpoint beyond the rate table. Grains receive the exposure without
     changing the gas mixture during the path. No incident light, grain
     cooling or ion-neutral charge exchange is included.
+
+    An optional tuple of indices into net.weight selects charge stages
+    for the exposure integrals. Their final axes are temperature, then
+    stage in the supplied order. Time and volume omit the stage axis.
     """
     shape = ions.shape[:-1]
     P, h, end = (jnp.broadcast_to(v, shape).ravel() for v in (pressure, start, stop))
@@ -69,10 +95,18 @@ def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=N
     heat = CP*K_B*(net.weight+net.electrons)
     lo, hi = 10.**net.logT[0], 10.**net.logT[-1]
     zero = jnp.zeros_like(h)
+    table = None
+    if stages:
+        if len(set(stages)) != len(stages) or min(stages) < 0 or max(stages) >= len(net.weight):
+            raise ValueError("Select distinct charge indices in the plasma table")
+        stage = jnp.asarray(stages)
+        clock = jnp.zeros((len(x), len(net.logT)))
+        by_ion = jnp.zeros((*clock.shape, len(stages)))
+        table = Exposure(clock, clock, by_ion, by_ion)
 
     def advance(state):
         i, D, dH, dT, path = state
-        x, h, t, emitted, photons, erosion = path
+        x, h, t, emitted, photons, erosion, exposure = path
         T = h/(x@heat)
         Tmid = T*jnp.clip(1.+.5*dT*D, 1.-change, 1.+change)
         Hmid = h*jnp.clip(1.+.5*dH*D, 1.-change, 1.+change)
@@ -101,8 +135,13 @@ def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=N
         if grains is not None:
             nH = rho*net.nuclei[0]*x[:, :2].sum(-1)
             erosion += (w*dt)[:, None]*dust.sputtering(grains, nH, Tmid)
+        if stages:
+            elapsed = w*dt
+            count = .5*(x[:, stage]+X[:, stage])*net.weight[stage]
+            sample = Exposure(elapsed, elapsed/rho, elapsed[:, None]*count, w[:, None]*pairs[:, stage])
+            exposure = _deposit(exposure, at, sample)
         step = Path(jnp.where(inside[:, None], X, x), jnp.where(inside, H, h),
-                    t+w*dt, emitted+w*loss, photons, erosion)
+                    t+w*dt, emitted+w*loss, photons, erosion, exposure)
         safe = jnp.where(D > 0., D, 1.)
         dH, dT = jnp.where(ok, fh/safe, dH), jnp.where(ok, ft/safe, dT)
         D *= jnp.clip(change/jnp.maximum(size, 1.e-12), .1, 2.)
@@ -117,7 +156,7 @@ def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=N
     D = change/jnp.maximum(jnp.maximum(rate, power/h), 1.e-20)
     q = jnp.zeros((len(h), len(net.photon))) if light else None
     r = jnp.zeros_like(dust.sputtering(grains, 1., T)) if grains is not None else None
-    initial = (0, jnp.where(live, D, 0.), zero, zero, Path(x, h, zero, zero, q, r))
+    initial = (0, jnp.where(live, D, 0.), zero, zero, Path(x, h, zero, zero, q, r, table))
 
     def more(state):
         return (state[0]*change < 20.) & jnp.any(state[1] > 0.)
