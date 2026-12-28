@@ -50,6 +50,9 @@ For clouds in the moving-mesh solver, consider where gas mixes. A pressure-confi
 
 ## Build up to a radiating wind
 
+Use the [radiating wind checks](validation.md#test-a-radiating-wind)
+to decide what to refine as you add each source of light or mass.
+
 1. Start with the [cooling halo](halo-accretion.md) and leave the wind off. Compare equilibrium cooling with time-dependent ion populations. Add starlight and light from cooling gas separately. Record the inward mass flux and ion columns before launching the wind.
 2. For a collimated outflow, [specify a lobe](radhydro-tube.md). If the source has a finite width at the midplane, try a [starburst disk](radhydro-tube.md#launch-from-a-disk). Enter the rates for one lobe. Compare the same projected regions of model and data.
 3. Begin with the [cloud example](radiating-clouds.md) and the default Fielding & Bryan exchange law. Compare [growing tails](cloud-growth.md), [internal motions](cloud-internal.md) or [detached gas](stripped-gas.md) one change at a time. Check cloud filling, pressure adjustment and the kinetic energy lost when streams merge.

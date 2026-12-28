@@ -96,3 +96,40 @@ receiving fresh gas. Vary [the duration of each birth
 interval](stripped-gas.md#keep-successive-generations-apart) separately
 from the number of velocities. The estimated time above does not
 change any rates or timestep in the solver.
+
+## Why did a line move?
+
+Suppose two winds use the same radial cells, cloud populations and
+birth speeds. One follows gas of different ages separately. At the
+same time in both winds, find the **mass-weighted** mean speed $u_i$
+of the stripped gas in each combination $i$ of radius, parent and
+birth speed. Find the fraction $p_i$ of the line power it emits.
+The line centroid $v$ is
+
+$$
+v=\sum_i p_i u_i+s,
+$$
+
+where $s$ measures the preference of the line for faster or slower
+gas *within* each group. Take the difference between the winds,
+denoted by $\Delta$. A bar denotes the arithmetic mean of the two
+values. Then
+
+$$
+\Delta v=\sum_i \bar u_i\,\Delta p_i
+          +\sum_i\bar p_i\,\Delta u_i+\Delta s.
+$$
+
+The first term is a change in which groups emit. The second measures
+their change in speed. For a group empty in one wind, use the other
+wind's speed in both. This assigns the appearance or disappearance of
+the group to the first term. Require nonzero total light in each wind.
+
+In a test of the southern M82 lobe with three birth speeds and three
+parent sizes, keeping successive 1 kyr groups apart shifts the intrinsic
+O VI 1032 Å centroid by about $-510$ km/s at 10 kyr. The three terms
+are $-502$, $+0.04$ and $-8$ km/s. Gas slower than 600 km/s emits
+27 times as much light in the calculation with age groups. These are
+axial speeds at 0.406–3.402 kpc. The trial omits thermal charge exchange.
+To compare with a spectrum, include the relevant channels of emission,
+[project the gas into the aperture](projections.md) and apply extinction.

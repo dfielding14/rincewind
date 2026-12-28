@@ -4,6 +4,9 @@
 
 A wind can conserve energy accurately and still radiate the wrong amount. Suppose a cell averages hot, rarefied gas with cold, dense gas. The loss calculated from its mean state, $\bar\rho^2\Lambda(\bar T)$, can differ substantially from the mean of $\rho^2\Lambda(T)$. The code can subtract that loss from the energy budget exactly. To test the physics we also have to resolve the gas doing the radiating.
 
+For the moving-mesh bubble, start with the grid comparisons below.
+If you use `radhydro.Wind`, see [how to test a radiating wind](#test-a-radiating-wind).
+
 ## Check the installation
 
 After [installation](getting-started.md), check a few small winds first.
@@ -117,3 +120,37 @@ Among active frames, `precursor_mismatch_frames` counts those where the target l
 In the [earlier pilot](../study/convergence.md#pilot-results), doubling the grid from 512 to 1,024 cells at $S=10$, $\alpha=0$ changed total radiation by only 0.05%. Both calculations missed the late shock. The original finder rejected jumps when rapid cooling left the downstream gas colder than the inflow. The current finder allows those jumps. Both runs also shared an [error in the cold inflow](../study/convergence.md#shell-formation-in-the-cold-inflow). Correcting it moves the contact out by 3.6% at $t=1$, far more than the two grids differed. Those cases need rerunning.
 
 > **Test the quantity you want to publish.** Agreement on the radius does not establish the cooling rate. Even agreement on total cooling can hide a change in which gas cooled. The [study notes](../study/convergence.md) give the resolution measurements and the remaining checks for the wind survey.
+
+## Test a radiating wind
+
+The [coupled solver](radhydro.md) uses cgs units. Specify a time, an
+aperture, a velocity interval and the precision you need. Start with
+two powers of the wind, zero and the value of interest. Keep the outer
+halo, stars and geometry the same. For each simulation save
+`wind.residuals(state)` and `wind.transfers(state)`. Compare the
+residuals to the amount supplied or initially present. Inspect the
+energy *added* at the temperature floor and the kinetic energy lost
+when groups of clouds share a velocity.
+
+Refine one part of the calculation at a time.
+
+| Desired measurement | What to change and what to measure |
+| --- | --- |
+| Inward gas supply | Refine around the [sonic point and inner sink](halo-accretion.md). Compare the mass crossing the same surface and the speeds of the inflowing gas. |
+| Cool mass behind the shock | Refine [from launch](first-shock.md) around the first swept gas. Follow its minimum entropy and column. Refine the layer where the [conductive flux](electron-conduction.md) changes. |
+| Turbulent transport | In a steady adiabatic expansion check the [enthalpy flux](entropy-mixing.md). In a shock moving through unperturbed gas check how far the [heat current](flux-memory.md) extends upstream. Keep the driving length fixed when refining the grid. |
+| Stellar and gas illumination | Refine the photon groups, ray directions and [cloud skins](cloud-skin.md) separately. Record absorption, escape through the ends and [loss through the sides](radhydro-tube.md). |
+| Cloud acceleration and survival | Compare [finer velocity groups](velocity-bins.md) at the same supplied mass and momentum. When clouds split or merge, check the changes in their [area and mass distribution](kinetic-validation.md). |
+| Dust survival and infrared light | Increase the number of [current sizes](dust-evolution.md). Compare solid mass, area and gas-phase elemental inventories separately in each phase. |
+| Line flux or width | Sample more [birth compositions](mixture-spectra.md). Reduce the width of [birth intervals](cohort-mergers.md) while keeping the same span of ages separate. Check the profile after applying the same aperture and spectral response. |
+
+For a quick test, branch from a common state just before the feature
+of interest develops. If the answer depends on earlier cooling, grain
+destruction or stripping, repeat from launch. A finer restart cannot
+recover velocities or thermal histories that were already averaged.
+
+Finally, keep the numerical settings fixed and **change a physical
+assumption**. Examples include the time a compressed cloud takes to
+expand, the fraction of the shear power going into random motions or
+the distribution of cloud surfaces across a lobe. A prediction that
+survives a grid test can still depend strongly on those assumptions.

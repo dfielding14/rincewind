@@ -86,6 +86,29 @@ Even a trace of fresh gas can force a merger of two older groups
 when the newest one is protected. In a wind with intermittent
 stripping, compare with `entropy_after=0`.
 
+### A test with a dusty wind
+
+In a southern M82 lobe with three cloud sizes and one mixture per
+size, start every birth interval 1 kyr apart. At 10 kyr compare
+with the wind in which all ten groups have kept their own histories.
+Measure the stripped gas at 0.406–3.402 kpc immediately after the
+tenth boundary. This trial includes a finite pressure response and
+omits thermal charge exchange. The last two columns are ratios to
+the result with ten independent groups.
+
+| `count` | `entropy_after` | Mass below 20,000 K | O VI 1032 Å luminosity |
+| ---: | ---: | ---: | ---: |
+| 3 | `None` | 0.446 | 0.984 |
+| 3 | 0 | 1.051 | 0.949 |
+| 3 | 1 | 1.084 | 0.995 |
+| 5 | 1 | 0.983 | 0.999 |
+
+The mass in detached gas in this region differs by less than 0.001%
+across these choices. With four slots, protecting the youngest helps the O VI
+prediction but increases the error in cool mass relative to allowing
+every pair. Six slots with protection work well for both measurements
+at this time.
+
 At fixed width, increase the count until no groups have to be combined
 over the time of interest. Compare line fluxes, dust survival and cool
 mass before and after individual boundaries. Then decrease the width.

@@ -98,4 +98,34 @@ from 128 to 0.03125 yr lowered the skin H₂ mass from 2.93 to
 0.023 solar masses. Total H₂ changed by less than 0.003%. Conservation
 and an accurate total mass alone cannot resolve a short chemical lifetime.
 
+### A check for a nearly steady molecular skin
+
+In one radial cell and cloud class, estimate the number of molecules $N$
+from `nH2 * mass / density` in the skin. Use `nH2 / density` in the
+exchange sum above to get $J$ in molecules per second, positive **into**
+the skin. Let $F$ be `h2_formed` and $D$ the sum of `h2_lw`, `h2_euv`
+and `h2_collisional`. These are counts per second in the same skin.
+Its molecule count when the chemistry was last updated was roughly
+$N_c=N-J\Delta t/2$. At a fixed dissociation rate per molecule $D/N_c$,
+equilibrium with the same supply gives
+
+$$
+N_{\rm eq}\simeq (F+J)\frac{N_c}{D}.
+$$
+
+Use the actual duration of the last solver step in seconds. Require
+$N_c>0$, $D>0$ and $F+J>0$. Check that $D$ nearly balances $F+J$ in
+individual cells. This is a diagnostic. Leave the transported abundances
+and energy unchanged.
+
+Try ending a run with steps of $h/2,h/4,h/4$, where $h$ is short
+enough to fit in one ordinary step. Repeat from the same checkpoint with
+$h/2$ followed by four steps of $h/8$. In the two-layer test with
+$h=128$ yr, both sequences estimated the skin inventory and loss rate
+to within 1%. The stored inventory still included the fresh arrivals.
+One 127 yr step followed by 1 yr overestimated even the equilibrium
+inventory nearly tenfold. A transient excess of molecules can shield
+the skin from the light that destroys them. Test the duration of the
+final interval as well as its spacing.
+
 The [tests](../tests/test_cloud_interior.py) cover the exchange limit, transport through a sphere, timestep accuracy and budgets in a flared, irradiated wind with grains and H₂. They do not establish a universal physical value of the efficiency or mixing length.
