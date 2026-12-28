@@ -8,8 +8,8 @@ import jax.numpy as jnp
 from .. import bands, cascade, cold_flow, dust, flux_memory
 from ..clouds import pack_moments, split_moments
 from ..physics import GAMMA
-from . import (buoyancy, composition, gas, grain_budget, interface, internal,
-               matter, medium, occupied, response, stress)
+from . import (buoyancy, charge, composition, gas, grain_budget, interface, internal,
+               matter, medium, occupied, pairing, response, stress)
 
 
 def _carriers(p, model, g, material, mass, flow, dt):
@@ -53,7 +53,10 @@ def _carriers(p, model, g, material, mass, flow, dt):
         ions = material[:, :ni]
         total = (ions @ net.members)[:, net.element]
         x = jnp.where(total > 0., ions/jnp.where(total > 0., total, 1.),
-                      (net.electrons == 0.).astype(float))
+                      charge.neutral(net).astype(float))
+        if model is not None and model.molecular is not None:
+            # Hot ejecta copy the charge, with neutral H entirely atomic.
+            x = x.at[:, 0].add(x[:, -1]).at[:, -1].set(0.)
     if p.enrichment is not None:
         x = x*p.enrichment[net.element]
     if grains is not None:
@@ -63,7 +66,8 @@ def _carriers(p, model, g, material, mass, flow, dt):
 
 def transport(p, model):
     """Optional composition fluxes and their element and solid mass ledgers."""
-    if not composition.variable(p):
+    molecular = model is not None and model.molecular is not None
+    if not composition.variable(p) and not molecular:
         return None, None
 
     def tally(source, flux):
@@ -72,6 +76,10 @@ def transport(p, model):
             out = composition.masses(p, jnp.stack((-flux[0], flux[-1])))
         if model is not None and p.medium.grains is not None:
             solids = grain_budget.transport(p, source, flux)
+        if molecular:
+            i = len(p.plasma.weight)-1
+            export = (flux[-1, i]-flux[0, i])*p.plasma.weight[i]
+            return out, solids, export
         return out, solids
 
     return partial(_carriers, p, model), tally
@@ -367,7 +375,7 @@ def hydro(p, opt, s, dt, mass, power, move):
     h, ok, new, x, added, out, boost, stages, *budget = gas.step(
         g, net, U, x, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
         carriers=carriers, stages=True, tally=tally, streams=streams, wake=wake)
-    element_out, solids = budget[0] if budget else (None, None)
+    element_out, solids, *molecular = budget[0] if budget else (None, None)
     if solids is not None:
         supply, in0, in1, out0, out1 = solids
         extra = grain_budget.record(extra, phase=0, injected=supply, inner_inflow=in0,
@@ -417,6 +425,12 @@ def hydro(p, opt, s, dt, mass, power, move):
             result = result._replace(C=result.C[..., :-n], outward=result.outward[..., :-n])
         added = added.at[1].add(result.force)
         export = matter.inventory(net, result.outward, model.layers)
+        if molecular:
+            supply_h2 = dt*pairing.cold(net, model.layers, src[..., :result.C.shape[-1]])
+            export_h2 = pairing.cold(net, model.layers, result.outward)
+            total = extra.h2_total.at[1, 1].add(supply_h2)
+            total = total.at[2].add(jnp.stack((molecular[0], export_h2)))
+            extra = extra._replace(h2_total=total)
         if element_out is not None:
             row = matter.layers(result.outward[:, 5:], model.layers)
             element_out += composition.masses(p, row[..., :-1].sum(1))

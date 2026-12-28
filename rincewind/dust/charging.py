@@ -93,7 +93,7 @@ def impacts(model, net, ions, state, nH, T, flux):
     c = model.charging
     r, A = surface(model, state)
     r, A = r[..., c.cohorts], A[..., c.cohorts]
-    H = jnp.sum(ions[..., :2], axis=-1)*net.nuclei[0]
+    H = (ions @ net.members[:, 0])*net.nuclei[0]
     T = jnp.asarray(T)
     valid = (T > 0.) & (T <= 300.) & (H > 0.)
     T = jnp.where(valid, T, 1.)

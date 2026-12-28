@@ -17,7 +17,7 @@ from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
-               interface_cx as cx, matter, occupied, response, trapping)
+               interface_cx as cx, matter, occupied, pairing, response, trapping)
 from .stress import WakeStress
 from .stripped import Budget, StrippedGas
 
@@ -55,6 +55,7 @@ class Medium:
     cascade_delay passes each source through three energy-transfer stages.
     interface_cx returns diffuse oxygen through an atomic H skin, with
     sequential capture, reionization and radiation in the implicit solve.
+    molecular evolves H₂ with implicit atomic charges and thermal energy.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -89,8 +90,14 @@ class Medium:
     stress: WakeStress | None = None
     cascade_delay: bool = field(default=False, kw_only=True)
     interface_cx: cx.InterfaceCX | None = field(default=None, kw_only=True)
+    molecular: pairing.Molecular | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.molecular is not None:
+            if not isinstance(self.molecular, pairing.Molecular) or not self.implicit or self.clouds is None:
+                raise ValueError("Choose Molecular with cloud streams and implicit NEI")
+            if self.interface_cx is not None or self.scattering:
+                raise ValueError("Molecular chemistry excludes InterfaceCX and dust scattering")
         if self.cascade_delay not in (True, False) or (self.cascade_delay and self.turbulence is None):
             raise ValueError("Use cascade_delay=True with a Cascade")
         if self.interface_cx is not None:
@@ -259,6 +266,7 @@ class Setup(NamedTuple):
     cloud_scale: jax.Array | None = None
     capture: tuple | None = None
     interface_cx: cx.Table | None = None
+    molecular: pairing.Groups | None = None
 
 
 # Integrated over the domain and time. Entries are energies in erg except
@@ -302,6 +310,8 @@ class Components(NamedTuple):
     cx_geometry: jax.Array | None = None    # speed, neutral column, returning flux
     cx_rate: jax.Array | None = None        # last capture, energy and photon rates
     cx_total: jax.Array | None = None       # integrated over time, shells and streams
+    h2_rate: jax.Array | None = None        # last molecular event and energy rates by phase
+    h2_total: jax.Array | None = None       # integrated by diffuse gas and clouds
 
 
 def record(medium, **values):
@@ -368,7 +378,7 @@ def ambient(net, model, setup):
     """Count only gas-phase particles when solving for the initial charges."""
     if model is None or setup.grains is None or not model.ambient_dust:
         return net
-    neutral = (net.electrons == 0.).astype(float)
+    neutral = charge.neutral(net).astype(float)
     carriers = matter.seed(net, setup.grains, neutral, model.ambient_dust)
     available = carriers[:len(net.weight)] @ net.members
     scale = available[net.element]
@@ -476,6 +486,11 @@ def initial(p, model, U, populations, T, cloud, eddies):
                                viscous_heat=jnp.zeros(1+len(C)))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
+    if model.molecular is not None:
+        initial = pairing.inventory(net, model.layers, ions, C)
+        total = jnp.zeros((len(pairing.TOTALS), 2)).at[0].set(initial)
+        rate = jnp.zeros((n, 1+len(classes)*len(model.layers), len(pairing.EVENTS)))
+        extra = extra._replace(h2_rate=rate, h2_total=total)
     a = matter.phases(g, U, ions, extra, model.layers, model.displacement)
     peak = jnp.max((a.mass[:, 1:]/a.density[:, 1:]).sum(1)/g.volume)
     if peak >= 1.:
@@ -519,6 +534,9 @@ def profile(p, model, g, s):
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
     fields.update(cloud_shape)
+    if model.molecular is not None:
+        fields["nH2"] = jnp.where(a.mass > 0., a.density*x[..., -1]*net.weight[-1], 0.)
+        fields.update({"h2_"+k: s.medium.h2_rate[..., i] for i, k in enumerate(pairing.EVENTS)})
     if s.medium.cx_rate is not None:
         speed, column, intercepted = jnp.moveaxis(s.medium.cx_geometry, -1, 0)
         fields.update(cx.budget(p.medium.interface_cx, s.medium.cx_rate),

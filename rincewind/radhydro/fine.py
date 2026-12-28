@@ -9,7 +9,7 @@ from ..radiation.atoms import K_B
 
 
 class Lines(NamedTuple):
-    """Transition order 10, 20, 21. Collider order electron, H I, He I."""
+    """Transitions 10, 20, 21. Colliders electron, H I, He I, optionally H₂."""
 
     index: np.ndarray
     A: np.ndarray          # [ion, transition] s^-1
@@ -70,6 +70,45 @@ def prepare(net, data):
     return Lines(index, A, E, g, k, ref)
 
 
+def _oxygen_h2(T):
+    """O I downward rates [cm³/s] at T [K] for ortho/para H₂ = 3.
+
+    Interpolate eight rounded spin averages of the corrected Lique et al.
+    (2018) rates at https://home.strw.leidenuniv.nl/~moldata/O.html.
+    Hold the endpoint rates outside the tabulated range.
+    """
+    knots = [10, 40, 110, 220, 450, 890, 5010, 8000]
+    rates = [[1.290, 1.467, 1.795, 2.187, 2.762, 3.554, 6.867, 7.969],
+             [.693, .960, 1.292, 1.625, 2.072, 2.783, 6.626, 8.011],
+             [.02006, .02717, .03717, .04974, .07446, .1207, .4836, .6558]]
+    logk = [np.interp(np.log(T), np.log(knots), q) for q in np.log(rates)]
+    return 1.e-10*np.exp(logk).T
+
+
+def molecular(net):
+    """Add H₂ excitation of the C II and O I ground terms before pairing.
+
+    Use a fixed ortho fraction of 0.75. The original atomic loss table
+    has no H₂ contribution to subtract. Other ions retain atomic rates.
+    """
+    from . import cii
+
+    lines = net.fine_structure
+    if lines is None:
+        return None
+    T = 10.**net.logT[:len(lines.rates)]
+    k = np.zeros_like(lines.rates[..., 0])
+    for i, target in enumerate(lines.index):
+        stages = np.flatnonzero(net.element == net.element[target])
+        ion = len(stages)-1, target-stages[0]  # atomic number and charge
+        if ion == (6, 1):
+            k[:, i, 0] = cii.collisions(T, 0., 0., 1., ortho=.75)
+        elif ion == (8, 0):
+            k[:, i] = _oxygen_h2(T)*(lines.energy[i] > 0.)
+    return lines._replace(rates=np.concatenate((lines.rates, k[..., None]), axis=-1),
+                          reference=np.pad(lines.reference, ((0, 0), (0, 0), (0, 1))))
+
+
 def populations(up, down):
     """Equilibrium fractions in levels 0, 1, 2, from total rates [s^-1]."""
     r01, r02, r12 = jnp.moveaxis(up, -1, 0)
@@ -100,7 +139,7 @@ def radiation(lines, T, at, colliders):
     """Optically thin powers [zone, ion, transition] and reference [zone, ion].
 
     Units are erg/s per gas-phase ion. Supply physical collider densities
-    [zone, 3] in cm^-3 and charge.interval weights on the line grid.
+    [zone, collider] in cm^-3 and charge.interval weights on the line grid.
     """
     up, down, reference = collisions(lines, T, at, colliders)
     p = populations(up, down+lines.A)
@@ -119,8 +158,10 @@ def conditions(net, at, number, ne):
     i = jnp.minimum(i, last)
     logT = jnp.asarray(net.logT)
     T = 10.**((1.-w)*logT[i] + w*logT[i+1])
-    colliders = jnp.stack((ne, number[:, 0], number[:, 2]), axis=-1)
-    return T, (i, w), colliders, taper
+    colliders = (ne, number[:, 0], number[:, 2])
+    if lines.rates.shape[-1] == 4:
+        colliders += (number[:, -1],)  # last carrier already counts molecules/cm³
+    return T, (i, w), jnp.stack(colliders, axis=-1), taper
 
 
 def correction(net, at, number, ne):

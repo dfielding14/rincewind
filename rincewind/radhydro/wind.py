@@ -11,7 +11,7 @@ from .. import bands, cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
 from . import (charge, composition, gas, grain_budget, material, matter,
-               interface_cx, medium as components, occupied, rays)
+               interface_cx, medium as components, occupied, pairing, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -48,7 +48,7 @@ def flow_states(value, n):
 def collisional(net, q):
     """Temperature and dark ion fractions at the specified gas pressures."""
     rho, _, pressure = q.T
-    x = np.broadcast_to(net.electrons == 0., (len(q), len(net.weight))).astype(float)
+    x = np.broadcast_to(charge.neutral(net), (len(q), len(net.weight))).astype(float)
     zero = np.zeros_like(x)
     y, error = jax.jit(charge.at_pressure)(net, rho, pressure, x, (zero, zero))
     if not error <= 1.e-8:
@@ -86,6 +86,8 @@ class Wind:
     background is an isotropic incident intensity [1/cm²/s/sr] per group.
     enrichment={8: 3.} triples O/H in the hot source at fixed mass rate.
     The initial gas, injected clouds and reservoir use plasma abundances.
+    Medium(molecular=Molecular(...), implicit=True) adds H₂ as the final
+    species in inputs.plasma. All original atomic and group indices survive.
     For a variable area, give a geometry and set tube to the number of
     polar angles per hemisphere for an open circular lobe.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
@@ -192,6 +194,14 @@ class Wind:
             setup = setup._replace(cloud_scale=factor)
         if reservoir is not None:
             reservoir = boundary(components.ambient(plasma, model, setup), g.edge, reservoir)
+        if model is not None and model.molecular is not None:
+            if light_travel:
+                raise ValueError("Molecular chemistry requires instantaneous photon transport")
+            plasma, setup = pairing.setup(plasma, model.molecular, setup)
+            if injected is not None:
+                injected = np.append(injected, 0.)
+            if reservoir is not None:
+                reservoir = reservoir._replace(ions=np.append(reservoir.ions, 0.))
         self.inputs = jax.device_put(
             Inputs(g, plasma, chords, source, background, injected, curve, screen,
                    mesh, reservoir, setup, ejecta))
@@ -219,6 +229,8 @@ class Wind:
         """Shell gas with n_H [cm^-3], T [K], v [cm/s] and optional ion fractions.
 
         The default charges balance the optically thin external background.
+        Molecular winds accept atomic inputs or one additional last entry
+        for the fraction of diffuse H nuclei in H₂.
         The initial gas has zero wind tracer. Injection starts on advance().
         With separate wakes, initial eddies (rms cm/s, length cm) join stellar eddies.
         With cascade delay they share energy equally among the three stages.
@@ -234,9 +246,13 @@ class Wind:
             raise ValueError("Initial gas is colder than the temperature floor")
         field = np.broadcast_to(4*np.pi*self.inputs.background, (n, len(net.photon)))
         free = components.ambient(net, self.options.medium, self.inputs.medium)
+        molecular = self.inputs.medium is not None and self.inputs.medium.molecular is not None
+        if molecular and np.ndim(ions) and np.shape(ions)[-1] == len(net.weight)-1:
+            ions = np.insert(ions, len(net.weight)-1, 0., axis=-1)
         x = charge.equilibrium(free, T, nH, field) if ions is None else fractions(net, ions, n)
         M = (nH/net.nuclei[0])*g.volume
-        internal = K_B*T*(x @ net.electrons + net.nuclei.sum())/(GAMMA-1)
+        particles = x @ net.weight if molecular else net.nuclei.sum()
+        internal = K_B*T*(x @ net.electrons + particles)/(GAMMA-1)
         U = np.column_stack((M, M*v, M*(internal+.5*v*v+g.phi), np.zeros(n)))
         populations = np.asarray(M[:, None]*x)
         model = self.options.medium
@@ -314,6 +330,8 @@ class Wind:
         """Cell averages and the photon field from the last accepted source step.
 
         Ionic densities [cm⁻³] equal density[:, None]*fractions*plasma.weight.
+        Use wind.inputs.plasma. With molecular chemistry the last density
+        is nH2 and nH still counts all H nuclei.
         With separate wakes, k [erg/g] and energy-weighted length [cm]
         also appear with _stellar and _wake suffixes.
         Cascade delay adds k_stages, length_stages and cascade_rates [erg/g/s]
@@ -354,6 +372,8 @@ class Wind:
         variable = state.medium is not None or self.inputs.enrichment is not None
         ne, T = charge.thermal(net, rho, p, x, depleted=variable)
         nH = composition.hydrogen(self.inputs, rho, x)
+        if state.medium is not None and state.medium.h2_rate is not None:
+            other["nH2"] = rho*x[:, -1]*net.weight[-1]
         return jax.device_get(dict(radius=g.center, density=rho, velocity=v, pressure=p,
                                    temperature=T, wind=tracer, ne=ne, nH=nH,
                                    fractions=x, flux=state.flux, **other))
@@ -361,6 +381,8 @@ class Wind:
     def phases(self, state):
         """Per-shell diffuse and cloud-layer properties. Phase zero is diffuse.
 
+        Molecular h2_* fields give event or energy rates [s⁻¹ or erg/s]
+        in each phase from the last implicit update. nH2 is in cm⁻³.
         InterfaceCX rates instead have leading axes [shell, stream].
         See docs/interface-cx.md for the charge and line order.
         """
@@ -393,6 +415,8 @@ class Wind:
         columns for graphite and silicate. See docs/dust.md.
         Optional interface_cx counts are in events and photons,
         integrated over all shells and streams.
+        Molecular h2_* entries have rows for diffuse gas and all clouds.
+        See docs/molecular-wind.md for units and signs.
         """
         if state.medium is None:
             return {}
@@ -405,6 +429,8 @@ class Wind:
         if state.medium.cx_total is not None:
             table = self.inputs.medium.interface_cx
             result.update(interface_cx.budget(table, np.asarray(state.medium.cx_total)))
+        if state.medium.h2_total is not None:
+            result.update(zip(("h2_"+k for k in pairing.TOTALS), np.asarray(state.medium.h2_total)))
         for key, value in grain_budget.transfers(np.asarray(state.medium.dust_budget)).items():
             result["dust_"+key] = value
         return result
@@ -451,6 +477,8 @@ class Wind:
                 result["internal_energy"] = state.medium.cloud_K.sum()-gain+sink
             if self.inputs.medium.grains is not None:
                 result["dust_mass"] = grain_budget.residual(self.inputs, state.medium)
+            if state.medium.h2_total is not None:
+                result["h2"] = pairing.residual(net, self.options.medium.layers, state)
         return jax.device_get(result)
 
     @cached_property
@@ -510,6 +538,7 @@ class Wind:
                 optional["retained_mass"] = model.clouds if model.clouds and model.clouds.retained_mass else None
                 for key in ("cx_growth", "cx_geometry", "cx_rate", "cx_total"):
                     optional[key] = self.inputs.medium.interface_cx
+                optional["h2_rate"] = optional["h2_total"] = model.molecular
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

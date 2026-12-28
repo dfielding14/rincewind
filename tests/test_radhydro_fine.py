@@ -66,6 +66,26 @@ class GroundTerms(unittest.TestCase):
             assert_allclose(p.sum(), 1.)
             self.assertTrue(np.all(p >= 0.))
 
+    def test_molecular_colliders(self):
+        rates, emitted, data = example()
+        net = plasma(rates, emitted, fine_structure=data)
+        paired = net._replace(fine_structure=fine.molecular(net))
+        T = np.array([50., 50.])
+        ne = np.ones_like(T)
+        at = charge.interval(net.logT, T)
+        number = np.zeros((2, len(net.weight)+1))
+        number[:, 6] = 1.  # C⁺/cm³
+        number[:, 0] = [1000., 0.]
+        number[:, -1] = [0., 500.]  # H₂/cm³, same H nuclei in both zones
+        loss = fine.correction(paired, at, number, ne)
+        atomic = fine.correction(net, at, number[:, :-1], ne)
+        down = 2.e-7 + cii.collisions(T[1], 0., 0., 500.)
+        expected = cii.emission(T[1], down).power - cii.emission(T[1], 2.e-7).power
+        assert_allclose(loss-atomic, [0., expected], atol=1.e-32)
+        # Check spin averages at two LAMDA temperatures omitted from the fit.
+        assert_allclose(fine._oxygen_h2([60., 320.])*1.e10,
+                        [[1.565, 1.069, .03036], [2.462, 1.838, .06055]], rtol=.017)
+
     def test_thermal_limit_and_trapping(self):
         T = 100.
         ratio = 2.*np.exp(-cii.ENERGY/(K_B*T))

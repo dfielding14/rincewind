@@ -144,6 +144,8 @@ def _volumes(model, ambient, original, gap, V, C, cold, book):
 def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     """Exchange at the cloud surface. Return deferred heat [erg] by phase."""
     net, model = p.plasma, opt.medium
+    if model.molecular is not None:
+        incoming = ions[:, -1]
     weights = model.layers
     skin = weights if model.exchange_depth < 1. else None
     track = None if p.medium.grains is None else partial(grain_budget.layers, p)
@@ -296,4 +298,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         lost += first+last
         peak = jnp.maximum(peak, 2.*jnp.maximum(left, right))
     change = jnp.maximum(peak, transfer)/model.clouds.step_fraction
+    if model.molecular is not None:
+        gain = (material[:, ni-1]-incoming).sum()*net.weight[-1]
+        total = extra.h2_total.at[3].add(jnp.stack((gain, -gain)))
+        extra = extra._replace(h2_total=total)
     return after[:, :4], material[:, :ni], extra, lost, change, heating

@@ -30,6 +30,27 @@ def _lines(x, b):
     return rate, 1 - absorbed
 
 
+def subgroups():
+    """Return photon fractions and H₂ absorption cross sections [cm²/molecule].
+
+    Split each LW source in these fractions, hold continuum cross sections
+    fixed and transport the groups independently. The sum of transmitted
+    fractions approximates the line-only transmission at b = 2 km/s.
+    Correlating opacities along a ray ignores relative Doppler shifts.
+    """
+    b = 2.
+    core, wing = _K*.965*b, _K*2*_WING/_A
+    # U(x) = 1-core-wing + core*b/(b+x) + wing*exp[a*(1-sqrt(1+x))].
+    # Sample its inverse Laplace transform per d ln(t), t = N₀ σ.
+    t = np.geomspace(1.e-8, 16., 32)
+    w = core*b*t*np.exp(-b*t)
+    w += wing*_A*np.exp(_A-t-_A**2/(4*t))/(2*np.sqrt(np.pi*t))
+    # Match saturation and the unshielded rate exactly.
+    w *= (core+wing)/w.sum()
+    sigma = t*DRAINE_RATE/(YIELD*DRAINE_FLUX*(w @ t))
+    return np.r_[1-core-wing, w], np.r_[0., sigma]
+
+
 def shielding(NH2, b=2., *, step=None):
     """Dissociation rate relative to its thin value behind NH2 molecules/cm².
 

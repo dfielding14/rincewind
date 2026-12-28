@@ -70,14 +70,13 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
 
 def _returned(p, opt, s, available):
     """Radius loss for the same trajectory and composition as capture.fields."""
-    _, active, first, last, energy, rate, _, _, supply = capture._mixture(p, opt, s)
+    _, active, first, last, energy, rate, _, _, _, nH = capture._mixture(p, opt, s)
     grid = p.medium.capture
     goal = capture.goal(opt.medium.clouds.law, first, last)
     # Stop at the capture criterion or when the paid heat runs out.
     last = jnp.maximum(goal, first-jnp.maximum(available, 0.))
     # Specific power and density both scale with pressure. The pressure
     # cancels in the radius integral, except through line quenching.
-    nH = p.plasma.nuclei[0]*supply[..., :1]/(supply @ grid.theta.T)
     _, _, shift = exposure(p.medium.grains, 10.**grid.logT, nH, energy, rate, first, last)
     return jnp.where(active[..., None], shift, 0.)
 
