@@ -115,7 +115,7 @@ def capture_times(wind, state, cell, *, stream=0, path=0):
 def _shear_curve(p, opt, s, stream, cell, path, composition):
     cfg = opt.medium
     s, blend = _donors(cfg, s, stream, cell, path)
-    fixed = blend._replace(hot=composition)
+    fixed = blend if composition is None else blend._replace(hot=composition)
     _, ok, _, cold, h, _, _, loss, z = capture._mixture(p, opt, s, fixed)
     grid = p.medium.capture
     density = blend.pressure / capture.thermal(grid, opt.mode, h, z)
@@ -123,15 +123,8 @@ def _shear_curve(p, opt, s, stream, cell, path, composition):
     return ok, cold, hot, slip, h, density, loss * density**2, grid.logT
 
 
-def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.):
-    """Steady CIE profiles [cgs] at the pressure of one cloud encounter.
-
-    Hold elemental abundances fixed at a blend of the cloud (composition=0)
-    and wind (1). Use the incident wind energy, full slip heating and the
-    cloud temperature. Ignore external radiation and eddy heating. This
-    diagnostic leaves the simulated exchange unchanged. See docs/shear-layers.md.
-    """
-    if not 0. <= composition <= 1.:
+def _layer_inputs(wind, state, cell, stream, path, composition):
+    if composition is not None and not 0. <= composition <= 1.:
         raise ValueError("The wind contribution to the composition must lie in [0, 1]")
     args = _conditions(wind, state, cell, stream, path)
     if wind.options.medium.molecular is not None:
@@ -139,8 +132,30 @@ def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponen
     ok, cold, hot, slip, h, rho, power, logT = jax.device_get(_shear_curve(*args, composition))
     if not ok:
         raise ValueError("Select an active cloud inside the temperature table")
-    profiles = shear.layers(h, rho, power, cold=float(cold), hot=float(hot),
-                            slip=float(slip), exponent=exponent)
+    return h, rho, power, logT, dict(cold=float(cold), hot=float(hot), slip=float(slip))
+
+
+def shear_limits(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.):
+    """Lower bounds on time, volume and mass per unit uptake in cgs units.
+
+    Use the same cloud composition and transport exponent as shear_layers.
+    See docs/layer-limits.md.
+    """
+    h, rho, power, _, gas = _layer_inputs(wind, state, cell, stream, path, composition)
+    return shear.limits(h, rho, power, exponent=exponent, **gas)
+
+
+def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0., exponent=1.):
+    """Steady CIE profiles [cgs] at the pressure of one cloud encounter.
+
+    Hold elemental abundances fixed at a blend of the cloud (composition=0)
+    and wind (1). Use the incident wind energy, full slip heating and the
+    cloud temperature. Use None for the composition of the chosen path.
+    Ignore external radiation and eddy heating. This
+    diagnostic leaves the simulated exchange unchanged. See docs/shear-layers.md.
+    """
+    h, rho, power, logT, gas = _layer_inputs(wind, state, cell, stream, path, composition)
+    profiles = shear.layers(h, rho, power, exponent=exponent, **gas)
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 

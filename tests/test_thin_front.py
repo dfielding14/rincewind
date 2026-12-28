@@ -69,6 +69,10 @@ class ThinFront(unittest.TestCase):
         for path in range(2):
             front, = rh.shear_layers(w, state, 0, path=path)
             assert_allclose(front.thin_time * s.inv_capture[path, 0, 0], 1.)
+            bound = rh.shear_limits(w, state, 0, path=path, composition=None)
+            self.assertLessEqual(bound.time, front.time*(1.+1.e-10))
+            self.assertLessEqual(bound.wind_time, front.wind_time*(1.+1.e-10))
+            assert_allclose(bound.thin_time, front.thin_time)
         spectrum = jax.jit(capture.spectrum, static_argnames="opt")
         photons, unassigned = spectrum(w.inputs, w.options, s)
         assert_allclose(unassigned, 0., atol=1.e-13)
