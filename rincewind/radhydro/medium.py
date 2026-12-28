@@ -165,9 +165,9 @@ class Medium:
                     self.clouds.mass.velocity_edges is None):
                 raise ValueError("Selective capture requires sectional mass and velocity bins")
             if (len(weights) != 1 or self.internal or self.response or self.stripped or
-                    self.displacement or self.source_fraction or self.capture_dust):
+                    self.displacement or self.source_fraction):
                 raise ValueError("Selective capture requires one dilute layer in thermal pressure "
-                                 "balance without deferred heating or grain passage")
+                                 "balance without deferred heating")
             if self.selective_capture.nodes and not capture.enabled(self.clouds.law):
                 raise ValueError("SelectiveCapture.cooling requires a cloud cooling path")
         if self.line_samples is not None:

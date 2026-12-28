@@ -60,7 +60,7 @@ class SelectiveCapture:
         hi = jnp.minimum(r-jnp.finfo(var.dtype).eps, jnp.where(skew>=0., far, near))
         return lo, hi
 
-    def __call__(self, mid, model, received, C, old, hot, retained, book, *, window=None):
+    def __call__(self, mid, model, received, C, old, hot, retained, book, *, window=None, process=None):
         """Partition one accepted exchange, then pool by mass and velocity.
 
         C contains the shared-capture result after remnant destruction.
@@ -88,25 +88,38 @@ class SelectiveCapture:
         kept = jnp.minimum(energy, jnp.minimum(slip_loss, available))
         slip *= jnp.sqrt(kept/jnp.where(energy>0., energy, 1.))
 
-        def cohort(weight, offset):
-            x, dv = y+offset, offset*slip
-            ratio = (1.-x)/(1.-y)
-            row = weight[..., None]*C
-            m = row[..., 0]
-            row = row.at[..., 4].multiply(ratio)
-            row = row.at[..., 1].add(m*dv).at[..., 2].add(m*dv*(mean+.5*dv))
-            carriers = m[..., None]*((1.-x[..., None])*old + x[..., None]*hot)
-            row = row.at[..., 3].set(carriers[..., 0]).at[..., 5:-1].set(carriers[..., 1:])
-            moments = {}
-            if retained is not None:
-                moments["retained_mass"] = m*(1.-x)*retained
-            if model.stretching:
-                moments["surface"] = weight*jnp.cbrt(ratio)*book.surface
-            return clouds.pack_moments(row, model, moments)
+        weight, offset = jnp.stack((1.-w, w)), jnp.stack((-lo, hi))
+        x, dv = y+offset, offset*slip
+        ratio = (1.-x)/(1.-y)
+        row = weight[..., None]*C
+        m = row[..., 0]
+        incoming, resident = m*x, m*(1.-x)
+        row = row.at[..., 4].multiply(ratio)
+        row = row.at[..., 1].add(m*dv).at[..., 2].add(m*dv*(mean+.5*dv))
+        carriers = resident[..., None]*old + incoming[..., None]*hot
+        row = row.at[..., 3].set(carriers[..., 0]).at[..., 5:-1].set(carriers[..., 1:])
+        moments = {}
+        if retained is not None:
+            moments["retained_mass"] = resident*retained
+        if model.stretching:
+            moments["surface"] = weight*jnp.cbrt(ratio)*book.surface
 
-        both = jnp.concatenate((cohort(1.-w, -lo), cohort(w, hi)), axis=0)
+        peak = 0.
+        if process is not None:
+            # A destroyed stream has two empty cohorts. Process its whole
+            # remnant in the first slot before returning material to the gas.
+            lost = received-live
+            incoming = incoming.at[0].add(lost)
+            resident = resident.at[0].add(book.remnant[..., 0]-lost)
+            material = row[..., 5:].at[0].add(book.remnant[..., 5:])
+            material, passage, peak = process(incoming, resident, material, kept)
+            returned = jnp.where(mass[..., None]>0., 0., material[0])
+            book = book._replace(remnant=book.remnant.at[..., 5:].set(returned), passage=passage)
+            row = row.at[..., 5:].set(material.at[0].add(-returned))
+
+        both = jnp.concatenate(clouds.pack_moments(row, model, moments), axis=0)
         combined, loss = kinetic.rebin(both, model)
         cold, moments = clouds.split_moments(combined, model, projected=True)
         book = book._replace(radiation=book.radiation-kept, capture_spread=kept, capture_unsampled=missed,
                              projection_loss=loss, **moments)
-        return cold, book
+        return cold, book, peak
