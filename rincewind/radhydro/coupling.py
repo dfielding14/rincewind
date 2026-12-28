@@ -143,6 +143,7 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
     volume = grid.volume if volume is None else volume
     at0 = charge.interval(net.logT, T0)
     transient = options.mode == "nei"
+    limit = 60 if transient else 1200
     predict = transient and stored is None
     frequency = 1/dt if transient else 1.e-40
     up = ne0[:, None] * charge.linear(net.impact, at0)
@@ -159,16 +160,34 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
         number = (population*net.weight)*rho[:, None]
         return exchange.reactions(net.exchange, number, at)
 
-    def iterate(incident, extra, previous_ions, count, memory=None):
+    def advance(previous_ions, used, rates):
+        # Freeze T and n_e. Each trial solves the same step from x.
+        # Keep the exchange rates used in the solve for the residual below.
+        y = charge.advance(net, x, ne0, at0, rates, dt, used, depleted=depleted)
+        updated = other(y, at0)
+        error = 0.
+        if updated is not None:
+            error = jnp.max(exchange.count_error(x, previous_ions, y, updated[0]+updated[1], dt))
+        return y, used, updated, error
+
+    def iterate(incident, extra, previous_ions, count, corrections=0, memory=None):
         rates = charge.photo(net, incident)
         if transient:
-            # Freeze T and n_e during this short, implicit chemistry step.
-            y = charge.advance(net, x, ne0, at0, rates, dt, extra, depleted=depleted)
-            ne, at, error = ne0, at0, 0.
+            ne, at = ne0, at0
+            y, extra, updated, error = advance(previous_ions, extra, rates)
+            if updated is not None:
+                # If the counts disagree, update both partners once more
+                # at fixed incident light before the costly ray sweep.
+                refine = (error > options.field_tol) & (count+corrections < limit)
+                y, extra, updated, error = jax.lax.cond(
+                    refine, lambda: advance(y, updated, rates),
+                    lambda: (y, extra, updated, error))
+                corrections += refine
         else:
             y, error = charge.at_pressure(net, rho, pressure, x, rates, extra, depleted=depleted)
             ne, T = charge.thermal(net, rho, pressure, y, depleted=depleted)
             at = charge.interval(net.logT, T)
+            updated = other(y, at)
         if sweep is None:
             field = radiation(grid, net, chords, rho, y, ne, at,
                               stars, background, options.self_light, stored, dt, screen)
@@ -183,17 +202,13 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
         dose = (opacity*field.flux) @ net.photon
         scale = pressure/(rho*dt)
         error = jnp.maximum(error, jnp.max(mismatch/jnp.minimum(dose+1.e-3*scale, .002*scale)))
-        updated = other(y, at)
         if updated is not None:
             change = abs(extra[0]-updated[0])+abs(extra[1]-updated[1])
             scale = (frequency+up+rates[0]+rates[1]+extra[0]+extra[1]
                      + ne[:, None]*charge.linear(net.alpha, at))
             error = jnp.maximum(error, jnp.max(change/scale))
             field = field._replace(lost=field.lost+volume*updated[2])
-            if transient:
-                mismatch = exchange.count_error(x, previous_ions, y, updated[0]+updated[1], dt)
-                error = jnp.maximum(error, jnp.max(mismatch))
-            else:
+            if not transient:
                 # In cool gas the partners can alternately gain and lose
                 # an electron. Accelerate only a slow equilibrium solve.
                 balance = charge.imbalance(net, y, ne, at, rates)
@@ -226,19 +241,21 @@ def illuminated(grid, net, chords, options, rho, pressure, x, flux, dt, stars,
 
             slow = (count >= 2) & (error > options.field_tol)
             memory = jax.lax.cond(slow, guess, lambda: field.flux), error, trust
-        return y, field, error, updated, memory, count
+        return y, field, error, updated, memory, corrections, count
 
     def repeat(previous):
-        y, light, _, extra, memory, count = previous
-        return iterate(memory[0] if predict else light.flux, extra, y, count+1, memory)
+        y, light, _, extra, memory, corrections, count = previous
+        incident = memory[0] if predict else light.flux
+        return iterate(incident, extra, y, count+1, corrections, memory)
 
     first = iterate(flux, other(x, at0), x, 1)
-    limit = 60 if transient else 1200
 
-    def again(y):
-        return (y[2] > options.field_tol) & (y[-1] < limit)
+    def again(state):
+        # Keep the limit on ion solves. Report only actual ray sweeps.
+        corrections, count = state[-2:]
+        return (state[2] > options.field_tol) & (count+corrections < limit)
 
-    y, field, error, _, _, count = jax.lax.while_loop(again, repeat, first)
+    y, field, error, _, _, _, count = jax.lax.while_loop(again, repeat, first)
     if field.scattering is not None:
         error = jnp.maximum(error, field.scattering.error)
     return y, field, error, count

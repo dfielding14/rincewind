@@ -58,6 +58,10 @@ class CaptureLight(unittest.TestCase):
                 donors = abs((end.ions[:, j]-s.ions[:, j]).sum())*net.weight[j]
                 assert_allclose([donors, end.photons[1, 0]], helium, rtol=2.e-6)
                 assert_allclose(end.energy[0], helium*31.5*EV, rtol=2.e-6)
+                if model is None:
+                    # In this transparent gas both partner counts converge
+                    # at fixed incident light before the first ray sweep.
+                    self.assertEqual(int(end.sweeps), 1)
 
     def test_small_exchange_counts(self):
         x = np.array([[1.e-26], [1.]])
