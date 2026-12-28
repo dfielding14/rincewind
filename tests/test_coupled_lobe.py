@@ -12,7 +12,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from dust_inputs import plasma
 from rincewind import dust, radhydro as rh
 from rincewind.cascade import Cascade
-from rincewind.cloud_laws import MixingParcel
+from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds
 from rincewind.feedback import Wake
 from rincewind.geometry import Flared
@@ -48,9 +48,14 @@ def lobe(molecular=False):
         capture_dust=True, ambient_dust=.2, implicit=True,
         interface_light="path", interface_cx=lines)
     if molecular:
+        tail = CloudTail(bow_shock=True, postshock=True, cooling_fraction=.98,
+                         ratios=rh.MixingRatios.lognormal(.7, 2))
         medium = replace(medium, interface_cx=None, molecular=rh.Molecular(fraction=.4),
-                         cloud_advection="linear", capture_eddy_heat=1., stress=None,
-                         turbulence=replace(eddies, flux_memory=False), entropy_mixing=True)
+                         clouds=replace(clouds, law=tail, f_cool=1., f_mix=1.),
+                         grain_collisions=dust.Collisions(), slip_heat=1.,
+                         cloud_advection="linear", capture_eddy_heat=1.,
+                         turbulence=replace(eddies, flux_memory=False, ejecta_drag=1.),
+                         entropy_mixing=True)
     boundary = np.array([2.e-24, -4.e7, 1.e-9])
     wind = rh.Wind(np.linspace(.2*R, 2.*R, 5), R, net, medium=medium,
                    reservoir=rh.Reservoir(boundary, boundary, bare),
@@ -67,7 +72,8 @@ class CoupledLobe(unittest.TestCase):
         w, start = lobe(molecular=True)
         end = w.advance(w.advance(start, 1.e6), 2.e6)
         b = w.transfers(end)
-        for key in ("growth", "shedding", "dust_capture_eroded", "h2_lw", "h2_formed"):
+        for key in ("growth", "shedding", "dust_capture_eroded", "dust_ejected",
+                    "h2_lw", "h2_formed", "ejecta_drag"):
             self.assertGreater(np.sum(b[key]), 0., key)
         self.assertGreater(abs(b["entropy_work"]), 0.)
         r = self.check_budgets(w, start, end)
