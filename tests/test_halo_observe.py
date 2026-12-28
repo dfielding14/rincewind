@@ -82,3 +82,16 @@ class HaloObservation(unittest.TestCase):
             self.assertLessEqual(lo, exact+1.e-14)
             self.assertGreaterEqual(hi, exact-1.e-14)
             self.assertLessEqual(hi-lo, 1.e-5)
+
+    def test_uniform_ball(self):
+        # Unit radial optical depth. Integrate the transmission over
+        # projected area, 2*integral_0^1 mu exp(-2*mu) dmu.
+        net = hydrogen([14., 50.])
+        radius = 1.e18
+        number = [[1./(radius*net.sigma[0, 0]), 1.]]
+        transmit = .5*(1.-3.*np.exp(-2.))
+        escape = .75*(1.-transmit)
+        q = observe([0., radius], number, [1.e5], [1.], net, [1.], [],
+                    annuli=np.linspace(0., radius, 257))
+        assert_allclose(q["transmitted_erg_s"]/q["incident_erg_s"], transmit, rtol=1.e-4)
+        assert_allclose(q["escaping_erg_s"]/q["emitted_erg_s"], escape, rtol=1.e-4)
