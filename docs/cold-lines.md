@@ -85,7 +85,7 @@ apply a related estimate to the southern M82 wind.
 `radhydro.plasma(rates, emission, fine_structure=data)` adds an opt-in,
 optically thin correction. Each ion has two or three levels in equilibrium
 with electrons, H I and He I. The evolving ion abundances include depletion.
-Uniform clouds can also include [line trapping and grain absorption](line-trapping.md)
+Uniform and layered clouds can also include [line trapping and grain absorption](line-trapping.md)
 in their level populations and energy budgets.
 The single-ion calculation above is a diagnostic. Its power must **never**
 be added to this corrected thermal loss.

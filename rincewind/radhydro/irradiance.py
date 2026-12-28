@@ -75,9 +75,18 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
     else:
         # Keep the tabulated loss here. Apply the line replacement just once.
         lost += (a.mass/a.density).ravel()*coupling.neutral_loss(net, at, number)
-        s, count = trapping.clouds(p, opt.medium, a, extra, diameter, at, number, ne)
-        lost += jnp.sum(count*(s.escaped.sum(-1)-s.reference), axis=1)
-        line_dust = jnp.sum(count*s.destroyed.sum(-1), axis=1).reshape(a.mass.shape)
+        args = p, opt.medium, a, extra, diameter, at, number, ne
+        if len(opt.medium.layers) == 1:
+            s, count = trapping.clouds(*args)
+            lost += jnp.sum(count*(s.escaped.sum(-1)-s.reference), axis=1)
+            line_dust = jnp.sum(count*s.destroyed.sum(-1), axis=1).reshape(a.mass.shape)
+        else:
+            s, _, reference = trapping.layered(*args)
+            # Grain balance debits the receiving layer. Credit it here so
+            # that each gas layer ultimately pays its own signed loss.
+            deposit = s.destroyed.sum((1, 2))
+            lost += s.cooling.sum((1, 2))-deposit-reference.sum(1)
+            line_dust = deposit.reshape(a.mass.shape)
     emitted = jnp.zeros_like(grain)
     if opt.self_light:
         emitted = charge.spectrum(net, at, pairs).reshape(grain.shape)
