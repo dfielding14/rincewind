@@ -25,6 +25,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | --- | --- |
 | What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
 | How much power goes into turbulent pressure and broad lines? | [Turbulent energy and wakes](cascade.md) and [wind tests](cascade-tests.md) |
+| Which temperatures and speeds do the brightest parts of the wind sample? | [Weight turbulent fluctuations by the light they produce](line-moments.md) |
 | Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
 | Can small clouds stir the wind around large ones? | [Interacting wakes](feedback.md) and [direction of stirring](wake-stress.md) |
 | How long after stirring does the gas heat up? | [Transfer between eddy sizes](cascade-delay.md) |
