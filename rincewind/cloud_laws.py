@@ -287,6 +287,8 @@ class CloudTail:
     sets the mass of cloud gas mixed with each gram of wind.
     See docs/cloud-mixtures.md.
     The supply option accounts for hot gas cooling in other parcels.
+    With capsule=True a solid wake of head radius fits inside the
+    volume of the material acquired since launch. See docs/cloud-growth.md.
     thin_front=p takes the cooling time from a radiating shear layer
     with diffusivity proportional to density**(-p). See docs/thin-front.md.
     """
@@ -303,6 +305,7 @@ class CloudTail:
     shock_pressure: bool = False
     supply: str = field(default="unlimited", kw_only=True)
     donor_ratio: str = field(default="enthalpy", kw_only=True)
+    capsule: bool = field(default=False, kw_only=True)
     retained_mass = True
     cooling_path = True
 
@@ -343,14 +346,27 @@ class CloudTail:
             raise ValueError("Choose annuli or a distribution of mass ratios")
         if self.supply not in ("unlimited", "reserve", "interrupt"):
             raise ValueError("Choose 'unlimited', 'reserve' or 'interrupt' for capture supply")
+        if not isinstance(self.capsule, bool):
+            raise ValueError("capsule must be True or False")
 
     @property
     def n_paths(self):
         return max(len(self.ratios.hot), self.annuli)
 
+    def active_shape(self, retained, shape):
+        """One plus the length available for capture in equivalent diameters."""
+        if not self.capsule:
+            return shape
+        # At the mean cloud density, the acquired material can fill
+        # pi R_head² L <= (1-z) 4 pi R³/3. Obstruction acts afterward.
+        z = jnp.asarray(retained)
+        head2 = jnp.cbrt(z)**2
+        length = (2./3.)*(1.-z)/jnp.where(z > 0., head2, 1.)
+        return jnp.where(z > 0., jnp.minimum(shape, 1.+length), 1.)
+
     @staticmethod
     def mixing_area(retained, shape, mach2=None):
-        """Area in spherical units, optionally discounting a sheltered tail."""
+        """Area in spherical units for an active shape, optionally sheltered."""
         head = jnp.cbrt(retained)
         tail = shape-1.
         if mach2 is not None:
@@ -360,6 +376,7 @@ class CloudTail:
 
     def capture_area(self, retained, shape, mach2, radius, count, volume):
         """Accessible area in spherical units, shared by rates and profiles."""
+        shape = self.active_shape(retained, shape)
         if self.overlap != "none":
             L = 2.*radius*(shape-1.)
             width = radius*jnp.cbrt(retained) if self.overlap == "head" else 0.

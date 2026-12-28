@@ -633,13 +633,16 @@ def profile(p, model, g, s):
         law = model.clouds.law
         if isinstance(law, CloudTail):
             cloud_shape["cloud_head_radius"] = radius*jnp.cbrt(fraction)
-            cloud_shape["cloud_tail_length"] = 2.*radius*(shape-1.)
             if law.bow_shock or law.overlap != "none":
                 slip = a.velocity[:, 0]-a.velocity[:, 1::len(model.layers)].T
                 mach2 = slip**2 * a.density[:, 0]/(GAMMA*a.pressure[:, 0])
                 exposed = law.capture_area(fraction, shape, mach2, radius,
                                            s.medium.cold[..., 4], g.volume)
                 cloud_shape["capture_area"] = area*exposed
+            if law.capsule:
+                cloud_shape["cloud_stretch_length"] = 2.*radius*(shape-1.)
+                shape = law.active_shape(fraction, shape)
+            cloud_shape["cloud_tail_length"] = 2.*radius*(shape-1.)
         shape = law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=composition.hydrogen(p, a.density, x), fractions=x, flux=flux,
