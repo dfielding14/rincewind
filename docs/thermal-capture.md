@@ -59,6 +59,8 @@ A rare ion can supply a whole spectral line. With absorption off, try `ions=[1, 
 
 In NEI each reactant's exchange count must converge within `field_tol` times its available population or estimated count, whichever is larger. The minimum scale is $10^{-14}$ of the element's reference abundance. This check also applies without photon yields. With clouds, `cloud_trace` can relax the tolerance in low-mass streams.
 
+When the solver holds temperature and electron density fixed during a step, it can update both partners twice before tracing the light. Each trial starts from the same initial populations. Only the final result contributes to the step's energy and photon budgets. With the default `field_tol=1.e-6`, the example with rare He²⁺ and transparent hydrogen takes one radiation sweep.
+
 ## Limits
 
 - Reaction coefficients vary with temperature. Here the heat and spectrum per event are fixed. Test the yield at the relevant relative collision speeds. A line near a band edge can be assigned to the wrong group if its energy is uncertain.
