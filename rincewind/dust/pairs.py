@@ -9,8 +9,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..radiation.atoms import K_B
+from . import grain_area
 from .drift import stopping_time
-from .model import GrainState, radius
+from .model import radius
 
 
 @dataclass(frozen=True)
@@ -99,14 +100,15 @@ def _thresholds(model, a):
     return jnp.where(same, jnp.minimum(stick, breakup), 0.), breakup, critical
 
 
-def _contacts(model, a, m, count, volume, T, sigma, st, dt):
+def _contacts(model, a, m, count, volume, T, sigma, st, dt, cross=None):
     """Integrate the Maxwellian impact flux on either side of each threshold."""
     stick, breakup, Q = _thresholds(model, a)
     variance = K_B*T*(1./m[:, None]+1./m)
     if sigma is not None:
         variance += sigma**2*_cascade(st[:, None], st)
     c2 = 2.*variance
-    pairs = count[:, None]*_ratio(count, volume)*np.pi*(a[:, None]+a)**2
+    pairs = count[:, None]*_ratio(count, volume)*np.pi
+    pairs *= (a[:, None]+a)**2 if cross is None else cross
     contacts = dt*pairs*jnp.sqrt((4./np.pi)*c2)
     r = _ratio(stick**2, c2)
     slow = contacts*jnp.maximum(0., -jnp.expm1(-r)-r*jnp.exp(-r))
@@ -128,6 +130,19 @@ def _bin(model, cube):
 
 def _add(model, index, values):
     return jnp.zeros_like(model.size).at[index].add(values)
+
+
+def _product_area(model, dest, cube, number, shape, cutoff, largest):
+    """Keep the relative spread in size, within the bounds of the new bin."""
+    k = len(model.edges)-1
+    j = dest % k
+    lo = jnp.maximum(cutoff, jnp.asarray(model.edges)[j])
+    hi = jnp.where(j == k-1, largest, jnp.asarray(model.size)[dest])
+    # At fixed mean a³, the endpoints minimize area and a point maximizes it.
+    low = lo**2 + (cube-lo**3)*(lo+hi)/(lo**2+lo*hi+hi**2)
+    high = jnp.cbrt(cube)**2
+    square = jnp.clip(shape*high, low, high)
+    return _add(model, dest, np.pi*number*square)
 
 
 def _fragments(model, top, eject, cutoff):
@@ -158,15 +173,22 @@ def _fragments(model, top, eject, cutoff):
         narrow = width < 1.e-7
         mass = jnp.where(narrow, p*y*width*(1.+.5*(1.-p)*width), y-x)
         count = jnp.where(narrow, 2.*mass/(h+l), (p/(1.-p))*(x/l-y/h))
+        if model.area_optics is not None:
+            area = p/(1./3.-p)*(x/jnp.cbrt(l)-y/jnp.cbrt(h))
+            area = jnp.where(narrow, mass/jnp.cbrt(.5*(h+l)), area)
+            return mass, count, area
         return mass, count
 
     a, b = start**p, end**p
     same = right == left
     last = integrate(jnp.where(same, lo, start[right]), hi, jnp.where(same, low, a[right]), high)
     first = integrate(lo, jnp.where(same, lo, end[left]), low, jnp.where(same, low, b[left]))
-    mass, count = (full*x + _add(model, left, w*y) + _add(model, right, w*z)
-                   for x, y, z in zip(integrate(start, end, a, b), first, last))
-    return mass, count/((4.*np.pi/3.)*model.density), lost
+    mass, count, *area = (full*x + _add(model, left, w*y) + _add(model, right, w*z)
+                          for x, y, z in zip(integrate(start, end, a, b), first, last))
+    count /= (4.*np.pi/3.)*model.density
+    if area:
+        return mass, count, .75*area[0]/model.density, lost
+    return mass, count, lost
 
 
 def _cell(model, law, state, dt, volume, T, sigma, st):
@@ -179,7 +201,17 @@ def _cell(model, law, state, dt, volume, T, sigma, st):
     unit = (4.*np.pi/3.)*model.density
     m = jnp.where(active, _ratio(state.mass, n), unit*a**3)
     cube = (m/unit)[:, None]
-    slow, fast, f = _contacts(model, a, m, n, volume, T, sigma, st, dt)
+    cross = None
+    if model.area_optics is not None:
+        first = grain_area.first(model, state)
+        square = jnp.where(active, _ratio(state.area, np.pi*n), 0.)
+        cross = square[:, None]+square+2.*first[:, None]*first
+        shape = jnp.clip(square/a**2, 0., 1.)
+        # Extend the open final bin to allow two of its largest grains to merge.
+        k = len(model.edges)-1
+        tail = grain_area.upper(model.edges[-2], square[k-1::k], a[k-1::k]**3)
+        largest = 2.**(1./3.)*jnp.maximum(model.edges[-1], tail.max())
+    slow, fast, f = _contacts(model, a, m, n, volume, T, sigma, st, dt, cross)
     # Very small changes move a fraction of a grain a finite distance.
     # The other fraction remains in place. Both M and N are exact.
     width = jnp.diff(model.edges**3)/model.edges[1:]**3
@@ -191,9 +223,15 @@ def _cell(model, law, state, dt, volume, T, sigma, st):
     moved = merge*(gain/step)
     remove = merge.sum(0)+moved.sum(1)
     coagulated = merge.sum(0)*m
-    dest = _bin(model, cube*(1.+step))
+    product = cube*(1.+step)
+    dest = _bin(model, product)
     mass = _add(model, dest, moved*m[:, None]*(1.+step))
     number = _add(model, dest, moved)
+    if cross is not None:
+        # Weight the parents by the areas of their volume-equivalent spheres.
+        w = jnp.cbrt(step)**2
+        spread = (shape[:, None]+w*shape)/(1.+w)
+        area = _product_area(model, dest, product, moved, spread, law.cutoff, largest)
 
     hits = law.shattering*fast
     eject = hits*m[:, None]*f
@@ -201,20 +239,24 @@ def _cell(model, law, state, dt, volume, T, sigma, st):
     moved = hits*(f/step)
     remove += moved.sum((0, 2))
     remnant = moved*m[:, None]*(1.-step)
-    surviving = cube*(1.-step) >= cutoff*(1.-1.e-12)
-    dest = _bin(model, cube*(1.-step))
+    product = cube*(1.-step)
+    surviving = product >= cutoff*(1.-1.e-12)
+    dest = _bin(model, product)
+    kept = jnp.where(surviving, moved, 0.)
     mass += _add(model, dest, jnp.where(surviving, remnant, 0.))
-    number += _add(model, dest, jnp.where(surviving, moved, 0.))
-    pieces, count, lost = _fragments(model, .02*cube*f, eject, cutoff)
-    mass += pieces
-    number += count
+    number += _add(model, dest, kept)
+    products = (mass, number)
+    if cross is not None:
+        area += _product_area(model, dest, product, kept, shape[:, None], law.cutoff, largest)
+        products += (area,)
+    *pieces, lost = _fragments(model, .02*cube*f, eject, cutoff)
     lost += jnp.where(surviving, 0., remnant)
 
     debit = _ratio(remove, n)
     peak = debit.max()
     limit = jnp.maximum(1., peak)
-    keep = 1.-debit/limit
-    after = GrainState(keep*state.mass+mass/limit, keep*state.number+number/limit)
+    keep = jnp.maximum(0., 1.-debit/limit)
+    after = model.state_type(*(keep*x+(y+z)/limit for x, y, z in zip(state, products, pieces)))
     return after, Processing(coagulated/limit, eject.sum((0, 2))/limit,
                              lost.sum((0, 2))/limit, peak)
 
@@ -231,8 +273,8 @@ def collide(model, state, dt, volume, T, *, sigma=None, stokes=None, law=Collisi
     """
     if model.edges is None:
         raise ValueError("Grain collisions require dust.mixture(..., mixing=True)")
-    if model.area_optics is not None:
-        raise ValueError("Grain collisions cannot yet transport grain area")
+    if not isinstance(state, model.state_type):
+        raise ValueError("Supply a grain state matching the model's area setting")
     if (sigma is None) != (stokes is None):
         raise ValueError("Supply both sigma and stokes for turbulent collisions")
     shape = state.mass.shape[:-1]

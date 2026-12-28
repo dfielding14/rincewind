@@ -15,10 +15,10 @@ from rincewind.radhydro import grain_pairs
 from rincewind.radiation.atoms import K_B
 
 
-def mixture(sizes):
+def mixture(sizes, area=False):
     net = plasma()
     k = np.zeros((1, 2, len(net.photon)))
-    return dust.mixture(net, sizes=sizes, mixing=True, cooling=0., sticking=0.,
+    return dust.mixture(net, sizes=sizes, mixing=True, track_area=area, cooling=0., sticking=0.,
                         optics=dust.Optics([1.e-5], k, k, k))
 
 
@@ -39,13 +39,13 @@ class GrainPairs(unittest.TestCase):
         self.assertTrue(np.all(dust.radius(model, end) > model.size))
 
     def test_fragment_power_law_per_bin(self):
-        model = mixture(np.geomspace(1.e-7, 2.e-5, 15))
+        model = mixture(np.geomspace(1.e-7, 2.e-5, 15), area=True)
         cut = 1.3e-7
         # Sub-cutoff products, partial and full intervals, and overflow.
         h = np.geomspace(.2*cut, 400.*cut, len(model.size))
-        mass, n, loss = jax.jit(pairs._fragments)(
+        mass, n, area, loss = jax.jit(pairs._fragments)(
             model, h[:, None]**3, np.ones((h.size, 1)), cut**3)
-        M, N = np.zeros_like(mass), np.zeros_like(n)
+        M, N, A = np.zeros((3, mass.size))
         for top, kind in zip(h, model.material):
             low = .01*top
             if top <= cut:
@@ -55,14 +55,44 @@ class GrainPairs(unittest.TestCase):
             w = 1./(top**.7-low**.7)
             M[keep] += w*np.diff(edge**.7)
             N[keep] -= (.7/2.3)*w*np.diff(edge**-2.3)/((4.*np.pi/3)*model.density[keep])
+            A[keep] -= (.7/.3)*w*np.diff(edge**-.3)*.75/model.density[keep]
         assert_allclose(mass, M, rtol=3.e-13)
         assert_allclose(n, N, rtol=3.e-13)
+        assert_allclose(area, A, rtol=3.e-13)
         assert_allclose(np.sum(mass)+np.sum(loss), h.size, rtol=3.e-14)
 
         upper = np.full((h.size, 1), np.nextafter(cut**3, np.inf))
-        mass, n, _ = jax.jit(pairs._fragments)(model, upper, np.ones_like(upper), cut**3)
+        mass, n, area, _ = jax.jit(pairs._fragments)(model, upper, np.ones_like(upper), cut**3)
         self.assertGreater(mass.sum(), 0.)
         assert_allclose(n*(4.*np.pi/3)*model.density*cut**3, mass, rtol=3.e-14)
+        assert_allclose(n*np.pi*cut**2, area, rtol=3.e-14)
+
+    def test_merger_of_a_spread_in_sizes(self):
+        lo, hi = 1.e-6, 2.e-6
+        model = mixture([lo, hi, 2*hi], area=True)
+        n = np.zeros_like(model.size)
+        n[1] = 1.
+        m = (4.*np.pi/3.)*model.density[1]*(lo**3+hi**3)/2.
+        # Equal numbers at the two ends of the second graphite interval.
+        square = .5*(lo**2+hi**2)
+        state = dust.AreaState(n*m, n, np.pi*n*square)
+        dt = 1.e7
+        end, _ = dust.collide(model, state, dt, 1., 100.)
+        cross = 2.*np.pi*(square+(.5*(lo+hi))**2)
+        hits = .5*dt*cross*np.sqrt(16.*K_B*100./(np.pi*m))
+        assert_allclose(1.-end.number.sum(), hits, rtol=2.e-13)
+        assert_allclose(end.mass.sum(), m, rtol=2.e-14)
+        self.assertLess(end.area.sum(), state.area.sum())
+        maximum = np.pi*end.number*dust.radius(model, end)**2
+        self.assertTrue(np.all(end.area <= maximum*(1.+2.e-14)))
+
+        # A point at the same mean volume gives a larger contact area.
+        a = ((lo**3+hi**3)/2.)**(1./3.)
+        mono = state._replace(area=np.pi*n*a**2)
+        after, _ = dust.collide(model, mono, dt, 1., 100.)
+        hits *= 4.*np.pi*a*a/cross
+        assert_allclose(1.-after.number.sum(), hits, rtol=2.e-13)
+        assert_allclose(after.area.sum()/mono.area.sum(), 1.+hits*(2.**(2./3.)-2.))
 
     def test_speed_distribution_above_each_material_threshold(self):
         model = mixture([1.e-5])
@@ -156,7 +186,7 @@ class GrainPairs(unittest.TestCase):
         x = (net.electrons == 0.).astype(float)
         x[:2] = [.96, .04]
         medium = rh.Medium(clouds=Clouds(0., 0., 1.e29, 8.e10),
-                           dust=mixture([1.e-6, 1.e-5]), layers=2, cloud_ions=tuple(x),
+                           dust=mixture([1.e-6, 1.e-5], area=True), layers=2, cloud_ions=tuple(x),
                            grain_collisions=dust.Collisions(plasma=True),
                            internal=rh.CloudTurbulence(1.e6))
         w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=medium, self_light=False)
@@ -170,6 +200,7 @@ class GrainPairs(unittest.TestCase):
         self.assertTrue(np.all(loss[1] > 0.) and np.all(ledger['dust_ejected'][1] > 0.))
         assert_allclose(ledger['dust_eroded'][1], loss[1], rtol=1.e-10)
         fields = w.phases(end)
+        self.assertTrue(np.all(fields['grain_area'][:, 1:] > 0.))
         assert_allclose(fields['elements']/fields['mass'][..., None], 1., rtol=2.e-12)
         err = w.residuals(end)
         assert_allclose(err['dust_mass']/before, 0., atol=2.e-13)

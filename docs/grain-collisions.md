@@ -68,6 +68,18 @@ Even equal-sized grains can meet at finite speed. Multiply the encounter **flux*
 
 For tiny kicks, moving an entire grain across a bin edge can require arbitrarily short timesteps. Distribute the changed grain between its original mass and a nearby mass. The displacement is at most 5% of the parent mass for such interpolation and shrinks with the bin width. This preserves the two moments and introduces some numerical spreading. The forward step is first order in time. Refine both size and time, especially for number, geometric area and subsequent erosion.
 
+## Tracking grain area
+
+Use [`track_area=True`](grain-area.md) in `dust.mixture` to carry projected area as a third moment in a `dust.AreaState`. Collisions then use the mean geometric cross section of two independent populations,
+
+$$
+\pi\big(\langle a_i^2\rangle+\langle a_j^2\rangle+2\langle a_i\rangle\langle a_j\rangle\big).
+$$
+
+The second moments come from the tracked areas and the first from the size reconstruction. Speeds, thresholds and impact energies still use the mean mass $M/N$ per bin. A broad interval can hide a high-speed tail. Use finer bins to follow the onset of breakup.
+
+Integrate the area of the continuous fragment spectrum over each receiving bin. For surviving remnants, preserve the shape factor $g=\langle a^2\rangle/\langle a^3\rangle^{2/3}$. For merged particles, average the two factors with weights proportional to each parent's volume-equivalent area. The receiving edges give the minimum possible area at a given mean volume, identical particles the maximum. Limit the area to that interval, raising the lower radius to the cutoff if necessary. This closure keeps a weak crater from collapsing a broad population to a single radius. Untouched grains retain their original area. Two grains of definite sizes merge into a sphere of their combined mass, subject to the small-kick interpolation above.
+
 ## Coulomb drag by the gas
 
 The [optional plasma model](../rincewind/dust/plasma_drag.py) uses each layer's ion densities and last scalar photon flux. At first illumination the wind solves for the initial field. Charge adjusts instantaneously. With $Z$ in elementary charges, let $B(Z)$ be the net positive current and $D(Z)$ the electron capture rate. Use [Draine & Sutin collection rates](https://articles.adsabs.harvard.edu/pdf/1987ApJ...320..803D#page=4) and [Weingartner & Draine photoemission](https://arxiv.org/pdf/astro-ph/9907251#page=6). Interpolate the thermal collection rates between charges 0 and ±1. Hold the valence electron energy width at its neutral value while changing the escape probability with charge. Use the material's absorption spectrum and all photon groups.

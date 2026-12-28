@@ -108,6 +108,6 @@ The continuity property applies to geometric area and the fitted optical areas. 
 
 ## Scope and checks
 
-Use this option with transport, layered absorption, scattering, molecular chemistry, carbon uptake and [erosion during capture](grain-passage.md). A wind and its checkpoint must use the same grain model. The [standalone cooling parcel](../rincewind/radhydro/parcel.py) supports fixed area populations and rejects `sputter=True`. Binary grain collisions also require the two-field model.
+Use this option with transport, layered absorption, scattering, molecular chemistry, carbon uptake, [erosion during capture](grain-passage.md) and [collisions between grains](grain-collisions.md#tracking-grain-area). A wind and its checkpoint must use the same grain model. The [standalone cooling parcel](../rincewind/radhydro/parcel.py) supports fixed area populations and rejects `sputter=True`.
 
 The [transport tests](../tests/test_grain_area.py) check analytic distributions, growth, erosion and elemental return. The [optics tests](../tests/test_area_optics.py) move grains across boundaries and compare FUV absorption with a direct numerical integral. The [wind tests](../tests/test_area_coupled.py) compare H₂ formation in two layers with different areas at fixed mass and count, dissolve clouds, check absorption and scattering depths, and resume a checkpoint. [Capture tests](../tests/test_grain_passage.py) include two-way transfer and sputtering at the surface of a cloud.

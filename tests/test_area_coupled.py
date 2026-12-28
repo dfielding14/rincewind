@@ -111,13 +111,10 @@ class GrainAreaWind(unittest.TestCase):
         assert_allclose(fresh, np.pi*self.model.dust.size**2*q["grain_count"][:, 1:], rtol=2.e-12)
 
     def test_unsupported_grain_processing(self):
-        with self.assertRaisesRegex(ValueError, "area"):
-            model = replace(self.model, grain_collisions=dust.Collisions())
-            Wind([0., R, 2*R], R, self.net, medium=model)
         g = self.model.dust
         ions, grains = dust.seed(g, self.net, np.array(self.model.cloud_ions))
         with self.assertRaisesRegex(ValueError, "area"):
-            dust.collide(g, grains, DT, 1.e24, 100.)
+            dust.collide(g, dust.GrainState(*grains[:2]), DT, 1.e24, 100.)
         with self.assertRaisesRegex(ValueError, "area"):
             parcel.follow(self.net, 1.e-10, (1.e6, ions), target=1.e4, limit=DT,
                           grains=(g, grains), sputter=True)
