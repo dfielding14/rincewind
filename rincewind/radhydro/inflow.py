@@ -194,23 +194,27 @@ def cooling_flow(rin, rout, vc, sonic, plasma, cie_curve=None, *, temperature_fl
             x, dx = _joined(t, knots)
             return dx*rhs(x, state, param)
 
-    guess = .82
-    a = guess+(2*g/3-guess)*(1-np.exp(-x))
-    a *= (1-.4*np.expm1(1.8*x)/np.expm1(1.8*xmax))*force(x)
-    trial = np.array([-x, np.log(a/guess)])
-
-    def match(initial):
-        return solve_bvp(equation, boundary, t, initial, [guess],
+    def match(guess, blend=False):
+        a = guess+(2*g/3-guess)*(1-np.exp(-x))
+        a *= (1-.4*np.expm1(1.8*x)/np.expm1(1.8*xmax))*force(x)
+        trial = np.array([-x, np.log(a/guess)])
+        if blend:
+            # A rapid area change can give a very different sonic slope.
+            # Blend the regular launch into the spherical guess near Rs.
+            slope, _ = launch(guess)
+            trial += (slope[:, None]*x-trial)*np.exp(-x/.1)
+        return solve_bvp(equation, boundary, t, trial, [guess],
                          tol=1.e-7, bc_tol=1.e-12, max_nodes=5000)
 
     # The Newton iteration may try unphysical temperatures and Mach numbers.
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        outer = match(trial)
+        outer = match(.82)
         if geometry is not None and not outer.success:
-            # A rapid area change can give a very different sonic slope.
-            # Blend the regular launch into the spherical guess near Rs.
-            slope, _ = launch(guess)
-            outer = match(trial+(slope[:, None]*x-trial)*np.exp(-x/.1))
+            outer = match(.82, blend=True)
+        if gravity is not None and not outer.success and g*floor < 1. < binding/2:
+            # A rising rotation curve can put cs(Rs) above vc(Rs).
+            # Retry near equality if the trial is bound and above the floor.
+            outer = match(1.)
     a0 = outer.p[0]
     # Cooling requires q_s > 0 and B_s/vc² = 2a0-binding < 0.
     if not outer.success or not 1/h < a0 < binding/2:
