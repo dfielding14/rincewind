@@ -265,6 +265,31 @@ For [periodic sources at fixed opacity](radhydro-tube.md#periodic-illumination-a
 
 This option delays photons **within the gas**. When comparing rapidly variable emission with one exposure, separately account for the travel time **from each emitting parcel to the observer**. With $z$ increasing toward us, gas at depth $z$ appears at age $t_{\rm center}+z/c$ when the center appears at age $t_{\rm center}$. A snapshot intensity uses the same age everywhere.
 
+### Resolve a flash in fixed shells
+
+In NEI, set `light_travel=True, light_grid=(step, cap)` to split each half-shell chord and the path across the cavity. Choose a positive target crossing time `step` [s] close to the actual time step. Starting at each beam's inlet, the solver uses pieces of length $c\,\text{step}$ and a possible shorter remainder. If this requires more than `cap` pieces, it uses `cap` equal lengths instead. The lengths stay fixed as the time step varies. Omit `light_grid` for a moving mesh.
+
+**For a hollow sphere, supply impact parameters inside the hole.** The default annuli and an integer `annuli` put every ray crossing the cavity in one annulus. Its mean length hides the spread in arrival times. This [pulse test](../tests/test_spherical_delay.py) places four annuli inside the inner radius.
+
+```python
+import numpy as np
+from rincewind.radhydro import Wind, hydrogen, rays
+
+R = 1.e18                         # source radius in cm
+t = R/rays.C
+edges = np.linspace(.25*R, 2*R, 8)
+annuli = np.r_[edges[0]*np.sin(np.linspace(0., np.pi/2, 5)), edges[1:]]
+w = Wind(edges, R, hydrogen([14., 30.]), annuli=annuli,
+         age=[0., .3*t, t], photons=[[0.], [1.e45], [0.]], self_light=False,
+         light_travel=True, light_grid=(t/8, 8), max_step=t/8)
+end = w.advance(w.initial(1., 1.e4, ions=[1., 0.]), t)
+print(rays.inventory(end.stored), end.photons[3])   # in flight and escaped
+```
+
+The positive integer cap multiplies the memory for photon counts, including unused slots. Inward and outward counts have axes (shell, piece, annulus, group). Cavity counts have axes (piece, annulus, group). Checkpoints include all three arrays and require the same subdivision. In a standalone sweep call `p = rays.subdivide(p, step, cap)` before `rays.isotropic(p, sky)`.
+
+All pieces share the shell opacity and emission per volume. For radial force they also share the **mean direction cosine of their half-chord**. Refine shells and annuli to resolve angular changes or a strongly absorbing front. As in a [fixed lobe](radhydro-tube.md#resolve-a-flash-on-the-same-gas-grid), unequal steps, shorter remainders, capped paths and scattering throughout a gas cell can send light early. Check the pulse shape while reducing both `step` and `max_step` and increasing the cap.
+
 ### Can the chemistry keep up?
 
 In NEI the reaction step holds the post-hydro temperature and electron density fixed while it updates charges and iterates light. This is first order in time. `change` limits two quantities in the reaction step. One is the fractional change in thermal energy. The other is the absolute change in free electrons per nucleus. The latter can be small even as a rare metal ion changes rapidly. Halve `change` and `cfl` independently when testing a spectrum.

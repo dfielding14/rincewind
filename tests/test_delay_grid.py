@@ -70,7 +70,7 @@ class DelayGrid(unittest.TestCase):
                              (1., 0), (1., -1), (1., 1.5), (1., True)):
             with self.assertRaises(ValueError):
                 tube.subdivide(axial([1.]), seconds, cap)
-        for options in (dict(light_travel=True), dict(geometry=Flared(1., 2.), tube=6)):
+        for options in (dict(light_travel=True, material_face=1), dict(geometry=Flared(1., 2.), tube=6)):
             with self.assertRaisesRegex(ValueError, "light_grid"):
                 Wind([0., 1., 2.], 1., hydrogen(), light_grid=(1., 4), **options)
 

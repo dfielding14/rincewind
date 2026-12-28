@@ -18,6 +18,33 @@ class Chords(NamedTuple):
     radial: np.ndarray     # integral of |cos(theta)| over that path [cm]
     bridge: np.ndarray     # chord through an optional empty central cavity
     fraction: np.ndarray   # fraction of shell volume in this half annulus
+    pieces: np.ndarray | None = None         # cm [shell, piece, annulus]
+    bridge_pieces: np.ndarray | None = None  # cm [piece, annulus]
+    target: float | None = None              # requested travel time per piece [s]
+
+
+def piece_lengths(length, target, max_pieces):
+    """Insert a piece axis after the cell. Pad shorter chords with zero lengths."""
+    if np.ndim(target) or np.asarray(target).dtype.kind not in "iuf" or not 0. < target < np.inf:
+        raise ValueError("The target light travel time must be finite and positive [s]")
+    if (isinstance(max_pieces, (bool, np.bool_)) or not isinstance(max_pieces, (int, np.integer))
+            or max_pieces < 1):
+        raise ValueError("max_pieces must be a positive integer")
+    length = length[:, None]
+    width = jnp.minimum(length, jnp.maximum(C*float(target), length/max_pieces))
+    index = jnp.arange(max_pieces).reshape((1, max_pieces) + (1,)*(length.ndim-2))
+    return jnp.clip(length-index*width, 0., width)
+
+
+def subdivide(paths, target, max_pieces):
+    """Split fixed half-chords and the cavity at c * target from each inlet.
+
+    The last piece can be shorter. If capped, use equal lengths instead.
+    Each piece keeps its half-chord's mean radial projection.
+    """
+    pieces = piece_lengths(paths.length, target, max_pieces)
+    bridge = piece_lengths(paths.bridge[None], target, max_pieces)[0]
+    return paths._replace(pieces=pieces, bridge_pieces=bridge, target=float(target))
 
 
 def source_annuli(inner, radius, outer, n):
@@ -180,14 +207,35 @@ def segment(length, k, incoming, born, previous=None, dt=None, coefficients=None
 def isotropic(rays, background):
     """Photon inventory of an isotropic field on both halves of each ray."""
     beam = 4*np.pi*rays.area[:, None]*background
-    half = beam*rays.length[..., None]/C
-    return half, half, beam*(rays.bridge[:, None]/C)
+    length, bridge = rays.length, rays.bridge
+    if rays.pieces is not None:
+        length, bridge = rays.pieces, rays.bridge_pieces
+    half = beam*length[..., None]/C
+    return half, half, beam*(bridge[..., None]/C)
 
 
 def inventory(stored):
     """Total number of photons in the sphere per group."""
     inward, outward, cavity = stored
-    return (inward+outward).sum(axis=(0, 1)) + cavity.sum(axis=0)
+    halves = (inward+outward).sum(axis=tuple(range(inward.ndim-1)))
+    return halves + cavity.sum(axis=tuple(range(cavity.ndim-1)))
+
+
+def _cross_pieces(pieces, length, k, inlet, born, previous, dt):
+    """Weight both the birth rate and the mean intensity by piece length."""
+    full = jnp.where(length > 0., length, 1.)
+
+    def cross(state, piece):
+        incoming, average = state
+        width, old = piece
+        ds = width[:, None]
+        share = ds/full
+        out, mean, count = segment(ds, k, incoming, share*born, old, dt)
+        return (out, average+share*mean), count
+
+    start = inlet, jnp.zeros_like(inlet)
+    (out, mean), count = jax.lax.scan(cross, start, (pieces, previous))
+    return out, mean, count
 
 
 class Light(NamedTuple):
@@ -209,23 +257,30 @@ def transport(rays, opacity, emitted, background, stored=None, dt=None):
     plus escape and accumulation equals emission plus incident light.
     """
     beam = (4*jnp.pi*rays.area[:, None])*background
+    pieces = None if stored is None else rays.pieces
     # The two sweeps have identical optical depths. Limit the three arrays
     # to 96 MiB in float64 and recompute weights on larger grids.
     coefficients = None
-    if rays.length.size*opacity.shape[1] <= 2**22:
+    if pieces is None and rays.length.size*opacity.shape[1] <= 2**22:
         coefficients = weights(rays.length[..., None]*opacity[:, None, :])
-    layers = rays.length, rays.radial, rays.fraction, opacity, emitted, coefficients
+    layers = rays.length, rays.radial, rays.fraction, opacity, emitted, coefficients, pieces
 
     def cross(incoming, layer):
-        distance, radial, fraction, k, photons, coeff, previous = layer
+        distance, radial, fraction, k, photons, coeff, lengths, previous = layer
         length = distance[:, None]
         born = fraction[:, None]*photons
-        outgoing, mean, count = segment(length, k, incoming, born, previous, dt, coeff)
+        if lengths is None:
+            outgoing, mean, count = segment(length, k, incoming, born, previous, dt, coeff)
+        else:
+            outgoing, mean, count = _cross_pieces(lengths, length, k, incoming, born, previous, dt)
         return outgoing, (distance @ mean, radial @ mean, count)
 
     inward, outward, cavity = (None, None, None) if stored is None else stored
     middle, (path_in, flux_in, a) = jax.lax.scan(cross, beam, (*layers, inward), reverse=True)
-    if cavity is not None:
+    if pieces is not None:
+        middle, _, cavity = _cross_pieces(rays.bridge_pieces, rays.bridge[:, None],
+                                          0., middle, 0., cavity, dt)
+    elif cavity is not None:
         middle, _, cavity = segment(rays.bridge[:, None], 0., middle, 0., cavity, dt)
     out, (path_out, flux_out, b) = jax.lax.scan(cross, middle, (*layers, outward))
     counts = None if stored is None else (a, b, cavity)

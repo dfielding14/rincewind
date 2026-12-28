@@ -261,15 +261,7 @@ def subdivide(paths, target, max_pieces):
     The last piece can be shorter. If more than max_pieces are needed,
     use max_pieces equal lengths. Zero lengths fill unused slots.
     """
-    if np.ndim(target) or np.asarray(target).dtype.kind not in "iuf" or not 0. < target < np.inf:
-        raise ValueError("The target light travel time must be finite and positive [s]")
-    if (isinstance(max_pieces, (bool, np.bool_)) or not isinstance(max_pieces, (int, np.integer))
-            or max_pieces < 1):
-        raise ValueError("max_pieces must be a positive integer")
-    length = paths.length[:, None]
-    width = jnp.minimum(length, jnp.maximum(rays.C*float(target), length/max_pieces))
-    index = jnp.arange(max_pieces)[None, :, None, None]
-    pieces = jnp.clip(length-index*width, 0., width)
+    pieces = rays.piece_lengths(paths.length, target, max_pieces)
     return paths._replace(pieces=pieces, target=float(target))
 
 

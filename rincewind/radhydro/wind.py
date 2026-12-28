@@ -98,8 +98,8 @@ class Wind:
     polar angles per hemisphere for an open circular lobe.
     In NEI, light_travel=True approximates delays in a fixed lobe or
     spherical shells. Check arrival times by refining cells and max_step.
-    In a lobe, light_grid=(target_seconds, max_pieces) splits each chord
-    without changing the gas grid. See docs/radhydro-tube.md.
+    On a fixed grid, light_grid=(target_seconds, max_pieces) splits
+    the photon paths without changing the gas cells.
     With individually tracked material_cells, material_substeps > 1 allows
     several hydrodynamic steps per radiation and chemistry update.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
@@ -130,8 +130,8 @@ class Wind:
         if light_travel and mode != "nei":
             raise ValueError("Evolving photon inventories requires time-dependent ionization")
         if light_grid is not None:
-            if not light_travel or geometry is None:
-                raise ValueError("light_grid requires light_travel=True and a fixed lobe")
+            if not light_travel or material_face is not None:
+                raise ValueError("light_grid requires light_travel=True and a fixed grid")
             if not isinstance(light_grid, (tuple, list)) or len(light_grid) != 2:
                 raise ValueError("Give light_grid=(target_seconds, max_pieces)")
         if not 0. <= temperature_floor < np.inf:
@@ -153,6 +153,8 @@ class Wind:
             elif isinstance(annuli, (int, np.integer)):
                 annuli = rays.source_annuli(g.edge[0], radius, g.edge[-1], annuli)
             chords = rays.chords(g.edge, annuli)
+            if light_grid is not None:
+                chords = rays.subdivide(chords, *light_grid)
         else:
             if annuli is not None:
                 raise ValueError("annuli require spherical shells")
