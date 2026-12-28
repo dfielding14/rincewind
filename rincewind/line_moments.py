@@ -1,0 +1,146 @@
+"""How do unresolved fluctuations bias optically thin line measurements?
+
+Use consistent units for all temperatures. Assumes uniform composition and a
+loss or photon coefficient proportional to density squared times a function
+of temperature. The wind and its charge populations are unchanged.
+"""
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.special import ndtr
+
+
+@dataclass(frozen=True)
+class Line:
+    """Line coefficient per mean density squared, temperature and rms speed."""
+
+    coefficient: np.ndarray
+    temperature: np.ndarray
+    dispersion: np.ndarray
+    coverage: float  # smallest in-table probability of the thermal and speed weights
+
+
+@dataclass(frozen=True)
+class Fluctuations:
+    """Volume moments divided by products of volume means.
+
+    For example, clumping = <rho²>/<rho>² and density_pressure =
+    <rho p>/(<rho><p>). The optional speed moments use the squared
+    fluctuating speed relative to the local bulk flow.
+    """
+
+    clumping: float = 1.
+    pressure2: float = 1.
+    density_pressure: float = 1.
+    density_speed2: float = 1.
+    pressure_speed2: float = 1.
+
+    @classmethod
+    def polytrope(cls, clumping, exponent=5./3.):
+        """Lognormal density and pressure proportional to density**exponent."""
+        if not np.isfinite([clumping, exponent]).all() or clumping < 1.:
+            raise ValueError("Supply a clumping factor of at least one and a finite exponent")
+        return cls(clumping, clumping**(exponent**2), clumping**exponent)
+
+    @classmethod
+    def from_samples(cls, density, pressure, *, speed2=1., weight=1.):
+        """Measure a patch of gas. Use its cell volumes as the usual weight."""
+        args = (density, pressure, speed2, weight)
+        r, p, v, w = np.broadcast_arrays(*(np.asarray(x, float) for x in args))
+        if not all(np.all(np.isfinite(a) & (a >= 0.)) for a in (r, p, v, w)):
+            raise ValueError("Use finite, nonnegative samples and weights")
+        if w.sum() <= 0.:
+            raise ValueError("Supply a nonzero sample weight")
+        w = w/w.sum()
+
+        def fluctuation(x):
+            mean = np.sum(w*x)
+            if mean <= 0.:
+                raise ValueError("Density and pressure must have positive means")
+            return x/mean - 1.
+
+        r, p = fluctuation(r), fluctuation(p)
+        v = fluctuation(v) if np.sum(w*v) > 0. else 0.
+        c, q = 1. + np.sum(w*r*r), 1. + np.sum(w*p*p)
+        # If the second moment rounds to unity treat that field as uniform.
+        r, p = (r if c > 1. else 0.), (p if q > 1. else 0.)
+        return cls(c, q, 1. + np.sum(w*r*p), 1. + np.sum(w*r*v), 1. + np.sum(w*p*v))
+
+    def __post_init__(self):
+        c, p, z = self.clumping, self.pressure2, self.density_pressure
+        a, b = self.density_speed2, self.pressure_speed2
+        if not np.isfinite([c, p, z, a, b]).all() or min(c, p) < 1. or min(z, a, b) <= 0.:
+            raise ValueError("Require positive mixed moments and second moments of at least one")
+        if (z-1.)**2 > (c-1.)*(p-1.) + 4.e-15*c*p:
+            raise ValueError("Density and pressure covariance exceeds the product of their widths")
+        if (c == 1. and abs(a-1.) > 1.e-12) or (p == 1. and abs(b-1.) > 1.e-12):
+            raise ValueError("A uniform field cannot correlate with speed")
+        if c == p == z and abs(a-b) > 1.e-12 * max(a, b):
+            raise ValueError("At constant temperature the two speed factors must agree")
+
+    def _distribution(self, temperature):
+        """Emission-measure mean temperature and variance of its logarithm."""
+        c, p, z = self.clumping, self.pressure2, self.density_pressure
+        return temperature * (z/c), max(0., np.log(c) + np.log(p) - 2.*np.log(z))
+
+    def line(self, grid, response, *, temperature, dispersion=0., speed_weighted=None):
+        """Fold a table through a lognormal distribution of temperatures.
+
+        'temperature' and 'dispersion' are the mass-weighted mean and
+        one-component rms random speed. Tabulate coefficients along the
+        first axis of 'response'. Interpolate linearly in log temperature
+        and count zero light outside the table. For more accurate widths,
+        pass density and pressure moments measured with squared speed as
+        the additional weight. See docs/line-moments.md.
+        """
+        grid, response = np.asarray(grid, float), np.asarray(response, float)
+        if grid.ndim != 1 or grid.size < 2 or not np.all(np.isfinite(grid) & (grid > 0.)):
+            raise ValueError("Supply a finite positive temperature grid")
+        x = np.log(grid)
+        if np.any(np.diff(x) <= 0.) or response.shape[:1] != grid.shape:
+            raise ValueError("Match the first response axis to an increasing grid")
+        if not np.all(np.isfinite(response) & (response >= 0.)):
+            raise ValueError("Line coefficients must be finite and nonnegative")
+        if not np.isfinite([temperature, dispersion]).all() or temperature <= 0. or dispersion < 0.:
+            raise ValueError("Supply a positive temperature and nonnegative dispersion")
+
+        a, b = self.density_speed2, self.pressure_speed2
+        motion = self if speed_weighted is None else speed_weighted
+        mean, variance = self._distribution(temperature)
+        fast, spread = motion._distribution(temperature * (b/a))
+
+        # Weighting a Gaussian by exp(x) translates its center by its variance.
+        center = np.log(mean) - variance/2.
+        w = _weights(x, center, np.sqrt(variance))
+        heat = _weights(x, center + variance, np.sqrt(variance))
+        speed = _weights(x, np.log(fast) - spread/2., np.sqrt(spread)) if dispersion else w
+        weights = np.array([w, heat, speed])
+        light, thermal, kinetic = np.tensordot(weights, response, (1, 0))
+        divisor = np.where(light > 0., light, np.nan)
+        scale = a * motion.clumping / self.clumping
+        width = dispersion * np.sqrt(scale * (kinetic/divisor))
+        return Line(self.clumping*light, mean * (thermal/divisor),
+                    width, weights.sum(axis=1).min())
+
+
+def _weights(x, center, scatter):
+    """Integral of each linear interpolation basis against a Gaussian."""
+    w = np.zeros_like(x)
+    if scatter == 0.:
+        if x[0] <= center <= x[-1]:
+            i = max(np.searchsorted(x, center), 1)
+            w[i] = (center - x[i-1]) / (x[i] - x[i-1])
+            w[i-1] = 1. - w[i]
+        return w
+
+    z = (x - center) / scatter
+    # Subtract probabilities in the nearer tail to retain faint emission.
+    left, right = z[:-1], z[1:]
+    area = np.where(left > 0., ndtr(-left) - ndtr(-right), ndtr(right) - ndtr(left))
+    density = np.exp(-.5*z*z) / np.sqrt(2.*np.pi)
+    slope = (-np.diff(density) - left*area) * scatter / np.diff(x)
+    fraction = np.clip(slope, 0., area)
+    w[:-1] += area - fraction
+    w[1:] += fraction
+    return w

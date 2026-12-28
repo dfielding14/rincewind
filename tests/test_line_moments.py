@@ -1,0 +1,88 @@
+"""Selection of temperatures and turbulent speeds by optically thin emission."""
+
+import unittest
+
+import numpy as np
+from numpy.testing import assert_allclose
+from scipy.integrate import quad
+
+from rincewind.line_moments import Fluctuations
+
+
+class LineMoments(unittest.TestCase):
+    def test_isothermal(self):
+        gas = Fluctuations.polytrope(2., 1.)
+        q = gas.line([1., 9.], [2., 4.], temperature=3., dispersion=14.)
+        assert_allclose([q.coefficient, q.temperature, q.dispersion, q.coverage],
+                        [6., 3., 14., 1.])
+
+    def test_isobaric_constant_coefficient(self):
+        gas = Fluctuations.polytrope(1.5, 0.)
+        q = gas.line([.001, 1000.], [1., 1.], temperature=3.)
+        assert_allclose([q.coefficient, q.temperature, q.dispersion], [1.5, 2., 0.])
+
+    def test_correlated_power_laws(self):
+        gas = Fluctuations(1.5, 2., 1.6, 1.1, 1.4)
+        t = np.geomspace(.01, 1000., 5001)
+        power = np.array([-.7, 0., 1., 2.])
+        lines = gas.line(t, t[:, None]**power, temperature=4., dispersion=30.)
+        mean = 4. * 1.6 / 1.5
+        v = 1.5 * 2. / 1.6**2
+        assert_allclose(lines.coefficient, 1.5*mean**power*v**(.5*power*(power-1.)),
+                        rtol=2.e-6)
+        assert_allclose(lines.temperature, mean*v**power, rtol=2.e-6)
+        assert_allclose(lines.dispersion**2, 900.*1.1*(1.4/1.1)**power, rtol=2.e-6)
+
+    def test_line_in_tail_of_distribution(self):
+        # ln(T) has unit variance and zero mean. Count even a faint line at 9 sigma.
+        gas = Fluctuations(pressure2=np.e)
+        t = np.array([8.99, 9., 9.01])
+        line = gas.line(np.exp(t), [0., 1., 0.], temperature=np.exp(.5))
+
+        def integral(m):
+            return quad(lambda x: (1. - 100.*abs(x-9.)) * np.exp(m*x - x*x/2.),
+                        t[0], t[-1], points=[9.])[0] / np.sqrt(2.*np.pi)
+
+        assert_allclose(line.coefficient, integral(0), rtol=1.e-9)
+        assert_allclose(line.temperature, integral(1)/integral(0), rtol=1.e-9)
+        self.assertLess(line.coverage, 1.e-17)
+
+    def test_zero_signal_and_bounded_emission(self):
+        q = Fluctuations().line([1., 2.], [1., 1.], temperature=3.)
+        self.assertEqual(q.coefficient, 0.)
+        self.assertEqual(q.coverage, 0.)
+        self.assertTrue(np.isnan(q.temperature) and np.isnan(q.dispersion))
+
+        # Physical raw moments can violate the joint lognormal assumption.
+        # Preserve the measured mean and variance of temperature in that case.
+        gas = Fluctuations(1.2, 1.8, 1.4)
+        q = gas.line([.01, 10.], [1., 1.], temperature=2.)
+        assert_allclose(q.temperature, 2.*1.4/1.2, rtol=1.e-5)
+
+    def test_invalid_moments_and_tables(self):
+        for args in ((.5,), (1., 1., 2.), (2., 1., 1., 1., 2.), (2., 2., 2., 1., 2.)):
+            with self.assertRaises(ValueError):
+                Fluctuations(*args)
+        for t, r in (([0., 1.], [1., 1.]), ([1., 2.], [1.]), ([1., 2.], [1., -1.])):
+            with self.assertRaises(ValueError):
+                Fluctuations().line(t, r, temperature=1.)
+
+    def test_extra_velocity_moments(self):
+        rho = np.array([.7, 1.3, 1., .9])
+        p = np.array([2., 3., 2., 4.])
+        volume = np.array([.5, .4, .3, 1.2])
+        v2 = np.array([3., 4., 2., 10.])
+        gas = Fluctuations.from_samples(rho, p, speed2=v2, weight=volume)
+        fast = Fluctuations.from_samples(rho, p, weight=v2*volume)
+        T = (volume @ p) / (volume @ rho)
+        sigma = np.sqrt(np.average(v2, weights=volume*rho))
+        grid = np.geomspace(.01, 1.e3, 5001)
+        lines = gas.line(grid, grid[:, None]**[0, 1, 2], temperature=T,
+                         dispersion=sigma, speed_weighted=fast)
+        # Absolute light and mean square speed of any quadratic response are fixed.
+        weight = volume[:, None] * np.column_stack((rho**2, rho*p, p**2))
+        power = weight.sum(0) * volume.sum() / (volume @ rho)**2
+        assert_allclose(lines.coefficient, power, rtol=2.e-6)
+        assert_allclose(lines.dispersion**2, (v2 @ weight)/weight.sum(0), rtol=2.e-6)
+        self.assertEqual(Fluctuations.from_samples(1.5e-25, 2.1e-10, speed2=0.,
+                                                  weight=volume), Fluctuations())
