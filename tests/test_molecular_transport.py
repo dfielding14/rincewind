@@ -10,7 +10,8 @@ from numpy.testing import assert_allclose, assert_array_equal
 from rincewind.cascade import Cascade
 from rincewind.clouds import Clouds
 from rincewind.geometry import Flared
-from rincewind.radhydro import CloudSeed, Medium, Molecular, Wind, capture, hydrogen, interface, rotation
+from rincewind.radhydro import (CloudSeed, Medium, Molecular, Wind, capture, charge,
+                                hydrogen, interface, rotation)
 from rincewind.radiation.atoms import K_B, M_H
 
 
@@ -47,13 +48,27 @@ class MolecularTransport(unittest.TestCase):
                             pressure=K_B*T[1], rho=M_H, temperature=.6*theta[0],
                             temperature_ratio=theta[1]/(.6*theta[0]), slip=0.)
         _, valid, first, last, energy, *_, n_over_p = capture._mixture(
-            p, self.wind.options, s, hot_fraction=.5)
+            p, self.wind.options, s, hot_fraction=.5, sputtering=True)
         self.assertTrue(valid[0])
         # The mixture has 0.8 particles per nucleus. Only the hot half
         # must cool to 100 K. No dissociation energy is charged.
         assert_allclose(energy[0], 2.5*.8*theta)
         assert_allclose(n_over_p[0], 1./(.8*K_B*T))
         assert_allclose(first-last, 2.5*.5*(theta[1]-theta[0]))
+
+    def test_geometric_mixture_ionizes_only_unpaired_hydrogen(self):
+        p = self.wind.inputs
+        # A fully ionized CIE table isolates the effect of a frozen H₂
+        # abundance on n_e n_p at fixed pressure and temperature.
+        ions = np.zeros_like(p.medium.collisional)
+        ions[:, 1] = 1.
+        p = p._replace(medium=p.medium._replace(collisional=ions))
+        reference = np.array([[1., 0., 0.], [.2, 0., .8]])
+        T = np.array([1.e5, 1.e5])
+        rates = interface._cooling(p, T, K_B*T, reference)
+        self.assertGreater(rates[0], 0.)
+        # At n_particles = 1, n_p = n_e = 1/2 or 0.2/(0.4+0.4).
+        assert_allclose(rates[1]/rates[0], .25)
 
     def test_dissolution_returns_intact_molecules_before_reactions(self):
         w, s = self.wind, self.start
@@ -63,6 +78,10 @@ class MolecularTransport(unittest.TestCase):
         assert_allclose(q["temperature"][:, 1], 100.)
         pressure = K_B*q["temperature"]*(q["nH"]+q["ne"]-q["nH2"])
         assert_allclose(pressure[:, 1], w.profile(s)["total_pressure"])
+        net = w.inputs.plasma
+        assert_array_equal(net.atomic_numbers, [1])
+        _, T = charge.thermal(net, q["density"], pressure, q["fractions"])
+        assert_allclose(T, q["temperature"])
         binding = hot.sum()*w.inputs.plasma.binding[1] - rotation.D0*.4*cold.sum()/M_H
         assert_allclose(s.initial[4], binding, rtol=2.e-12)
 

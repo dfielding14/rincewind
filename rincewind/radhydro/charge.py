@@ -6,11 +6,19 @@ import jax.numpy as jnp
 from ..radiation.atoms import K_B
 
 
+def _particles(net, x, depleted):
+    """Atoms, ions and molecules per gram, excluding free electrons."""
+    if depleted:
+        return x @ net.weight
+    # Fixed nuclei per gram. Each bound H₂ replaces two atoms.
+    pairs = jnp.where(net.binding[-1] < 0., x[..., -1]*net.weight[-1], 0.)
+    return net.nuclei.sum()-pairs
+
+
 def thermal(net, density, pressure, x, *, depleted=False):
-    """Electron density [cm^-3] and kinetic temperature [K] at charge x."""
+    """Electron density [cm⁻³] and T [K]. Use depleted=True for variable abundances."""
     ne = density*(x @ net.electrons)
-    nuclei = x @ net.weight if depleted else net.nuclei.sum()
-    T = pressure / (K_B*(ne+density*nuclei))
+    T = pressure/(K_B*(ne+density*_particles(net, x, depleted)))
     return ne, T
 
 
@@ -149,13 +157,13 @@ def at_pressure(net, density, pressure, x, light, extra=None, *, depleted=False)
     Use fixed-point steps near the root. Bisect when the estimate crosses a
     bracket or iteration is slow, e.g. at the H recombination temperature.
     """
-    n = density*((x @ net.weight) if depleted else net.nuclei.sum())
+    n = density*_particles(net, x, depleted)
     first = density*(x @ net.electrons)
     zero = jnp.zeros_like(n)
     maximum = density*net.electrons.sum()
     if depleted:
         # Even an enriched gram has at most Z free electrons per nucleus.
-        Z = net.members.sum(0)-1.
+        Z = net.atomic_numbers
         bare = density*(x @ (net.weight*Z[net.element]))
         maximum = jnp.maximum(maximum, bare)
 

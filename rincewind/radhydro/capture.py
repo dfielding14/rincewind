@@ -236,8 +236,12 @@ def eddy_heat(model, s):
     return .5*model.capture_eddy_heat*work*s.sigma**2
 
 
-def _mixture(p, opt, s, hot_fraction=None):
-    """Energy, cooling power and abundances along the mixed donor's path."""
+def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
+    """Energy, cooling power and abundances along the mixed donor's path.
+
+    For sputtering, replace the final atomic abundances with nH/P,
+    including paired nuclei and their contribution to the pressure.
+    """
     net, model, grid = p.plasma, opt.medium, p.medium.capture
     ni = len(net.weight)
     hot = matter.layers(s.passive_hot, model.layers)[..., :ni].sum(-2)
@@ -299,7 +303,8 @@ def _mixture(p, opt, s, hot_fraction=None):
         last = (1.-w)*e[..., 0]+w*e[..., 1]
     supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
     supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
-    return T, supported, first, last, energy, loss/theta, electrons, loss, abundance, net.nuclei[0]*H/theta
+    supply = net.nuclei[0]*H/theta if sputtering else abundance
+    return T, supported, first, last, energy, loss/theta, electrons, loss, supply
 
 
 def goal(law, first, last):
@@ -388,7 +393,7 @@ def spectrum(p, opt, s, full=1., partial=0.):
     bands = p.medium.capture.bands
     if bands is None:
         raise ValueError("Build the cooling table with spectrum=True")
-    _, supported, first, last, E, rate, electrons, loss, abundance, _ = _mixture(p, opt, s)
+    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s)
     clouds = opt.medium.clouds
     law = clouds.law
     escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None

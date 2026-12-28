@@ -102,7 +102,7 @@ def _intensity(distance, k, stars, wind, sky, reverse=None):
     return near
 
 
-def intensity(wind, state, impact, *, view=None, transmission=False):
+def intensity(wind, state, impact, *, view=None, transmission=False, subgroups=False):
     """Instantaneous emerging intensity [photons/cm²/s/sr] by origin.
 
     Each of stars, wind and background has shape (sightlines, groups).
@@ -114,7 +114,10 @@ def intensity(wind, state, impact, *, view=None, transmission=False):
     cooling curve defines no spectrum, so that option is excluded. For
     a tube use (x, y) in cm and view=CircularLobe(...), as in columns.
     Set transmission=True to include the fraction of incident light
-    reaching the observer, e.g. when another lobe lies behind this one.
+    reaching the observer. Molecular LW bands assume unfiltered incident
+    light. To combine lobes with aligned lines, ask for subgroups=True
+    and apply transmission before summing each band. The mapping to the
+    input grid is wind.inputs.medium.molecular.parent.
     """
     p = wind.inputs
     if p.curve is not None:
@@ -152,7 +155,7 @@ def intensity(wind, state, impact, *, view=None, transmission=False):
     if groups is not None:
         stars, sky = groups.split(stars), groups.split(sky)
     result = _intensity(ds, opacity, source[:, None]*stars, emitted, sky, reverse=reverse)
-    if groups is not None:
+    if groups is not None and not subgroups:
         result = groups.join(result, len(net.photon))
     result = dict(zip(("stars", "wind", "background"), np.asarray(result)))
     if diffuse is not None:
@@ -161,7 +164,7 @@ def intensity(wind, state, impact, *, view=None, transmission=False):
     if transmission:
         depth = np.asarray(ds).T @ np.asarray(opacity)
         transmitted = np.exp(-depth if view is not None else -2*depth)
-        if groups is not None:
+        if groups is not None and not subgroups:
             transmitted = np.asarray(groups.join(transmitted*groups.weight, len(net.photon)))
         result["transmission"] = transmitted
     return result

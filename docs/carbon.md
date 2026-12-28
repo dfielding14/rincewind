@@ -120,8 +120,10 @@ to $10^{-17}$ s⁻¹ gives factors of 7.3 and 6.1 at 1,000 and
 after neutralizing C⁺. It lacks the slower pathways that convert
 neutral C into CO in their larger network.
 
-The [wind](radhydro.md) still evolves atomic gas and grains. The parcel
-experiment prescribes temperature, density and radiation throughout.
+The default [wind](radhydro.md) evolves atomic gas and grains.
+[Live H₂](molecular-wind.md) accounts for paired hydrogen. Carbon
+reactions that form or destroy CO still require a separate calculation.
+The parcel experiment prescribes temperature, density and radiation throughout.
 A change in particle count, heat from [H₂ formation](molecular.md),
 ionization, [line cooling](cold-lines.md) or mass exchange can alter
 the wind trajectory itself. Recalculate excitation with the actual H I,

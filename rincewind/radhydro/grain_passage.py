@@ -70,7 +70,7 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
 
 def _returned(p, opt, s, available):
     """Radius loss for the same trajectory and composition as capture.fields."""
-    _, active, first, last, energy, rate, _, _, _, nH = capture._mixture(p, opt, s)
+    _, active, first, last, energy, rate, _, _, nH = capture._mixture(p, opt, s, sputtering=True)
     grid = p.medium.capture
     goal = capture.goal(opt.medium.clouds.law, first, last)
     # Stop at the capture criterion or when the paid heat runs out.

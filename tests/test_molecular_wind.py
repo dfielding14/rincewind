@@ -32,7 +32,7 @@ class MolecularWind(unittest.TestCase):
                         photons=[1.e46, 1.e42], screen=np.full((2, 2), 1.e-20))
         ions = (net.electrons == 0.).astype(float)
         ions[:2] = 0., 1.
-        cls.start = cls.wind.initial(.5, 1.e6, ions=ions, clouds=CloudSeed(1.e-25, 0., 100.))
+        cls.start = cls.wind.initial(.5, 1.e6, ions=ions, clouds=CloudSeed(1.e-25, 2.e7, 100.))
         cls.end = cls.wind.advance(cls.start, 1.e10)
 
     def test_grains_form_molecules_and_light_splits_them(self):
@@ -54,6 +54,10 @@ class MolecularWind(unittest.TestCase):
         light = intensity(w, s, 0., transmission=True)
         self.assertEqual(light["stars"].shape, (1, 2))
         self.assertTrue(np.all(light["transmission"] < 1.))
+        separate = intensity(w, s, 0., transmission=True, subgroups=True)
+        groups = w.inputs.medium.molecular
+        assert_allclose(groups.join(separate["stars"], 2), light["stars"])
+        assert_allclose(groups.join(groups.weight*separate["transmission"], 2), light["transmission"])
 
     def test_gross_heat_and_photon_budgets(self):
         w, s = self.wind, self.end
@@ -64,7 +68,9 @@ class MolecularWind(unittest.TestCase):
         assert_allclose([L, I], [lw.YIELD*pumped, ionized], rtol=2.e-9)
         self.assertTrue(np.all(np.asarray(s.photons[2]) > [pumped, ionized]))
         expected = EV*(.2*F+.4*L)+(18.*EV-h2_rates.IP)*I-rotation.D0*C
-        actual = (t["h2_absorbed"]-t["h2_emitted"]+t["h2_cooling"]).sum()
+        work = t["h2_lw_work"].sum()
+        self.assertGreater(work, 0.)
+        actual = (t["h2_absorbed"]-t["h2_emitted"]+t["h2_cooling"]).sum()-work
         actual += rotation.D0*(F-L-I-C)
         assert_allclose(actual, expected, rtol=5.e-8)
         r = w.residuals(s)
@@ -85,3 +91,5 @@ class MolecularWind(unittest.TestCase):
         for options in (dict(fraction=-.1), dict(efficiency=1.1), dict(formation_heat=5.*EV)):
             with self.assertRaises(ValueError):
                 Molecular(**options)
+        with self.assertRaisesRegex(ValueError, "original atomic plasma"):
+            Wind([0., 1., 2.], 1., self.wind.inputs.plasma)

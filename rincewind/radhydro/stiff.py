@@ -149,16 +149,16 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             pair = molecules[0], sum(molecules[1:4])
         z = charge.advance(net, x0, ne, at, rates, dt, other,
                            depleted=variable, survive=survive, pair=pair)
+        impulse = dt*field.force.reshape(a.mass.shape)
+        v = reactions._midpoint(model.layers, a.mass, a.velocity, impulse)
         if pair is not None:
             events, escape, offset, h2_slope = pairing.radiation(
-                model.molecular, m*net.weight[-1], y, z, molecules, field.h2)
+                model.molecular, m*net.weight[-1], y, z, molecules, field.h2, v.ravel())
             field = field._replace(lost=field.lost+escape, h2=events)
         if extra.cx_rate is not None:
             z, moved, cx_error = cx.finish(
                 p, opt, a.mass, dt, surface, y, z, rates, survive, weight)
             field = field._replace(cx=(surface.rates, surface.geometry))
-        impulse = dt*field.force.reshape(a.mass.shape)
-        v = reactions._midpoint(model.layers, a.mass, a.velocity, impulse)
         radiant = dt*(field.absorbed-field.lost-field.force*v.ravel())
         if field.cx is not None:
             radiant += dt*moved*(net.binding[1]/net.weight[1])
