@@ -56,16 +56,43 @@ class CloudAdvection(unittest.TestCase):
         balance = balance.at[1].add(-s.force).at[2].add((s.merged+s.gravity_error).sum())
         assert_allclose(balance/abs(C).sum(0), 0., atol=2.e-15)
 
+    def test_infall_at_origin(self):
+        from rincewind.radhydro.gas import grid as sphere
+
+        g = sphere([0., R, 2.*R], R)
+        C = clouds(g, [1., 0.], -1.)
+        s = step(C, g, g, .1*R/V, 0*C, HC)
+        self.assertTrue(s.ok)
+        self.assertGreater(s.force, 0.)
+        assert_allclose(s.outward, 0.)
+        assert_allclose(s.C[:, 0], C[:, 0])
+        assert_allclose((s.C[:, 1]-C[:, 1]).sum(), s.force, rtol=2.e-15)
+
     def test_marginal_courant_step(self):
         g = grid(np.linspace(1., 2., 5))
         C = clouds(g, [0., .01, 1., .5], 1.)
         dt = wave_limit_grid(C, g, g.edge*0., .5, linear=True)
         assert_allclose(dt, R/(8*V))
+        slow = step(C, g, g, dt*(1.-1.e-13), 0*C, HC)
+        fast = step(C, g, g, dt*(1.+1.e-13), 0*C, HC)
+        self.assertTrue(slow.ok & fast.ok)
+        assert_allclose(slow.C, fast.C, rtol=2.e-12)
         # The unlimited linear flux here would export more than the donor holds.
         s = step(C, g, g, 1.1*dt, 0*C, HC)
         self.assertTrue(s.ok)
         self.assertTrue(np.all(s.C >= 0.))
-        self.assertFalse(step(C, g, g, 2.1*dt, 0*C, HC).ok)
+        rejected = step(C, g, g, 2.1*dt, 0*C, HC)
+        self.assertFalse(rejected.ok)
+        self.assertTrue(np.all(rejected.C >= 0.))
+
+        # Both faces sweep material out of the second cell. On the
+        # second stage the right face alone crosses 77% of its width.
+        h = grid([1., 1.27, 1.4, 1.75, 2.])
+        C = clouds(g, [0., .01, 1., .5], 0.)
+        s = step(C, g, h, dt, 0*C, HC)
+        self.assertTrue(s.ok)
+        self.assertTrue(np.all(s.C >= 0.))
+        assert_allclose(s.C.sum(0), C.sum(0), rtol=2.e-15)
 
     def packet(self, n, linear):
         edge = np.geomspace(1., 2., n+1)
