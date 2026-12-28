@@ -54,8 +54,11 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | --- | --- |
 | How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
 | What reaches the starburst when a wind encounters a cooling inflow? | [Halo accretion with radiation](halo-accretion.md) |
+| What would the same halo do with no wind or stellar radiation? | [Evolve an isolated inflow](halo-cooling.md) and [measure its absorption and emission](halo-observing.md) |
+| How do I change halo mass, metallicity, sonic radius or redshift? | [Mass and travel time](halo-scales.md), [halo and stellar gravity](halo-potential.md), [incident background](halo-uvb.md) and [ion response times](halo-response.md) |
 | Can heat from the surrounding plasma evaporate cold halo gas? | [Saturated electron conduction](electron-conduction.md) |
 | How closely do we recover the self-ionizing winds of Sarkar et al.? | [Wind temperatures and oxygen columns](sarkar.md) |
+| Why would two observers measure different X-ray intensities in the same wind? | [Measure the radiation at a specified radius](hard-radiation.md) |
 | How much light escapes through the sides of a confined wind? | [Gas and light in a circular lobe](radhydro-tube.md) |
 | Can a disk illuminate both wind lobes? | [Launch from a disk](radhydro-tube.md#launch-from-a-disk) |
 | What if the lobe carries clouds, dust and turbulence? | [Evolve a cloudy, radiating wind](radiating-clouds.md) |
@@ -63,6 +66,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Could gradual heating let more gas cool? | [Bound the shortest cooling time](cooling-bounds.md) |
 | When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
 | Can a passing oxygen ion light up a neutral cloud? | [Charge exchange in the cloud skin](interface-cx.md) |
+| How do I transport photons when ions exchange electrons within one phase? | [Thermal charge exchange](thermal-capture.md) |
 | Can the surface supply neutral gas as incoming ions heat it? | [Renewal, stopping and momentum exchange](beam.md) |
 | Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
 | How much Lyα escapes an opaque cloud, and which grains absorb it? | [Resonant transfer inside a cloud](lyman.md) |

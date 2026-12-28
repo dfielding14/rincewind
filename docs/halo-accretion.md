@@ -1,4 +1,4 @@
-[Wind and plasma](radhydro.md) · [Light in a circular lobe](radhydro-tube.md) · [Hydrogen example](../examples/halo_accretion.py)
+[Wind and plasma](radhydro.md) · [Halo without a wind](halo-cooling.md) · [Other mass profiles](halo-potential.md) · [Light in a circular lobe](radhydro-tube.md) · [Hydrogen example](../examples/halo_accretion.py)
 
 # Accrete halo gas through a starburst
 

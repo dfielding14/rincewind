@@ -14,7 +14,7 @@ Start with the example below. To vary the wind's opening angle, drive turbulent 
 
 [Manual](docs/README.md) · [Worked examples](docs/examples.md) · [Numerical method](docs/numerics.md) · [Validation](docs/validation.md) · [Paper and regime diagrams](paper/README.md)
 
-For a starburst with a known spectrum, try [coupled radiation hydrodynamics](docs/radhydro.md). It follows the gas, its charge states and the radiation from stars and cooling material. Start with a [cooling halo](docs/halo-accretion.md) or [clouds in an expanding lobe](docs/radiating-clouds.md). Both have hydrogen examples you can run without external tables. Add [grains](docs/dust.md) when you have a metal network.
+The [radiation hydrodynamics solver](docs/radhydro.md) follows the gas, its ions and the photons they emit and absorb. Start with a [halo cooling without a wind](docs/halo-cooling.md), [turn on a starburst](docs/halo-accretion.md) or [add clouds in an expanding lobe](docs/radiating-clouds.md). Each guide has a hydrogen example you can run without external tables. With a metal network you can also [measure the X-rays from a starburst](docs/hard-radiation.md), [follow ions striking a cloud](docs/beam.md) or [evolve grains](docs/dust.md).
 
 ## How thin is the shell?
 
