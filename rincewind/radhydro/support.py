@@ -12,8 +12,7 @@ from ..cooling_bounds import cooling_times
 from ..cloud_laws import tail_encounters
 from ..physics import GAMMA
 from . import capture, events, interface, line_cooling, matter, response
-
-G = 6.6743e-8   # Newtonian constant of gravitation [cm³ g⁻¹ s⁻²]
+from .gravity import G, binding as _binding
 
 
 @partial(jax.jit, static_argnames="opt")
@@ -250,23 +249,6 @@ def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
         surface_rms=surface_rms, dissipation_min=np.min(profile.dissipation)/layer.available,
         power_deficit=profile.dy @ np.maximum(-profile.dissipation, 0.)/layer.available)
     return replace(profile, layer=layer, checks=checks)
-
-
-def _binding(mass, radius):
-    """Positive self-gravitational binding [erg] of concentric uniform layers.
-
-    Give individual masses [g] and outer radii [cm] in order from the
-    center. The factorized integral of G M(<r) dm/r works for thin shells.
-    """
-    inner = np.pad(radius[..., :-1], [(0, 0)]*(radius.ndim-1) + [(1, 0)])
-    radius = np.where(radius > 0., radius, 1.)  # empty central layers have no weight
-    x = inner/radius
-    d = 1.+x*(1.+x)
-    inside = np.cumsum(mass, axis=-1) - mass
-    cross = inside*(1.+x)/(2.*d)
-    layer = mass*(2.+x*(4.+x*(6.+3.*x)))/(10.*d**2)
-    return 3.*G*np.sum(mass*(cross+layer)/radius, axis=-1)
-
 
 
 def cloud_checks(wind, state, *, previous=None, net_heat=None):

@@ -473,6 +473,8 @@ class Wind:
             result["viscous_heat"] = np.asarray(state.medium.viscous_heat)
         if state.medium.compression_bias is not None:
             result["compression_bias"] = np.asarray(state.medium.compression_bias)
+        if state.medium.separation_work is not None:
+            result["separation_work"] = np.asarray(state.medium.separation_work)
         if state.medium.stripped is not None:
             for name, values in zip(components.Budget._fields, np.asarray(state.medium.stripped)):
                 result["parcel_"+name] = values
@@ -493,6 +495,8 @@ class Wind:
             cold = matter.inventory(net, state.medium.cold, self.options.medium.layers)
             inventory_now += np.asarray(cold+state.medium.cloud_out)
             losses = self.transfers(state)
+            work = losses.get("separation_work", 0.)
+            inventory_now[2] += work
             inventory_now[2] += sum(losses[k] for k in
                                     ("projection_loss", "stream_loss", "gravity_error"))
         mass, momentum, energy, wind, stored = inventory_now-state.initial-state.source+state.out
@@ -524,7 +528,7 @@ class Wind:
             if state.medium.cloud_K is not None:
                 gain = sum(losses["internal_"+name] for name in ("seed", "launch", "drive", "work"))
                 sink = sum(losses["internal_"+name] for name in ("shed", "decay", "export"))
-                result["internal_energy"] = state.medium.cloud_K.sum()-gain+sink
+                result["internal_energy"] = state.medium.cloud_K.sum()-gain+sink+work
             if self.inputs.medium.grains is not None:
                 result["dust_mass"] = grain_budget.residual(self.inputs, state.medium)
             if state.medium.h2_total is not None:
@@ -603,6 +607,7 @@ class Wind:
                     optional[key] = self.inputs.medium.interface_cx
                 optional["h2_rate"] = optional["h2_total"] = model.molecular
                 optional["opening"] = model.breakup
+                optional["separation_work"] = model.breakup.binding if model.breakup else None
                 optional["compression_bias"] = model.response if model.displacement else None
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}

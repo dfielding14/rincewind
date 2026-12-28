@@ -69,7 +69,30 @@ $$
 \frac{\Delta W}{K}=\frac{2(1-j^{-2})}{\alpha_K},
 \qquad \alpha_K=\frac{2K}{|W|}.
 $$
-For a uniform sphere $\alpha_K=5R\sigma^2/(Gm)=10\sigma^2/v_{\rm esc}^2$, with surface escape speed $v_{\rm esc}=\sqrt{2Gm/R}$. Use the current mass and radius of an individual parent. If the work is comparable to $K$, assuming free separation is questionable. Assigning the daughters actual transverse speeds of $f\sqrt2\,\sigma$ at infinity would cost another $2f^2K/3$. The model leaves $K$ inside the daughters and pays neither cost.
+For a uniform sphere $\alpha_K=5R\sigma^2/(Gm)=10\sigma^2/v_{\rm esc}^2$, with surface escape speed $v_{\rm esc}=\sqrt{2Gm/R}$. For a layered sphere we integrate $Gm(<r)\,dm/r$ over its current density profile. The estimate treats any tail as part of the sphere, which can overstate binding. At uniform density a spherical head containing a fraction $u$ of the mass accounts for $u^{5/3}$ of the spherical estimate on its own. In `rh.cloud_checks(wind, state)`, multiply `virial_ratio` by `internal_fraction` to get $\alpha_K$.
+
+The default, `binding=None`, leaves the motions inside the daughters and ignores binding. To test sensitivity to gravity, supply `binding="escape"` to `FamilyBreakup`. This assigns work $\Delta W$ to each released group and replaces the speed in **both stages** by
+$$
+v_{\perp}=\sqrt{2\max(0,\, f^2\sigma^2-\Delta W/m)}.
+$$
+For $f>0$, exposure pauses when $\alpha_K\le 3(1-j^{-2})/f^2$. An opening group keeps its place and can resume if conditions change. Only groups that actually release pay. This is an ensemble clock. Daughters receive no transverse kick. The model assumes all remaining kinetic energy becomes isotropic internal support. The axial speed difference between streams is never used to pay for separation.
+
+#### Try a shorter separation
+
+With `binding="stretch"`, the work is a fraction $1-\arctan(h)/h$ of the escape estimate. Imagine increasing both transverse distances between centers by a factor $\sqrt{1+h^2}$ while holding axial separations fixed. For isotropic initial pair directions the mean inverse separation decreases by the factor $\int_0^1[1+h^2(1-u^2)]^{-1/2}du=\arctan(h)/h$.
+
+Choose $h$ so that the mean square transverse extent of the centers increases by $(Q_jR)^2$. Subtract the extent inside the daughters to get the initial transverse moment $I_\perp=\tfrac23(1-j^{-2})\langle r^2\rangle_m$ and set $h=Q_j R/\sqrt{I_\perp}$. This is a geometric assumption. An rms travel distance of $Q_jR$ gives this increase if the displacement is uncorrelated with the starting position. Purely outward motion would do more work over that distance.
+
+For 1,000 daughters of a uniform parent the stretch costs 54.3% of full separation. The model still assigns full exposure to every group that makes the transition, so subsequent shadowing and further work can be underestimated.
+
+#### Follow the energy
+
+Each newly released layer pays a share $D$ proportional to its own $K$. Check the accumulated positive `wind.transfers(state)["separation_work"]` in erg. It enters the total and internal energy budgets and produces no light. At most $2f^2/3$ of the released kinetic energy can be charged.
+
+- With `response`, the layer first loses $D$ from its motions at fixed volume and temperature. Its pressure drops. The stream loses $D$ and the layer record $\gamma D$, keeping the external $P V$ unchanged. Subsequent [pressure adjustment](cloud-response.md) includes compression work.
+- In an instantly equilibrating dilute wind, the layer enthalpy $H$ drops by $D$. At fixed ambient pressure its volume changes by the factor $a=1-D/H$. Preserving the thermal adiabat gives $E_{\rm th}'=E_{\rm th}a^{1-\gamma}$ and $K'=(H-D)/\gamma-E_{\rm th}'$. The signed `internal_work` includes $K'-K+D$. With [displacement](displacement.md), specify `response` to let the gas fill the space as the daughters compress.
+
+This treatment estimates a **change** in binding at release. It stores the accumulated work as an energy account and does not evolve a gravitational potential, pressure support against collapse, or the work of gravity during contraction, growth or mergers. The estimate uses the radius before compression. For a uniform parent, a smaller daughter binds more strongly and the full separation cost is overestimated. The overestimate relative to the charged work is $(a^{-1/3}-1)/(j^2-1)$ in the dilute limit. Since $a\ge 0.6$, this correction is below 0.2% for 1,000 daughters but can exceed 30% for two.
 
 ### Check the time integration
 
@@ -79,12 +102,16 @@ q=\frac{f\sqrt2}{a}\ln(1+az).
 $$
 The wind updates exposure for half a step before transport and again after radiation. At $z=1$ with $f=1$ and eight daughters, the surviving parent mass fraction is 0.418617. Doubling the number of steps from 16 to 32 reduces its absolute error from $1.51\times10^{-4}$ to $3.77\times10^{-5}$. Even in this unforced example $q$ grows without bound.
 
+With work per gram $w>0$ and $f\sigma_0>\sqrt{w}$, opening stops at $z=(f\sigma_0/\sqrt w-1)/a$. Integrating the reduced speed gives a finite $q_{\rm stop}=f\sqrt{8/3}\,(\operatorname{atanh}g-g)$, where $g=\sqrt{1-w/(f\sigma_0)^2}$. The speed approaches zero as a square root near arrest, so convergence across that point is slower.
+
+For example, take a neutral hydrogen sphere of mass $3.2\times10^{35}$ g at 100 K with $\sigma_0=1$ km/s, under pressure $P/k_{\rm B}=5\times10^5$ K cm$^{-3}$. Its radius is 0.883 pc. With eight daughters, $f=1$ and complete separation, the speed threshold is 0.594 km/s. Opening stops after 0.681 Myr with **25.0%** of the initial parent mass released.
+
 ## What to check in a wind
 
 - `cloud_opening_count` is $N_1$ by stream and radial cell. The total count in the parent stream is $N_0+N_1$. `splits` counts the net increase in objects from breakup. A dissolved cloud loses its opening count.
-- Release divides mass, momentum, enthalpy, ion content, grain content and turbulent energy in every cloud layer in the same proportion. Internal motions serve as a clock. Release adds no energy and gives no separate velocity kick. Smaller clouds dissipate their random motions faster.
+- Release transfers the same share of every layer and its constituents, with the optional energy charge above. Smaller clouds dissipate their random motions faster at equal dispersion.
 - Combining different velocities in one daughter stream costs radial kinetic energy. Check `projection_loss` for this cumulative numerical loss. It contributes to the energy residual accounting and produces no photons. Another approximation results from assigning one mean object mass to all daughters in a cell.
 - The clock accumulates even after the relative wind speed drops. A slowly dispersing but self-gravitating family could stay bound for much longer. Estimates assuming coherent motion can also overpredict separation after many eddy turnover times.
 - Compare finer radial spacing, geometry, [cloud layers](cloud-skin.md), `cloud_trace` and `clouds.step_fraction`. Check the number of surviving daughters. Shielding and mixing can both change sharply during exposure.
 
-[Update equations](../rincewind/radhydro/families.py) · [Tests of opaque and transparent clouds, budgets and restart](../tests/test_cloud_families.py)
+[Update equations](../rincewind/radhydro/families.py) · [Tests of exposure and restart](../tests/test_cloud_families.py) · [Tests of binding, pressure and arrest](../tests/test_family_binding.py)
