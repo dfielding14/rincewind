@@ -73,6 +73,29 @@ For the example this bound is 29% at $B=150$ kpc and $N_t=10^{14.3}\ {\rm cm}^{-
 
 For context, [Tchernyshyov et al. (2023)](https://arxiv.org/pdf/2211.06436#page=10) report a strong O VI incidence of roughly 90–100% around star-forming galaxies and 0–20% around passive galaxies within 150 kpc. Their matched samples include one with estimated halo masses of $10^{11.6}$–$10^{12.2}\ M_\odot$. Their fractions count selected sightlines. The model weights projected area uniformly and has no star formation indicator. Observational velocity windows can exclude fast gas and include material beyond $R_{200c}$. If the model halo is smaller than 150 kpc, the area outside it contributes zero. [Tchernyshyov et al. (2022), Table 5](https://arxiv.org/pdf/2110.13167#page=16) give disk means inferred from radial fits, grouped by **stellar** mass. See [Stern et al. (2019), §4.4](https://arxiv.org/pdf/1906.07737#page=16) for a cooling-flow comparison with a different potential, supply prescription and radial cutoff.
 
+## How often would a change in ionization be visible?
+
+A large difference on a central sightline can occupy very little of the halo. Use two [matched runs](halo-cooling.md) on the same grid. For example, find the area where coupling to gas light **halves** the H I column and the larger column reaches $10^{13}$ cm⁻². This cut excludes ratios of two negligible columns.
+
+```python
+import numpy as np
+from study.halo_observe import column_increase_bounds
+
+def neutral(filename):
+    with np.load(filename) as s:
+        return s["edge"], s["nH"] * s["fractions"][:, 0]
+
+edge, sky = neutral("runs/uvb/10.npz")
+other, both = neutral("runs/both/10.npz")
+np.testing.assert_array_equal(edge, other)
+lower = column_increase_bounds(edge, both, sky, 1.e13, factor=2.)
+print(lower["area"], lower["outside"], lower["radius"])
+```
+
+The second density must give the **larger** column. Exchange `sky` and `both` to count increases. The output gives lower and upper bounds for each quantity. `area` is the fraction of the projected disk occupied by those sightlines, and `outside` counts only the contribution at $b\ge0.1R$. Both divide by $\pi R^2$ with $R$ the outermost radius. `radius` gives the largest qualifying $b/R$. For the default $10^{12}\,M_\odot$ halo after 145 Myr, the area for the H I decrease is about $1.7\times10^{-5}$ of the disk. All the qualifying sightlines are within $0.005R$.
+
+To evaluate the area, write each shell as a difference of two uniform spheres. The column through each sphere decreases monotonically with $b^2$. Its two endpoint values bound it over an interval. Use the signs of the sphere weights to bound both the larger column and the difference between it and twice the smaller. Bisect uncertain intervals in $b^2/R^2$ until their total area falls below `atol + rtol * area`. The bounds assume constant densities in each shell and are subject to floating-point roundoff. A thin annulus can leave the largest qualifying radius uncertain even when the area is accurate. Vary the gas resolution, the column cut and the required factor separately.
+
 ## Separate gas and background light
 
 The shell and group tables give powers from instantaneous transfer through the snapshot. They use the evolution's sky annuli. The powers satisfy

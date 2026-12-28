@@ -1,4 +1,4 @@
-[Initial flow and boundaries](halo-accretion.md) · [Halo scales](halo-scales.md) · [Background spectra](halo-uvb.md) · [Study driver](../study/halo_flow.py)
+[Initial flow and boundaries](halo-accretion.md) · [Halo scales](halo-scales.md) · [Background spectra](halo-uvb.md) · [Columns and luminosity](halo-observing.md) · [Ion response times](halo-response.md) · [Study driver](../study/halo_flow.py)
 
 # Can an accreting halo ionize itself?
 

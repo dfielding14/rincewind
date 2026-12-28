@@ -6,7 +6,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from rincewind.radhydro import Wind, columns, hydrogen, rays
-from study.halo_observe import covering_bounds, observe
+from study.halo_observe import column_increase_bounds, covering_bounds, observe
 
 
 class HaloObservation(unittest.TestCase):
@@ -82,6 +82,33 @@ class HaloObservation(unittest.TestCase):
             self.assertLessEqual(lo, exact+1.e-14)
             self.assertGreaterEqual(hi, exact-1.e-14)
             self.assertLessEqual(hi-lo, 1.e-5)
+
+    def test_projected_change(self):
+        # A uniform sphere with an enhanced inner core. Doubling the
+        # column requires 4*sqrt(.6² - b²) >= sqrt(1 - b²).
+        edge = [0., .6, 1.]
+        result = column_increase_bounds(edge, [1., 1.], [5., 1.], .1)
+        area = (16*.6**2-1)/15
+        for name, exact in (("area", area), ("outside", area-.1**2),
+                            ("radius", np.sqrt(area))):
+            low, high = result[name]
+            self.assertLessEqual(low, exact)
+            self.assertGreaterEqual(high, exact)
+        self.assertLess(result["area"][1] - result["area"][0], 1.e-9 + 1.e-5*area)
+        inverse = column_increase_bounds(edge, [5., 1.], [1., 1.], .1)
+        assert_allclose(inverse["area"], 0., atol=1.e-9)
+        with self.assertRaises(ValueError):
+            column_increase_bounds(edge, [1.], [1., 1.], .1)
+
+    def test_projected_annulus(self):
+        # Both models have an empty cavity. One doubles the other
+        # everywhere. Only an annulus reaches the absolute column cut.
+        result = column_increase_bounds([1., 2.], [.5], [1.], 3., outside=0.)
+        inner2, outer2 = 1-.25**2, 4-1.5**2
+        low, high = result["area"]
+        self.assertLessEqual(low, (outer2-inner2)/4.)
+        self.assertGreaterEqual(high, (outer2-inner2)/4.)
+        self.assertEqual(result["outside"], result["area"])
 
     def test_uniform_ball(self):
         # Unit radial optical depth. Integrate the transmission over
