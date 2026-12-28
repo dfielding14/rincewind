@@ -52,7 +52,7 @@ def relax(stress, model, mass, KL, axial, dt):
     return axial+restored*(1./3.-axial)
 
 
-def deposit(model, axial, mass, KL, source, dt):
+def deposit(model, axial, mass, KL, source, dt, *, before=None):
     """Allocate the surviving source, allowing for return during injection."""
     k, length = cascade.fields(mass, KL[:, 2:])
     t = dt*jnp.sqrt(2.*k)/jnp.where(length > 0., length, 1.)/model.return_time
@@ -60,7 +60,12 @@ def deposit(model, axial, mass, KL, source, dt):
     w = jnp.where(t > 0., -jnp.expm1(-t)/jnp.where(t > 0., t, 1.), 1.)
     fresh = 1./3.+w*(model.axial_fraction-1./3.)
     fraction = jnp.clip(source/jnp.where(k > 0., KL[:, 2], 1.), 0., 1.)
-    return jnp.where(k > 0., axial+fraction*(fresh-axial), 1./3.)
+    direction = axial+fraction*(fresh-axial)
+    if before is not None:
+        # With no prior wake the source sets the entire stress. Roundoff
+        # in its surviving energy must not seed a new direction.
+        direction = jnp.where(before[:, 2] > 0., direction, fresh)
+    return jnp.where(k > 0., direction, 1./3.)
 
 
 def channels(model, before, transfer):

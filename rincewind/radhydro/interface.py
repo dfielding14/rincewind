@@ -101,7 +101,8 @@ def _stream(p, model, g, U, ions, extra, dt, track):
         extra = extra._replace(stages=bands.deposit(extra.stages, new.KL, source[0], -1))
     old_axial = extra.axial
     if old_axial is not None:
-        axial = stress.deposit(model.stress, old_axial, new.hot[:, 0], new.KL, source[0], dt)
+        axial = stress.deposit(model.stress, old_axial, new.hot[:, 0], new.KL,
+                               source[0], dt, before=extra.KL)
         extra = extra._replace(axial=axial)
     if model.entropy_mixing:
         keep = 1.-b.entrained.sum(0)/(U[:, 0]+.5*b.dispersed.sum(0))
@@ -230,7 +231,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         extra = extra._replace(stages=bands.deposit(extra.stages, book.KL, source, -1))
     old_axial = extra.axial
     if old_axial is not None:
-        axial = stress.deposit(model.stress, old_axial, after[:, 0], book.KL, source, dt)
+        axial = stress.deposit(model.stress, old_axial, after[:, 0], book.KL, source, dt, before=KL)
         extra = extra._replace(axial=axial)
     if model.entropy_mixing:
         J = entropy_mixing.dilute(extra.J, KL, book.KL, 1.-removed, axial=old_axial, next_axial=extra.axial)

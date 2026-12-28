@@ -54,6 +54,11 @@ class WakeStressTests(unittest.TestCase):
                              (rh.WakeStress(.8, 1.e-14), 1./3.)):
             driven = stress.deposit(clock, f, m, kl, K, 1.)
             assert_allclose(driven[1:], value)
+        # Only transverse energy arrives in cells without prior wakes.
+        clock = rh.WakeStress(0., np.inf)
+        diluted = jnp.nextafter(K, 0.)
+        driven = stress.deposit(clock, f, m, kl, diluted, 1., before=0.*kl)
+        assert_array_equal(driven[1:], 0.)
         # Implicit through-flow can exceed the middle cell's inventory.
         kl = kl.at[:, :2].set(0.)
         H = jnp.array([0., 0., 2., 2., 0.])
