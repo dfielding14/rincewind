@@ -27,6 +27,7 @@ class Options:
     geometry: object | None = None
     medium: object | None = None
     conduction: electrons.Spitzer | None = None
+    material_substeps: int = 1
 
 
 class State(NamedTuple):
@@ -88,22 +89,79 @@ def forcing(history, time):
     return row[0], row[1], row[2:]
 
 
-def trial(p, opt, s, dt):
-    g, net = p.grid, p.plasma
-    mass, power, stars = forcing(p.history, s.time+.5*dt)
-    move = None
+def _motion(p, opt, U, mass):
     if p.mesh is not None:
-        move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass,
+        return partial(material.stage, p.mesh, initial_mass=U[:, 0], injection=mass,
                        reservoir=p.reservoir, geometry=opt.geometry)
+
+
+def _physical(rho, pressure, wind):
+    return jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
+
+
+def _gas(p, opt, s, dt, mass, power):
+    """Advance gas and ions everywhere, summing the actual fluxes and work."""
+    carriers, tally = multifluid.transport(p, None)
+
+    def evolve(g, U, ions, h, mass, power):
+        g, good, U, ions, added, out, boost, *budget = gas.step(
+            g, p.plasma, U, ions, h, mass, power, p.injected, opt.comoving,
+            _motion(p, opt, U, mass), p.reservoir, carriers=carriers, tally=tally)
+        elements = budget[0][0] if p.enrichment is not None else None
+        return g, good, U, ions, (added, out, boost, elements)
+
+    if opt.material_substeps == 1:
+        return evolve(p.grid, s.U, s.ions, dt, mass, power)
+
+    def more(current):
+        elapsed, n, _, good, *_ = current
+        return (elapsed < dt) & good & (n < 2*opt.material_substeps)
+
+    def substep(current):
+        elapsed, n, g, _, U, ions, totals = current
+        time = s.time+elapsed
+        limit = _wave_limit(p, opt, g, s._replace(U=U, time=time))
+        left = dt-elapsed
+        # Share a short remainder between the last two steps. A tiny
+        # final displacement can round away on a compressed moving mesh.
+        last = left <= limit*(1+1.e-12)
+        h = jnp.where(last, left, jnp.minimum(limit, .5*left))
+        mass, power, _ = forcing(p.history, time+.5*h)
+        g, good, U, ions, delta = evolve(g, U, ions, h, mass, power)
+        end = jnp.where(last, dt, elapsed+h)
+        rho, _, pressure, wind = gas.primitive_gas(g, U).T
+        good &= (end > elapsed) & _physical(rho, pressure, wind)
+        good &= jnp.all(ions >= -1.e-14*U[:, :1])
+        return end, n+1, g, good, U, ions, jax.tree.map(jnp.add, totals, delta)
+
+    out = s.out if s.boundary is None else s.boundary
+    totals = jax.tree.map(jnp.zeros_like, (s.source, out, s.boost, s.element_out))
+    start = (0., 0, p.grid, True, s.U, s.ions, totals)
+    elapsed, _, g, good, U, ions, totals = jax.lax.while_loop(more, substep, start)
+    # If compression exhausts the substeps, trial discards every transfer.
+    return g, good & (elapsed == dt), U, ions, totals
+
+
+def trial(p, opt, s, dt):
+    rates = forcing(p.history, s.time+.5*dt)
+    hydro = _gas(p, opt, s, dt, *rates[:2]) if s.medium is None else None
+    finish = partial(_finish, p, opt, s, dt, rates, hydro)
+    if opt.material_substeps > 1:
+        # Avoid a radiation sweep on a failed or incomplete moving grid.
+        return jax.lax.cond(hydro[1], finish, lambda: s._replace(cap=.5*dt, rejected=s.rejected+1))
+    return finish()
+
+
+def _finish(p, opt, s, dt, rates, hydro):
+    g, net = p.grid, p.plasma
+    mass, power, stars = rates
     extra = s.medium
     enriched = p.enrichment is not None
     if extra is None:
-        carriers, tally = multifluid.transport(p, None)
-        g, good, U, ions, added, out, boost, *budget = gas.step(
-            g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
-            carriers=carriers, tally=tally)
-        element_out = budget[0][0] if enriched else None
+        g, good, U, ions, budget = hydro
+        added, out, boost, element_out = budget
     else:
+        move = _motion(p, opt, s.U, mass)
         mix = opt.medium.internal is not None and opt.medium.internal.mixing > 0.
         initial = s
         if mix:
@@ -133,7 +191,7 @@ def trial(p, opt, s, dt):
         good &= ok
     proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement, extra.cloud_V)
     rho, _, pressure, wind = gas.primitive_gas(g, proxy).T
-    good &= jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
+    good &= _physical(rho, pressure, wind)
     x = ions/U[:, :1]
     good &= jnp.all(x >= -1.e-14)
     x = jnp.maximum(0., x)
@@ -205,6 +263,53 @@ def trial(p, opt, s, dt):
     return jax.lax.cond(good, lambda: new, lambda: retry)
 
 
+def _wave_limit(p, opt, g, s, substeps=1):
+    """Relax only the material cells' crossing times on the radiation step."""
+    width = jnp.diff(g.edge)
+    shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
+    H = None
+    proxy = s.U
+    if s.medium is not None and opt.medium.displacement:
+        if s.medium.cloud_V is None:
+            H = occupied.enthalpy(g, s.medium.cold).sum(0)
+            proxy = proxy.at[:, 2].add(H)
+        else:
+            proxy = occupied.full(g, s.U, s.medium.cold, True, s.medium.cloud_V)
+            H = occupied.Offset(proxy[:, 2]-s.U[:, 2], 1.-s.medium.cloud_V.sum((0, 2))/g.volume)
+    rho, velocity, pressure, _ = gas.primitive_gas(g, proxy).T
+    relative = abs(velocity)
+    w = jnp.zeros_like(g.edge)
+    tensor = None
+    if s.medium is not None and s.medium.axial is not None:
+        tensor = stress.tensor(g, s.U, s.medium.KL, s.medium.axial)
+    if p.mesh is not None:
+        w = material.speeds(p.mesh, g, proxy, H, tensor)
+        relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
+    modulus = GAMMA*pressure
+    if tensor is not None:
+        # Check the frozen waves both before and after isotropization.
+        relaxed = modulus+(3.-GAMMA)*(GAMMA-1.)*s.medium.KL[:, 2]/g.volume
+        modulus = jnp.maximum(relaxed, tensor[2]*tensor[0])
+    sound = jnp.sqrt(modulus/rho)
+    if s.medium is not None and s.medium.J.shape[1]:
+        if opt.medium.entropy_mixing:
+            sound *= entropy_mixing.SIGNAL if tensor is None else entropy_mixing.AXIAL_SIGNAL
+        else:
+            sound *= flux_memory.SIGNAL
+    wave = relative+sound
+    crossing = width/wave
+    if substeps > 1:
+        i = len(p.mesh.hot)
+        crossing = crossing.at[i:i+len(p.mesh.layer)].multiply(substeps)
+    mass, power, _ = forcing(p.history, s.time)
+    speed = jnp.sqrt(2*power/jnp.maximum(mass, 1.e-30))
+    wind = jnp.where(mass > 0., shortest/speed, jnp.inf)
+    dt = opt.cfl*jnp.minimum(jnp.min(crossing), wind)
+    if s.medium is not None:
+        dt = jnp.minimum(dt, multifluid.wave_limit(p, opt, g, s, w))
+    return dt
+
+
 @partial(jax.jit, static_argnames=("opt",))
 def integrate(p, opt, start, stop, limit):
     """Advance to stop or return the last accepted state upon failure."""
@@ -212,45 +317,7 @@ def integrate(p, opt, start, stop, limit):
         s, retries = current
         g = p.grid if p.mesh is None else material.grid(
             p.mesh, s.contact_radius, s.layer_edges, geometry=opt.geometry)
-        width = jnp.diff(g.edge)
-        shortest = jnp.min(jnp.where(g.source > 0., width, jnp.inf))
-        H = None
-        proxy = s.U
-        if s.medium is not None and opt.medium.displacement:
-            if s.medium.cloud_V is None:
-                H = occupied.enthalpy(g, s.medium.cold).sum(0)
-                proxy = proxy.at[:, 2].add(H)
-            else:
-                proxy = occupied.full(g, s.U, s.medium.cold, True, s.medium.cloud_V)
-                H = occupied.Offset(proxy[:, 2]-s.U[:, 2], 1.-s.medium.cloud_V.sum((0, 2))/g.volume)
-        rho, velocity, pressure, _ = gas.primitive_gas(g, proxy).T
-        relative = abs(velocity)
-        w = jnp.zeros_like(g.edge)
-        tensor = None
-        if s.medium is not None and s.medium.axial is not None:
-            tensor = stress.tensor(g, s.U, s.medium.KL, s.medium.axial)
-        if p.mesh is not None:
-            w = material.speeds(p.mesh, g, proxy, H, tensor)
-            relative = jnp.maximum(abs(velocity-w[:-1]), abs(velocity-w[1:]))
-        modulus = GAMMA*pressure
-        if tensor is not None:
-            # Check the frozen waves both before and after isotropization.
-            relaxed = modulus+(3.-GAMMA)*(GAMMA-1.)*s.medium.KL[:, 2]/g.volume
-            modulus = jnp.maximum(relaxed, tensor[2]*tensor[0])
-        sound = jnp.sqrt(modulus/rho)
-        if s.medium is not None and s.medium.J.shape[1]:
-            if opt.medium.entropy_mixing:
-                sound *= entropy_mixing.SIGNAL if tensor is None else entropy_mixing.AXIAL_SIGNAL
-            else:
-                sound *= flux_memory.SIGNAL
-        wave = relative+sound
-        crossing = jnp.min(width/wave)
-        mass, power, _ = forcing(p.history, s.time)
-        speed = jnp.sqrt(2*power/jnp.maximum(mass, 1.e-30))
-        wind = jnp.where(mass > 0., shortest/speed, jnp.inf)
-        dt = jnp.minimum(opt.cfl*jnp.minimum(crossing, wind), s.cap)
-        if s.medium is not None:
-            dt = jnp.minimum(dt, multifluid.wave_limit(p, opt, g, s, w))
+        dt = jnp.minimum(_wave_limit(p, opt, g, s, opt.material_substeps), s.cap)
         # Midpoint forcing integrates each linear piece exactly. Resolve
         # even a short burst whose endpoints both have zero luminosity.
         ages = p.history[0]

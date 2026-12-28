@@ -142,6 +142,14 @@ With `material_cells > 0` the solver [matches the pressure and speed on both sid
 
 Choose the layer by the **mass** the shock will sweep up. For initially stationary gas of uniform density $\rho_0$, let $R$ be the initial wind boundary and $R_s$ the largest shock radius of interest. The swept mass is about $4\pi\rho_0(R_s^3-R^3)/3$. An outer shock that leaves the marked mass can cool into an unresolved sheet. Gas that has already cooled into a single marked cell also stays in that cell. Subdivide the initial mass and rerun from launch to check the density, opacity and line flux. Very narrow cells can make the timestep short.
 
+### Take short gas steps between radiation updates
+
+For `material_cells > 0` and `medium=None`, try `material_substeps=8` if a thin layer has a sound crossing time much shorter than its cooling time. The default is 1. With a value of $N$, the solver multiplies the marked cells' wave crossing times by $N$ when scheduling the next radiation and chemistry update. The ordinary cells, injection, source ages, `max_step` and allowed thermal and charge changes still limit this interval. So does electron conduction, if enabled.
+
+Within the interval, **all** cells advance together at the ordinary Courant limit. Each short step moves the faces, transports the ions, samples injection at its midpoint and records the boundary fluxes and pressure work. Shrinking cells can require more than $N$ steps. If $2N$ steps do not suffice, the solver discards the trial and halves the interval. `state.steps` counts accepted intervals and `advance(limit=...)` counts attempted intervals.
+
+Radiation, chemistry and conduction respond to the gas at the end of the interval. During rapid compression or recombination, this delay can change the temperature or opacity even when the energy and photon budgets close. Compare the cold mass, temperature and ion columns at smaller $N$ or `max_step`.
+
 ### Test the cold mass before interpreting its spectrum
 
 ![At the wind boundary, one grid incorporates hot gas into the cold cell. A grid that follows fixed masses keeps most of this gas hot.](figures/shell-mass.png)
