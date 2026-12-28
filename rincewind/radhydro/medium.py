@@ -15,7 +15,7 @@ from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
-               matter, occupied, response, trapping)
+               interface_cx as cx, matter, occupied, response, trapping)
 from .stress import WakeStress
 from .stripped import Budget, StrippedGas
 
@@ -47,6 +47,8 @@ class Medium:
     displacement gives gas and clouds complementary volumes at common
     pressure and requires an effective viscosity in cm²/s.
     stress splits diffuse wake energy into axial and transverse motions.
+    interface_cx returns diffuse oxygen through an atomic H skin, with
+    sequential capture, reionization and radiation in the implicit solve.
     Dust factors scale the initial depletion separately in each source.
     """
 
@@ -77,8 +79,15 @@ class Medium:
     line_samples: tuple | None = field(default=None, kw_only=True)
     displacement: occupied.Displacement | None = None
     stress: WakeStress | None = None
+    interface_cx: cx.InterfaceCX | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.interface_cx is not None:
+            if not isinstance(self.interface_cx, cx.InterfaceCX):
+                raise ValueError("Supply an InterfaceCX table for surface charge exchange")
+            if (not self.implicit or self.clouds is None or self.clouds.sectional
+                    or self.stripped is not None):
+                raise ValueError("InterfaceCX needs implicit NEI with independent cloud streams")
         if self.stress is not None:
             if self.turbulence is None or not self.turbulence.separate_wakes:
                 raise ValueError("Wake stress requires separate_wakes=True")
@@ -221,6 +230,7 @@ class Setup(NamedTuple):
     collisions: ShockLoss | None
     cloud_scale: jax.Array | None = None
     capture: tuple | None = None
+    interface_cx: cx.Table | None = None
 
 
 # Integrated over the domain and time. Entries are energies in erg except
@@ -259,6 +269,10 @@ class Components(NamedTuple):
     viscous_heat: jax.Array | None = None  # cumulative dissipation, diffuse then streams
     axial: jax.Array | None = None     # axial energy fraction of the diffuse wake
     retained_mass: jax.Array | None = None  # surviving launch material [stream, cell], g
+    cx_growth: jax.Array | None = None      # last condensation by shell and stream [g/s]
+    cx_geometry: jax.Array | None = None    # speed, neutral column, returning flux
+    cx_rate: jax.Array | None = None        # last capture, energy and photon rates
+    cx_total: jax.Array | None = None       # integrated over time, shells and streams
 
 
 def record(medium, **values):
@@ -270,6 +284,7 @@ def record(medium, **values):
 def setup(model, net, radius, g, curve):
     """Keep small options static and large physical tables on the device."""
     grains = model.dust
+    surface = None if model.interface_cx is None else cx.setup(model.interface_cx, net)
     if model.capture_dust and grains is None:
         raise ValueError("capture_dust needs a dust mixture")
     if model.scattering and grains is None:
@@ -316,8 +331,8 @@ def setup(model, net, radius, g, curve):
     if clouds is not None and capture.enabled(clouds.law):
         path = capture.table(net, curve, lines=model.capture_lines,
                              spectrum=model.interface_light == "path")
-    return replace(model, dust=None), Setup(radius, grains, material, cie, collisions,
-                                          capture=path)
+    return replace(model, dust=None, interface_cx=None), Setup(
+        radius, grains, material, cie, collisions, capture=path, interface_cx=surface)
 
 
 def ambient(net, model, setup):
@@ -389,6 +404,12 @@ def initial(p, model, U, populations, T, cloud, eddies):
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
                        jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
+    if setup.interface_cx is not None:
+        width = cx.LINES.start+len(setup.interface_cx.groups)
+        extra = extra._replace(cx_growth=jnp.zeros((n, len(classes))),
+                               cx_geometry=jnp.zeros((n, len(classes), 3)),
+                               cx_rate=jnp.zeros((n, len(classes), width)),
+                               cx_total=jnp.zeros(width))
     if model.clouds is not None and model.clouds.retained_mass:
         extra = extra._replace(retained_mass=C[..., 0])
     if model.stress is not None and model.stress.return_time:
@@ -467,6 +488,10 @@ def profile(p, model, g, s):
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
     fields.update(cloud_shape)
+    if s.medium.cx_rate is not None:
+        speed, column, intercepted = jnp.moveaxis(s.medium.cx_geometry, -1, 0)
+        fields.update(cx.budget(p.medium.interface_cx, s.medium.cx_rate),
+                      cx_speed=speed, cx_column=column, cx_flux=intercepted, cx_growth=s.medium.cx_growth)
     if s.medium.retained_mass is not None:
         fields["cloud_retained_mass"] = s.medium.retained_mass
     if model.internal is not None:

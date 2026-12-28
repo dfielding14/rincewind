@@ -24,6 +24,7 @@ class Field(NamedTuple):
     dust_force: jax.Array | None = None
     scattering: tuple | None = None
     line_dust: jax.Array | None = None    # thermal gas to grains via sub-band photons
+    cx: tuple | None = None              # interface capture rates and encounter geometry
 
 
 def transport(grid, chords, opacity, stars, wind, background, stored=None, dt=None):

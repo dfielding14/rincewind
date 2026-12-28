@@ -8,6 +8,7 @@ from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, composition, exchange, internal, irradiance, matter, occupied, reactions, response
+from . import interface_cx as cx
 
 
 def weights(mass, model):
@@ -128,20 +129,31 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         if model.line_width is not None and model.internal is not None:
             ratio = matter.streams((b.density/a.density)[:, 1:], model.layers)
             motion = extra._replace(cloud_K=extra.cloud_K*ratio**(GAMMA-1.))
-        field = irradiance.field(p, opt, g, chords, b, motion, optics, dt, stars, stored,
-                                 y, ne, at, incident=light)
         other = None
         if net.exchange is not None:
             other = exchange.reactions(net.exchange, rho[:, None]*(y*net.weight), at)
-            field = field._replace(lost=field.lost+m/rho*other[2])
+            prompt = m/rho*other[2]
         if down is not None:
             other = (0., down) if other is None else (other[0], other[1]+down)
+        if extra.cx_rate is not None:
+            surface = cx.source(p, model.layers, b, extra, dt, x0, y, ne, T, at, other, survive, light)
+            motion = motion._replace(cx_rate=surface.rates)
+        field = irradiance.field(p, opt, g, chords, b, motion, optics, dt, stars, stored,
+                                 y, ne, at, incident=light)
+        if net.exchange is not None:
+            field = field._replace(lost=field.lost+prompt)
         rates = charge.photo(net, field.flux)
         z = charge.advance(net, x0, ne, at, rates, dt, other,
                            depleted=variable, survive=survive)
+        if extra.cx_rate is not None:
+            z, moved, cx_error = cx.finish(
+                p, opt, a.mass, dt, surface, y, z, rates, survive, weight)
+            field = field._replace(cx=(surface.rates, surface.geometry))
         impulse = dt*field.force.reshape(a.mass.shape)
         v = reactions._midpoint(model.layers, a.mass, a.velocity, impulse)
         radiant = dt*(field.absorbed-field.lost-field.force*v.ravel())
+        if field.cx is not None:
+            radiant += dt*moved*(net.binding[1]/net.weight[1])
         slope = dt*_slope(net, at[0], ne, z)
         if grains is not None:
             states = z.reshape(*a.mass.shape, -1)
@@ -190,12 +202,16 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             if down is not None:
                 free -= down + sink*(net.electrons > 0.)
             drift = ((z-x0) @ net.electrons - dt*((z*free) @ net.weight))/net.nuclei[0]
+            if field.cx is not None:
+                drift -= dt*moved/(safe*net.nuclei[0])
             error = jnp.maximum(error, abs(drift))
             # Enforce the common charge equation on H for the next guess.
             shift = drift/(1.+dt*(free[:, 0]-free[:, 1]))
             ions = ions.at[:, 0].add(shift).at[:, 1].add(-shift)
             correction += shift*(net.binding[1]+cv*T*net.weight[1])
         error = jnp.max(weight*error)
+        if field.cx is not None:
+            error = jnp.maximum(error, cx_error)
         if field.scattering is not None:
             error = jnp.maximum(error, field.scattering.error)
         step = (heat+correction-target)/(capacity+slope)
@@ -210,6 +226,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         # skin. Fall back locally if it leaves less than 5% of the H I
         # from the implicit rate equation. This changes only the guess.
         guess = jnp.where(guess[:, :1] < .05*z[:, :1], x[0]+r[0], guess)
+        if field.cx is not None:
+            # Adding the iterate and residual can erase trace H I.
+            neutral = z[:, 0]*scale[0]
+            guess = guess.at[:, 0].set(jnp.where(guess[:, 0] < .05*neutral, neutral, guess[:, 0]))
         y = jnp.maximum(guess[:, :-1]/scale, 0.)
         amount = (y if survive is None else y/survive) @ net.members
         factor = total/jnp.where(amount > 0., amount, 1.)

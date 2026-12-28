@@ -242,6 +242,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                           collision_loss=book.collision_loss,
                           projection_loss=book.projection_loss, wake=book.wake_energy,
                           dropout=book.dropout, skin_heat=retained)
+    if extra.cx_growth is not None:
+        extra = extra._replace(cx_growth=book.grow.T/dt)
     ni = len(net.weight)
     if skin is None and gap is None:
         cold = matter.partition(g, cold, weights)

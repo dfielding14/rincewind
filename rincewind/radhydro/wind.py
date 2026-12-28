@@ -11,7 +11,7 @@ from .. import cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
 from . import (charge, composition, gas, grain_budget, material, matter,
-               medium as components, occupied, rays)
+               interface_cx, medium as components, occupied, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -353,7 +353,11 @@ class Wind:
                                    fractions=x, flux=state.flux, **other))
 
     def phases(self, state):
-        """Per-shell diffuse and cloud-layer properties. Phase zero is diffuse."""
+        """Per-shell diffuse and cloud-layer properties. Phase zero is diffuse.
+
+        InterfaceCX rates instead have leading axes [shell, stream].
+        See docs/interface-cx.md for the charge and line order.
+        """
         if state.medium is None:
             raise ValueError("Supply a Medium to follow more than one reservoir")
         return components.profile(self.inputs, self.options.medium, self.grid(state), state)
@@ -381,6 +385,8 @@ class Wind:
 
         Dust mass arrays [g] have rows for diffuse gas and clouds, and
         columns for graphite and silicate. See docs/dust.md.
+        Optional interface_cx counts are in events and photons,
+        integrated over all shells and streams.
         """
         if state.medium is None:
             return {}
@@ -390,6 +396,9 @@ class Wind:
         if state.medium.stripped is not None:
             for name, values in zip(components.Budget._fields, np.asarray(state.medium.stripped)):
                 result["parcel_"+name] = values
+        if state.medium.cx_total is not None:
+            table = self.inputs.medium.interface_cx
+            result.update(interface_cx.budget(table, np.asarray(state.medium.cx_total)))
         for key, value in grain_budget.transfers(np.asarray(state.medium.dust_budget)).items():
             result["dust_"+key] = value
         return result
@@ -492,6 +501,8 @@ class Wind:
                                 cloud_V=model.response, viscous_heat=model.displacement)
                 optional["axial"] = model.stress if model.stress and model.stress.return_time else None
                 optional["retained_mass"] = model.clouds if model.clouds and model.clouds.retained_mass else None
+                for key in ("cx_growth", "cx_geometry", "cx_rate", "cx_total"):
+                    optional[key] = self.inputs.medium.interface_cx
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

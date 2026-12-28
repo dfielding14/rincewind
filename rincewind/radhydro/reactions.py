@@ -7,7 +7,7 @@ from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import buoyancy, charge, composition, grain_budget, internal, irradiance, matter, medium
-from . import multifluid, occupied, response
+from . import interface_cx, multifluid, occupied, response
 
 
 def _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored):
@@ -157,6 +157,10 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     absorbed = dt*field.absorbed.reshape(m.shape)
     transient = opt.mode == "nei"
     energy = heating+absorbed-emitted-(binding if transient else 0.)
+    if field.cx is not None:
+        extra, oxygen_change = interface_cx.record(p, extra, field.cx, dt, old, number)
+        moved = interface_cx.electrons(weights, m, extra.cx_rate)
+        energy += dt*moved*(net.binding[1]/net.weight[1])
     heat = a.heat+energy-kinetic
 
     # A temperature floor is an external source of heat. Report its cost.
@@ -194,6 +198,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         electrons = abs((number-old) @ net.electrons)/nuclei
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
     change *= stiff.weights(m, opt.medium)
+    if field.cx is not None:
+        change = change.at[:, 0].max(oxygen_change)
     assigned = 0. if transient else binding.sum()
     budget = jnp.stack((emitted.sum()+release, absorbed.sum(), impulse.sum(),
                         kinetic.sum(), assigned))
