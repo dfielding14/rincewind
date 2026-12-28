@@ -259,7 +259,7 @@ The array order is all parents first, then all mixtures at age zero, then
 the same mixtures in each later stage. Within each mixture, parent index
 varies fastest. Use zero launch weight for each detached stream.
 For $p$ parents, $q$ mixtures and $k$ entries in `residence` there are
-$p[1+q(k+1)]$ classes in total. With no entries, material of every age
+$p[1+q(k+1)]$ classes in total. By default, material of every age
 joins the same stream of each composition.
 
 The approximation here is advection along a new coordinate, time since
@@ -285,6 +285,52 @@ photons and drag. Compare total losses and covering fractions together.
 Use the per-class birth, return and dispersal ledgers for exchanges with
 the two donors. The internal transfer from one age to the next cancels
 only **after** summing those classes.
+
+### Keep successive generations apart
+
+While most detached gas is already cool, a very small supply of fresh
+gas can dominate the light in a line. Mixing new and old gas as they
+advance in age can erase that signal. To test this, change the rule in
+the preceding example and omit the print of the continuous `aging` rate.
+
+~~~python
+rule = rh.StrippedGas(cohorts=rh.BirthIntervals(count=2, width=10*year))
+~~~
+
+Now the entire group moves at once. At 25 years the three groups
+contain gas stripped during years 20–25, 10–20 and 0–10. At 30 years
+the youngest group is empty, the middle holds years 20–30 and the
+oldest holds years 0–20. Only the oldest two groups merge. The solver
+closes an interval after accepting a step, even when you stop and
+save at the boundary.
+
+With `count` $=k$ and `width` $=\Delta t$ there are again $k+1$
+age groups per mixture. Repeat each mixture's birth mass in every
+age group to keep the threshold for remnant removal the same.
+Boundaries are at `origin` $+j\Delta t$
+for integer $j$. Pass times in seconds. Changing `origin` shifts
+every boundary, including in a run started at nonzero time.
+`residence` and `cohorts` are mutually exclusive. The cumulative
+transfers and viscous losses record the age group in which each
+exchange occurred. These counters stay in place when material moves.
+
+At fixed volume the merger preserves the total random kinetic energy
+and heats the gas. At fixed pressure that heat expands the merged
+gas. Its random motions do adiabatic work as it expands. Include
+[displacement](displacement.md) to also compute the change in
+ambient pressure. The continuous residence model transfers the
+random energy directly and does not include this sudden expansion.
+
+Halve the width and double the count to improve age resolution. Then
+double the count alone to follow older gas. Shift the origin by half
+an interval to check for artificial pulses in the light. Gas born
+during one interval still shares one state per layer in each cell.
+After $(k-1)\Delta t$ to $k\Delta t$ it joins the pool of old gas.
+To keep gas younger than $a$ out of this pool at every time,
+choose $(k-1)\Delta t\ge a$. In particular, one interval emptied
+into a single old group can cause a large jump in the spectrum.
+The [tests](../tests/test_birth_intervals.py) check energy, pressure
+work and the restart at a boundary.
 
 ## Does each speed represent the same gas everywhere?
 
