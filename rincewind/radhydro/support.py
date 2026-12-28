@@ -242,6 +242,19 @@ def _inventory(state, local, point, uptake, flux, volume, resident, captured, ti
         fill_time=captured)
 
 
+def _storage(wind, state, point, energy):
+    """Compare the energy in a layer to the entire resolved cloud stream."""
+    model = wind.options.medium
+    material = np.asarray(state.medium.cold[point])[5:]
+    layers = matter.layers(material, model.layers)
+    # Thermal and turbulent enthalpy, including pressure work.
+    available = layers[:, -1].sum()
+    if wind.options.mode == "nei":
+        binding = np.asarray(wind.inputs.plasma.binding)
+        available += layers[:, :len(binding)].sum(0) @ binding
+    return dict(stored_energy=energy, cloud_energy_fraction=energy/available)
+
+
 def _local_loss(wind, curve, electrons, z):
     lines = wind.inputs.medium.capture.lines
     if lines is not None:
@@ -321,7 +334,7 @@ def forming_layer(wind, state, cell, ages, *, fraction, stream=0, path=0, cells=
 
 
 def driven_limits(wind, state, cell, *, stream=0, path=0, strength=None, pivot=.01, refine=1):
-    """Lower bounds on the six inventory checks in driven_layer.
+    """Lower bounds on material, energy and depth in driven_layer.
 
     No steady profile needs to be computed. Use the wind's pressure law
     or allow its strength to vary with depth within 'strength=(lo, hi)'.
@@ -345,7 +358,8 @@ def driven_limits(wind, state, cell, *, stream=0, path=0, strength=None, pivot=.
         ratio = np.min(isobar.density[1:]/isobar.density[:-1])
         resident = ratio*(1.-marker)*b.cloud_time
         captured = ratio*(b.wind_time+marker*b.cloud_time)
-        return _inventory(state, local, point, uptake, flux, b.volume, resident, captured, b.time)
+        checks = _inventory(state, local, point, uptake, flux, b.volume, resident, captured, b.time)
+        return checks | _storage(wind, state, point, uptake*isobar.pressure*b.volume/(GAMMA-1.))
     lines = wind.inputs.medium.capture.lines
     light, quench = line_cooling.quenching_bound(lines, rho, power, electrons, z)
     g = float(local.layer_drive[point])
@@ -354,7 +368,8 @@ def driven_limits(wind, state, cell, *, stream=0, path=0, strength=None, pivot=.
         strength=(g, g) if strength is None else strength, marker=marker, beta=model.skin_heat,
         pivot=pivot, refine=refine)
     time = 2.*volume*np.interp(hot, h, rho)
-    return _inventory(state, local, point, uptake, flux, volume, resident, captured, time)
+    checks = _inventory(state, local, point, uptake, flux, volume, resident, captured, time)
+    return checks | _storage(wind, state, point, uptake*pressure*volume/(GAMMA-1.))
 
 
 def _entropy_profile(path, slip, flux, beta, branch, refine):
@@ -420,6 +435,13 @@ def driven_layer(wind, state, cell, *, stream=0, path=0, branch=0, tol=1.e-5, re
     surface_rms = flux*gas_heat/(profile.density[0]*np.sqrt(variance)*cold)
     checks = _inventory(state, local, point, uptake, flux, layer.volume.sum(),
                         resident, captured, layer.time)
+    # Thermal, random and binding energy. Even in a frame moving
+    # with the mean of this surface, the shear costs kinetic energy.
+    P = isobar.pressure if entropy else pressure
+    specific = profile.gas_enthalpy+capture.CP*profile.variance-P/profile.density
+    center = np.average(layer.fraction, weights=layer.mass)
+    specific += .5*(slip*(layer.fraction-center))**2
+    checks.update(_storage(wind, state, point, uptake*(layer.mass @ specific)))
     checks.update(
         marker=marker,
         correlation=np.max(profile.covariance/profile.variance),

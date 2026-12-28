@@ -16,6 +16,7 @@ from .occupied import Displacement
 from .stress import WakeStress
 from .shear_drive import ShearDrive
 from .entropy_drive import EntropyDrive
+from .windward import windward_bounds
 from .interface_cx import InterfaceCX
 from .pairing import Molecular
 from .families import FamilyBreakup
