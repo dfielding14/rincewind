@@ -116,3 +116,49 @@ def observe(edge, number, temperature, ne, plasma, background, impact_cm, *,
         incident_erg_s=incident * energy, transmitted_erg_s=transmitted * energy,
         net_erg_s=net, net_bolometric_erg_s=net.sum() + ungrouped.sum(),
     )
+
+
+def covering_bounds(edge, number, threshold, aperture_cm, *, atol=1.e-5):
+    """Bound the projected area fraction with column >= threshold [cm^-2].
+
+    Supply one ionic density [cm^-3] per shell. The aperture is a centered
+    disk. Only modeled gas contributes, even if the disk extends beyond it.
+    The returned lower and upper bounds differ by at most atol.
+    """
+    edge = np.asarray(edge, float)
+    number = np.asarray(number, float)
+    if (edge.ndim != 1 or len(edge) < 2 or not np.isfinite(edge).all()
+            or edge[0] < 0. or not np.all(np.diff(edge) > 0.)):
+        raise ValueError("Need increasing finite nonnegative shell radii")
+    if (number.shape != (len(edge)-1,) or not np.isfinite(number).all()
+            or np.any(number < 0.)):
+        raise ValueError("Need one nonnegative finite ion density per shell")
+    if not (0. < threshold < np.inf and 0. < aperture_cm < np.inf and 0. < atol < 1.):
+        raise ValueError("Need positive threshold, aperture and tolerance below one")
+
+    # Each shell chord length grows up to tangency to its inner face
+    # and then shrinks. Between consecutive tangencies its two endpoint
+    # values bound the whole interval. Bound the *sum* without assuming
+    # the total column is monotonic.
+    grid = SimpleNamespace(edge=edge)
+    end = min(aperture_cm, edge[-1])
+    ring = np.unique(np.r_[0., edge[edge < end], end])
+    lo, hi = ring[:-1], ring[1:]
+    covered = 0.
+    for _ in range(48):
+        if len(lo)*len(number) > 2**23:
+            raise ValueError("Too many ambiguous sightlines, increase atol")
+        left = 2*observing.lengths(grid, lo).T
+        right = 2*observing.lengths(grid, hi).T
+        hit = np.minimum(left, right) @ number >= threshold
+        possible = np.maximum(left, right) @ number >= threshold
+        uncertain = possible & ~hit
+        area = (hi-lo)*(hi+lo)/aperture_cm**2
+        covered += area[hit].sum()
+        width = area[uncertain].sum()
+        if width <= atol:
+            return covered, covered+width
+        a, b = lo[uncertain], hi[uncertain]
+        midpoint = (a+b)/2
+        lo, hi = np.r_[a, midpoint], np.r_[midpoint, b]
+    raise ValueError("Coverage did not converge, increase atol")

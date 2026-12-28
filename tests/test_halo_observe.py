@@ -6,7 +6,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from rincewind.radhydro import Wind, columns, hydrogen, rays
-from study.halo_observe import observe
+from study.halo_observe import covering_bounds, observe
 
 
 class HaloObservation(unittest.TestCase):
@@ -71,3 +71,14 @@ class HaloObservation(unittest.TestCase):
         self.sky *= 0.
         data = self.sample(self_light=False)
         assert_allclose(data["net_bolometric_erg_s"], data["intrinsic_bolometric_erg_s"].sum())
+
+    def test_partial_covering(self):
+        # With a hole only an annulus exceeds the threshold. Solve
+        # 2*(sqrt(4-b^2)-sqrt(1-b^2)) = 3 at its inner boundary.
+        inner2, outer2 = 1-.25**2, 4-1.5**2
+        for disk in (.5, 1., 2., 3.):
+            lo, hi = covering_bounds([1., 1.3, 2.], [1., 1.], 3., disk)
+            exact = max(min(disk**2, outer2)-inner2, 0.) / disk**2
+            self.assertLessEqual(lo, exact+1.e-14)
+            self.assertGreaterEqual(hi, exact-1.e-14)
+            self.assertLessEqual(hi-lo, 1.e-5)
