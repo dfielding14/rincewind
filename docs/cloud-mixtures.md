@@ -80,6 +80,14 @@ For `capture_nei>0`, the [time-dependent ion calculation](parcel-cooling.md#retu
 
 There is no universal width. `MixingRatios.lognormal(sigma, groups)` bins the ratio $w/c$ with standard deviation `sigma` of its natural log. Weighted by cold mass the mean ratio is one. The mean log ratio is $-\sigma^2/2$ for the cold supply and $+\sigma^2/2$ for the wind. Compare one blend and several widths. Double `groups` at fixed width to check the quadrature, especially if some paths stall. Increasing the number of mixtures costs more cooling integrals but adds no advected columns.
 
+A small fraction of the mass can supply most of the X-rays. To resolve those rare mixtures, try
+
+~~~python
+ratios = rh.MixingRatios.lognormal(sigma=1.3, groups=16, stretch=1.5)
+~~~
+
+The physical distribution stays fixed. With $n$ groups, the internal boundaries in $\ln(w/c)$ are $\sigma\,s\,\Phi^{-1}(i/n)$ for $0<i<n$. Here $\Phi$ is the standard normal cumulative distribution and $s$ is `stretch` (default 1). Both donor masses are integrated over each bin, including the tails to infinity. Increasing $s$ improves sampling of extreme ratios at the expense of resolution near the center. Check the line powers as well as the mass rates when refining. Values of $s$ must be positive and finite. The constructor rejects bins too small to represent in double precision.
+
 A useful diagnostic is the wind fraction $F_w=\sum w_i$ in paths with positive inverse cooling time, and the corresponding cloud fraction $F_c=\sum c_i$. Write $S$ for the capture area, $A$ for the projected head area, $v_t$ for the cloud-scale stirring speed and $\chi=\rho_c/\rho_h$. The law caps the influx speed at the diffuse sound speed $c_h$. When some paths stall and $v_t>0$, this bounds the instantaneous ratio of gross transfers by
 
 $$
