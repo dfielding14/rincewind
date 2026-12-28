@@ -398,6 +398,9 @@ class CloudTail:
         slow = jnp.sqrt(v*core*cool)
         cs2 = GAMMA*s.pressure/s.rho
         speed = jnp.minimum(jnp.sqrt(cs2), jnp.minimum(slow, jnp.sqrt(v*slow)))
+        if getattr(s, "capture_limit", None) is not None:
+            scale = jnp.where(s.f_cool > 0., s.f_cool, 1.)
+            speed = jnp.minimum(speed, s.capture_limit/scale)
         wind = jnp.maximum(jnp.abs(s.slip), v)
         norm = wind+s.chi*core*cool
         escaped = wind/jnp.where(norm > 0., norm, 1.)

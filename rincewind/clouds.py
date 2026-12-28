@@ -397,6 +397,8 @@ class Local(NamedTuple):
     cold_sigma: jax.Array | None = None
     hot_mass: jax.Array | None = None
     f_cool: float | None = None
+    capture_limit: jax.Array | None = None  # flux per area / ambient density
+    layer_drive: jax.Array | None = None    # fraction of interface heat in motions
 
 
 def sphere_measure(C):
@@ -543,7 +545,8 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     if fields is None and supply_rate is None:
         return s
     supplied = {} if fields is None else fields(s)
-    allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold", "inv_capture", "release"}
+    allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold",
+               "inv_capture", "release", "capture_limit", "layer_drive"}
     if set(supplied) - allowed:
         raise ValueError(f"Cloud fields must supply one or more of {sorted(allowed)}")
     checked = {}

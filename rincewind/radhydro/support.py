@@ -11,7 +11,7 @@ from .. import clouds, cloud_ratios, shear
 from ..cooling_bounds import cooling_times
 from ..cloud_laws import tail_encounters
 from ..physics import GAMMA
-from . import capture, events, interface, matter, response
+from . import capture, events, interface, line_cooling, matter, response
 
 G = 6.6743e-8   # Newtonian constant of gravitation [cm³ g⁻¹ s⁻²]
 
@@ -67,7 +67,7 @@ def _cooling_curve(p, opt, s, stream, cell, path):
     s, blend = _donors(cfg, s, stream, cell, path)
     if cfg.layer_support:
         # Compare to an isobaric parcel without the front's extra support.
-        opt = replace(opt, medium=replace(cfg, layer_support=0.))
+        opt = replace(opt, medium=replace(cfg, layer_support=0., shear_drive=None))
     _, ok, total, last, E, rate, _, _, abundance = capture._mixture(p, opt, s, blend)
     upper = rate
     if cfg.capture_lines:
@@ -79,16 +79,17 @@ def _cooling_curve(p, opt, s, stream, cell, path):
     return ok, total-stored, total, goal, theta, E, pressure*rate, pressure*upper
 
 
-def _conditions(wind, state, cell, stream, path):
+def _conditions(wind, state, cell, stream, path, *, driven=False):
     opt, p = wind.options, wind.inputs
     cfg = opt.medium
-    if cfg is None or p.medium.capture is None or p.curve is not None:
+    if cfg is None or p.medium.capture is None or (p.curve is not None and not driven):
         raise ValueError("Use a per-ion equilibrium capture path")
-    s, _ = cloud_rates(wind, state)
+    s, rate = cloud_rates(wind, state)
     n = getattr(cfg.clouds.law, "n_paths", 1)
     if not (0 <= stream < s.M.shape[0] and 0 <= cell < s.M.shape[1] and 0 <= path < n):
         raise IndexError("Cloud stream, cell or path is out of range")
-    return p, opt, s, stream, cell, path
+    args = p, opt, s, stream, cell, path
+    return (args, rate) if driven else args
 
 
 def capture_times(wind, state, cell, *, stream=0, path=0):
@@ -117,17 +118,23 @@ def capture_times(wind, state, cell, *, stream=0, path=0):
     return times
 
 
-@partial(jax.jit, static_argnames="opt")
-def _shear_curve(p, opt, s, stream, cell, path, composition):
+@partial(jax.jit, static_argnames=("opt", "driven"))
+def _shear_curve(p, opt, s, stream, cell, path, composition, *, driven=False):
     cfg = opt.medium
+    if cfg.shear_drive is not None:
+        opt = replace(opt, medium=replace(cfg, shear_drive=None))
     s, blend = _donors(cfg, s, stream, cell, path)
     fixed = blend if composition is None else blend._replace(hot=composition)
-    _, ok, _, cold, h, _, _, loss, z = capture._mixture(p, opt, s, fixed)
+    _, ok, _, cold, h, _, electrons, loss, z = capture._mixture(p, opt, s, fixed)
     grid = p.medium.capture
     theta = capture.thermal(grid, opt.mode, h, z)
     density = blend.pressure / capture.front_theta(cfg, s, blend, theta)
     hot, slip = capture.incident(p, opt, s, blend)
-    return ok, cold, hot, slip, h, density, loss * density**2, grid.logT
+    curve = ok, cold, hot, slip, h, density, loss * density**2, grid.logT
+    if driven:
+        variance, ratio = capture.background(cfg, s, blend)
+        return curve, variance, blend.pressure*ratio, electrons, z
+    return curve
 
 
 def _layer_inputs(wind, state, cell, stream, path, composition, exponent, to_cloud):
@@ -135,6 +142,8 @@ def _layer_inputs(wind, state, cell, stream, path, composition, exponent, to_clo
         raise ValueError("The wind contribution to the composition must lie in [0, 1]")
     args = _conditions(wind, state, cell, stream, path)
     model = wind.options.medium
+    if model.shear_drive is not None:
+        raise ValueError("Use driven_layer for an interface with shear-generated pressure")
     if model.molecular is not None:
         raise ValueError("The equilibrium shear layer requires atomic donors")
     ok, cold, hot, slip, h, rho, power, logT = jax.device_get(_shear_curve(*args, composition))
@@ -180,6 +189,67 @@ def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0.,
                                              exponent, to_cloud)
     profiles = shear.layers(h, rho, power, refine=refine, stability=stability, **gas)
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
+
+
+def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
+    """Resolve the steady ShearDrive layer for one cloud surface [cgs].
+
+    Hold the incident abundance blend fixed. Reevaluate line quenching
+    at the lower gas density throughout the layer. Return a Profile so
+    the caller can check dissipation, stress, material and depth. The
+    diagnostic leaves the state unchanged. See docs/shear-drive.md.
+    """
+    from .. import shear_pressure
+
+    model = wind.options.medium
+    if model is None or model.shear_drive is None:
+        raise ValueError("Choose a wind with ShearDrive")
+    args, rate = _conditions(wind, state, cell, stream, 0, driven=True)
+    local = args[2]
+    point = stream, cell
+    if rate.grow[point] <= 0.:
+        raise ValueError("Select a cloud with positive uptake")
+    data = jax.device_get(_shear_curve(*args, None, driven=True))
+    curve, variance, pressure, electrons, z = data
+    ok, cold, hot, slip, h, rho, power, logT = curve
+    if not ok:
+        raise ValueError("Select an active cloud inside the temperature table")
+    lines = wind.inputs.medium.capture.lines
+    cooling = None
+    if lines is not None:
+        cooling = line_cooling.variable_density(lines, h, rho, power, electrons, z)
+
+    phases = wind.phases(state)
+    area = phases.get("capture_area", phases["interface_area"])[point]
+    uptake = float(rate.grow[point])
+    flux = float(uptake/area)
+    profile = shear_pressure.layer(
+        h, rho, power, cold=cold, hot=hot, slip=slip, pressure=pressure,
+        variance=variance, mass_flux=flux,
+        strength=float(local.layer_drive[point]), to_cloud=model.skin_heat,
+        cooling=cooling, branch=branch, tol=tol, refine=refine)
+    T = 10.**np.interp(profile.gas_enthalpy, h, logT)
+    layer = replace(profile.layer, temperature=T)
+    marker = float(cloud_ratios.blends(local, model.clouds).hot[point])
+    wind_fraction = marker+(1.-marker)*layer.fraction
+    head = float(local.radius[point]*jnp.cbrt(local.retained[point]))
+    captured = layer.mass @ wind_fraction
+    resident = layer.mass @ (1.-wind_fraction)
+    # If stirring alone carries the imposed heat, bound the fluctuations
+    # of gas enthalpy at the cloud by the normal velocity dispersion.
+    gas_heat = model.skin_heat*(1.-float(local.layer_drive[point]))*layer.available
+    surface_rms = flux*gas_heat/(profile.density[0]*np.sqrt(variance)*cold)
+    checks = dict(
+        time_ratio=layer.time*float(local.inv_capture[point]),
+        width_over_radius=flux*layer.volume.sum()/head,
+        cloud_fraction=uptake*resident/float(local.M[point]),
+        diffuse_fraction=uptake*captured/float(state.U[cell, 0]),
+        volume_fraction=uptake*layer.volume.sum()/float(local.volume[cell]),
+        fill_time=captured, marker=marker,
+        correlation=np.max(profile.covariance/profile.variance),
+        surface_rms=surface_rms, dissipation_min=np.min(profile.dissipation)/layer.available,
+        power_deficit=profile.dy @ np.maximum(-profile.dissipation, 0.)/layer.available)
+    return replace(profile, layer=layer, checks=checks)
 
 
 def _binding(mass, radius):

@@ -71,6 +71,7 @@ The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and ad
 | Significant cloud volume | Compare a dilute wind to [volume displacement](displacement.md). Use fixed streams or sectional bins. Displacement requires isotropic pressure, instantaneous pressure balance and heat transport without flux memory. It excludes selective capture. |
 | `molecular=Molecular(...)` | Follow [H₂ in the wind](molecular-wind.md). Resolve the cloud skin and count the photons used for dissociation. [CO chemistry](carbon.md) is a separate calculation on gas trajectories. |
 | `capture_nei=.04` | [Evolve charge states during capture](parcel-cooling.md#returning-the-cooled-ions). Use a growing tail with full slip heating. Compare to a separate run for molecular gas or surface charge exchange. |
+| `shear_drive=ShearDrive()` | [Limit cloud growth by the pressure and momentum of the mixing gas](shear-drive.md). Use a thin atomic front with motions in both phases. Check the material requirement and time to form the layer. |
 
 Each line counts a different part of the flow. For instance, charge exchange can generate an oxygen photon while the oxygen nucleus stays in the hot wind. Condensation can move that nucleus into a cloud. A larger line luminosity by itself does not measure a larger mass transfer. Check both `wind.transfers(state)` and `wind.residuals(state)`.
 

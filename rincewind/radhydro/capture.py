@@ -237,16 +237,14 @@ def eddy_heat(model, s):
     return .5*model.capture_eddy_heat*work*s.sigma**2
 
 
-def front_theta(model, s, blend, theta):
-    """Patch thermal pressure divided by density along a supported front.
+def background(model, s, blend):
+    """Common velocity variance and total to thermal pressure ratio.
 
     Try a common 1D velocity variance u² at both edges, such that
     P_c + rho_c u² = P_h + rho_h u². Limit it to the motions present
     in both donors. The same specific turbulent enthalpy is then
     present on both sides and cancels in the heat flux.
     """
-    if not model.layer_support:
-        return theta
     pressure = blend.pressure
     hot = s.pressure/s.rho + .5*(1.-blend.speed_ratio**2)*s.slip**2/CP
     contrast = s.cold_pressure/s.temperature - pressure/hot
@@ -254,7 +252,24 @@ def front_theta(model, s, blend, theta):
     available = jnp.minimum(s.cold_sigma**2, (s.confining-s.pressure)/s.rho)
     u2 = jnp.where(contrast > 0., jnp.maximum(0., jnp.minimum(match, available)), 0.)
     u2 *= model.layer_support
-    return (theta+u2[..., None])/(1.+(u2/hot)[..., None])
+    return u2, 1.+u2/hot
+
+
+def front_theta(model, s, blend, theta):
+    """Patch thermal pressure divided by density at the common variance."""
+    if not model.layer_support:
+        return theta
+    u2, ratio = background(model, s, blend)
+    return (theta+u2[..., None])/ratio[..., None]
+
+
+def _driven(p, opt, s, blend, cold, h):
+    """In the radiating zone Y is small and total enthalpy rises by dh/(1-g)."""
+    variance, ratio = background(opt.medium, s, blend)
+    hot, slip = incident(p, opt, s, blend)
+    g = opt.medium.shear_drive.fraction(cold, hot, slip, variance)
+    excess = jnp.maximum(0., h-cold[..., None])
+    return g, (g/((1.-g)*CP*ratio))[..., None]*excess
 
 
 def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceiling=False):
@@ -300,6 +315,14 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceil
     if opt.mode == "nei":
         energy += sum_elements(grid.binding)
     theta = front_theta(model, s, blend, theta)
+    i, w = charge.interval(grid.logT, T)
+    if abundance is None:
+        last = (1.-w)*energy[i]+w*energy[i+1]
+    else:
+        e = jnp.take_along_axis(energy, jnp.stack((i, i+1), -1), axis=-1)
+        last = (1.-w)*e[..., 0]+w*e[..., 1]
+    if model.shear_drive is not None:
+        theta += _driven(p, opt, s, blend, last, energy)[1]
     electrons = sum_elements(grid.electrons)
     # H and He share one multiplier per gram. Neutral excitation counts
     # both the target atom and its H or He collision partner.
@@ -317,12 +340,6 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceil
     if p.curve is not None:
         loss = net.nuclei[0]**2*jnp.interp(grid.logT, *p.curve, left=0.)
     # Specific radiated power is rho * loss = P * loss / theta.
-    i, w = charge.interval(grid.logT, T)
-    if abundance is None:
-        last = (1.-w)*energy[i]+w*energy[i+1]
-    else:
-        e = jnp.take_along_axis(energy, jnp.stack((i, i+1), -1), axis=-1)
-        last = (1.-w)*e[..., 0]+w*e[..., 1]
     supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
     supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
     supply = net.nuclei[0]*H/theta if sputtering else abundance
@@ -362,9 +379,17 @@ def _front(p, opt, s, blend, path_data):
     if p.curve is not None:
         active &= jnp.log10(T) >= p.curve[0][0]-1.e-12
     theta = thermal(p.medium.capture, opt.mode, h, z)
-    rho = blend.pressure[..., None]/front_theta(opt.medium, s, blend, theta)
+    theta = front_theta(opt.medium, s, blend, theta)
+    rho = blend.pressure[..., None]/theta
+    g = None
+    if opt.medium.shear_drive is not None:
+        g, extra = _driven(p, opt, s, blend, cold, h)
+        # Keep the wind density unchanged. Inside the bright layer,
+        # correct the volume emissivity and the enthalpy interval.
+        loss = loss*(theta/(theta+extra))**2/(1.-g[..., None])
     return cooling_front.tabulated(h, rho, loss*rho**2, cold, jnp.where(active, hot, cold),
-                                   slip, opt.medium.clouds.law.thin_front, opt.medium.skin_heat)
+                                   slip, opt.medium.clouds.law.thin_front, opt.medium.skin_heat,
+                                   drive=g)
 
 
 def fields(p, opt, s, *, hot_fraction=None):
@@ -382,6 +407,16 @@ def _fields(p, opt, s, blend, hot_fraction=None):
     path_data = _mixture(p, opt, s, blend, hot_fraction=hot_fraction)
     if getattr(law, "thin_front", None) is not None:
         inverse, _ = _front(p, opt, s, blend, path_data)
+        drive = opt.medium.shear_drive
+        if drive is not None:
+            cold = path_data[3]
+            hot, slip = incident(p, opt, s, blend)
+            variance, ratio = background(opt.medium, s, blend)
+            radius = s.radius*jnp.cbrt(s.retained)
+            flux = drive.flux(blend.pressure*ratio, variance, cold, hot, slip,
+                              blend.hot, radius, inverse)
+            return dict(inv_capture=inverse, capture_limit=flux/s.rho,
+                        layer_drive=drive.fraction(cold, hot, slip, variance))
         return dict(inv_capture=inverse)
     T, supported, first, last, energy, rate = path_data[:6]
     escape = None

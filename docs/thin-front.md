@@ -6,6 +6,10 @@ A parcel cooling at constant pressure releases the same energy per unit decrease
 
 Try both hypotheses on the same wind. `CloudTail()` uses a parcel. **`CloudTail(thin_front=1.)`** approximates an interface with most of its radiative loss concentrated near its cold edge. You can also use `thin_front` with [`StirredTail`](inward-mixing.md). This experimental option leaves the default Fielding & Bryan law and the transport of heat across resolved cells unchanged.
 
+The wind need not be able to remove tangential momentum at the rate
+suggested by cooling alone. To test the available stress and the size
+of the layer, see [uptake limited by stirring](shear-drive.md).
+
 ## Change one cloud law
 
 ~~~python

@@ -31,6 +31,7 @@ class Profile:
     tracer_min: np.ndarray     # minimum wind label at the cloud
     dissipation: np.ndarray    # signed specific energy per unit Y
     dy: np.ndarray             # quadrature weights in Y
+    checks: dict | None = None  # local budgets when taken from a wind
 
     @property
     def random_pressure(self):

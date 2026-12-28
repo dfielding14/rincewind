@@ -20,6 +20,7 @@ from ..radiation.atoms import K_B
 from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
                interface_cx as cx, interior, matter, occupied, pairing, response, trapping)
 from .stress import WakeStress
+from .shear_drive import ShearDrive
 from .stripped import Budget, StrippedGas
 from .families import FamilyBreakup
 
@@ -36,6 +37,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     On a thin cooling front, layer_support sets the fraction of common
     turbulent pressure used to connect the wind and cloud densities.
+    shear_drive adds shear-generated pressure and limits the mass flux
+    to what the motions can transport within the layer's finite width.
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
     capture_dust erodes solids in both donors of parcels that cool and
@@ -99,6 +102,7 @@ class Medium:
     source_fraction: float = 0.   # implicit injection heat if > 0
     skin_heat: float = 0.
     layer_support: float = field(default=0., kw_only=True)
+    shear_drive: ShearDrive | None = field(default=None, kw_only=True)
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
@@ -242,6 +246,13 @@ class Medium:
             raise ValueError("Choose layer_support in [0, 1]")
         if self.layer_support and (not thin or self.internal is None or self.turbulence is None):
             raise ValueError("layer_support needs a thin front and turbulence in both phases")
+        if self.shear_drive is not None:
+            if not isinstance(self.shear_drive, ShearDrive) or not self.layer_support:
+                raise ValueError("Set shear_drive=ShearDrive() and enable layer_support")
+            if not isinstance(law, CloudTail) or law.thin_front != 1. or law.n_paths != 1:
+                raise ValueError("ShearDrive needs a single CloudTail path with thin_front=1")
+            if self.stripped is not None or self.internal.capture or self.capture_eddy_heat:
+                raise ValueError("ShearDrive excludes stripping streams and other capture heating")
         if isinstance(law, CloudTail) and law.stretch and law.dispersal and self.internal is None:
             raise ValueError("CloudTail dispersal requires internal cloud turbulence")
         if isinstance(law, CloudTail) and law.postshock and self.slip_heat != 1.:

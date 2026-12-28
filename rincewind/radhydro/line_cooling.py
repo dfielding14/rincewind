@@ -84,13 +84,8 @@ def prepare(net, grid):
     return grid, Lines(H, net.element[lines.index], coeff)
 
 
-def emission(lines, pressure, theta, electrons, abundance=None, *, ceiling=False):
-    """Replacement power per ρ² [erg cm³/g²/s] along each parcel's path.
-
-    Supply thermal pressure [erg/cm³], P/ρ and electrons per gram at each
-    temperature. Abundances are gas fractions relative to the input mixture.
-    With ceiling=True, bound each line over all lower gas pressures.
-    """
+def _terms(lines, pressure, theta, electrons, abundance):
+    """H density and coefficients of the density-dependent loss per ρ²."""
     k = lines.coefficients.shape[-1]
     H = 1. if abundance is None else abundance[..., 0, None, None]
     hydrogen = H*lines.hydrogen
@@ -104,6 +99,19 @@ def emission(lines, pressure, theta, electrons, abundance=None, *, ceiling=False
 
     a, b = coefficients(lines.coefficients[:5])
     c, d = coefficients(lines.coefficients[5:])
+    weight = 1. if abundance is None else H*abundance[..., lines.element, None]
+    return n, a, b, c, d, weight
+
+
+def emission(lines, pressure, theta, electrons, abundance=None, *, ceiling=False):
+    """Replacement power per ρ² [erg cm³/g²/s] along each parcel's path.
+
+    Supply thermal pressure [erg/cm³], P/ρ and electrons per gram at each
+    temperature. Abundances are gas fractions relative to the input mixture.
+    With ceiling=True, bound each line over all lower gas pressures.
+    """
+    k = lines.coefficients.shape[-1]
+    n, a, b, c, d, weight = _terms(lines, pressure, theta, electrons, abundance)
 
     def evaluate(y):
         return (a+y*b)/(1.+y*(c+y*d))
@@ -117,7 +125,39 @@ def emission(lines, pressure, theta, electrons, abundance=None, *, ceiling=False
         peak = jnp.minimum(n, delta/jnp.where(root > 0., root, 1.))
         power = jnp.maximum(power, jnp.maximum(a, evaluate(peak)))
     if abundance is not None:
-        power *= H*abundance[..., lines.element, None]
+        power *= weight
     total = power.sum(-2)
     hot = jnp.zeros((*total.shape[:-1], theta.shape[-1]-k))
     return jnp.concatenate((total, hot), -1)
+
+
+def variable_density(lines, enthalpy, rho, power, electrons, abundance=None):
+    """Return a volumetric cooling function for one steady layer (NumPy).
+
+    At each enthalpy knot, reevaluate collisional quenching at the given
+    fraction of the reference density. Interpolate the resulting powers.
+    """
+    k = lines.coefficients.shape[-1]
+    terms = _terms(lines, 1., 1./rho, electrons, abundance)
+    n, a, b, c, d, weight = map(np.asarray, terms)
+    scale = weight*rho[:k]**2
+    # Last column is zero for temperatures above the line table.
+    a, b, c, d = (np.pad(x, ((0, 0), (0, 1)))
+                  for x in (a*scale, b*n*scale, c*n, d*n*n))
+    other = power.copy()
+    other[:k] -= ((a+b)/(1.+c+d)).sum(0)[:k]
+    other = np.maximum(0., other)
+
+    def cooling(h, density):
+        i = np.searchsorted(enthalpy, h).clip(1, len(enthalpy)-1)
+        t = (h-enthalpy[i-1])/(enthalpy[i]-enthalpy[i-1])
+        x = density/((1.-t)*rho[i-1]+t*rho[i])
+
+        def at(index):
+            j = np.minimum(k, index)
+            line = (a[:, j]+x*b[:, j])/(1.+x*(c[:, j]+x*d[:, j]))
+            return other[index]+line.sum(axis=0)
+
+        return x**2*((1.-t)*at(i-1)+t*at(i))
+
+    return cooling

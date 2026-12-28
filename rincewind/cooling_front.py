@@ -36,7 +36,8 @@ def rate(cold, hot, slip, pressure, cooling, exponent=1.):
     return jnp.where(supported, 2.*integral/jnp.where(drop > 0., drop, 1.)**2, 0.)
 
 
-def tabulated(h, density, loss, cold, hot, slip, exponent=1., to_cloud=0.):
+def tabulated(h, density, loss, cold, hot, slip, exponent=1., to_cloud=0.,
+              *, drive=None):
     """Inverse front time and fractions of its light at each enthalpy knot.
 
     Supply loss per volume, including any density dependence. Take
@@ -45,6 +46,8 @@ def tabulated(h, density, loss, cold, hot, slip, exponent=1., to_cloud=0.):
     The last axis of each table spans the cooling curve. A fraction
     to_cloud in [0, 1) of the incident heat crosses the cold edge.
     Normalize photon yields to the energy actually radiated.
+    For a driven front, supply the pressure strength and correct loss
+    for the density and enthalpy changes in the bright layer.
     """
     h, density, loss = jnp.broadcast_arrays(h, density, loss)
     a, b = h[..., :-1], h[..., 1:]
@@ -70,6 +73,20 @@ def tabulated(h, density, loss, cold, hot, slip, exponent=1., to_cloud=0.):
     # Heat flux squared increases by dI. Take small differences of
     # roots as ratios, even if most heat reaches the cloud.
     cumulative = jnp.cumsum(dI, axis=-1)
+    if drive is not None:
+        # The layer must cross every enthalpy knot. Otherwise shear
+        # heating turns it back before it reaches the radiating gas.
+        thermal = 1.-jnp.asarray(drive)
+        rise = jnp.clip((b-low)/thermal[..., None], 0., high-low)
+        slip2 = jnp.asarray(slip)**2
+        barrier = slip2[..., None]*rise - .5*(to_cloud*drop[..., None])**2
+        rate = cumulative/jnp.where(barrier > 0., barrier, 1.)
+        inv_time = jnp.minimum(inv_time, jnp.min(jnp.where(barrier > 0., rate, jnp.inf), -1))
+        # At an insulated surface the limiting ratio is a derivative.
+        surface = jnp.sum(jnp.where((a <= low) & (low < b), (1.-u)*left+u*right, 0.), -1)
+        bound = thermal*surface/jnp.where(slip2 > 0., slip2, 1.)
+        insulated = (to_cloud == 0.) & (slip2 > 0.)
+        inv_time = jnp.where(insulated, jnp.minimum(inv_time, bound), inv_time)
     base = (to_cloud**2/span)*cumulative[..., -1:]
     end = jnp.sqrt(cumulative+base)
     zero = jnp.zeros_like(end[..., :1])
