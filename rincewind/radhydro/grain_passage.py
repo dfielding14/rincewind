@@ -93,16 +93,19 @@ def _sample(supplied, remaining, ratio, cycles, hot_mass):
     return supplied*bound*common
 
 
-def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *, duration, hot_mass):
+def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
+          duration, hot_mass, slip, protected):
     """Process the surviving mixed parcel, separately by donor and layer."""
     m, net, cfg = p.medium.grains, p.plasma, opt.medium
     ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
-    shift = _returned(p, opt, s, cost/(1.+ratio))
+    if cfg.internal is not None and cfg.internal.capture:
+        cost = cost-cfg.internal.capture_work(s, slip, 1.)
+    shift = _returned(p, opt, s, (1.-cfg.skin_heat)*cost/(1.+ratio))
     sampled = _sample(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
     requested = ratio*sampled
     fraction = requested/jnp.where(remaining > 0., remaining, 1.)
     cycled = jnp.minimum(requested, remaining)
-    untouched = (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
+    untouched = protected + (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
     before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))
     # The last layer field holds gas enthalpy. Preserve it. Only change
     # the grain sizes and place the sputtered nuclei in neutral stages.
