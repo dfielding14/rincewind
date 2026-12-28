@@ -64,6 +64,49 @@ corresponding power appears in `converted`. For example, collisional
 mixing followed by a [two-photon decay](https://arxiv.org/html/2409.19288v2#S2.SS4)
 produces other light.
 
+## Would the same cloud be visible at 21 cm?
+
+Consider a uniform sphere with a supplied hydrogen spin temperature
+$T_s$ and negligible radio background. A [21 cm measurement](https://arxiv.org/pdf/1807.11497#page=2)
+interpreted as optically thin can underestimate its atomic mass.
+The ratio of inferred to true mass is the ordinary [sphere escape
+probability](radiation-clouds.md) averaged over the intrinsic line
+profile. For a radial column $N$ and Doppler width $b$ in km/s, the
+radial line depth at velocity $v=bx$ is
+
+$$
+\tau_{21}(x)=\frac{N\exp(-x^2)}{1.823\times10^{18}\,T_s\,b\sqrt{\pi}} .
+$$
+
+Compare two cloud sizes at fixed density, dust abundance and internal
+velocity dispersion. Gauss–Hermite weights integrate the Gaussian
+profile. The 21 cm helper takes a **diameter** depth.
+
+```python
+import numpy as np
+from rincewind.radiation.atoms import K_B, M_H
+from rincewind.radiation.clouds import sphere_shielding
+from rincewind.radiation.lyman import sphere
+
+T, T_spin, sigma = 210., 210., 3.5e5   # K, K, cm/s
+b = np.sqrt(2 * (K_B * T / M_H + sigma**2)) / 1.e5
+x, w = np.polynomial.hermite.hermgauss(48)
+for size in (1., .1):
+    N = 8.8e21 * size
+    tau = N * np.exp(-x**2) / (1.823e18 * T_spin * b * np.sqrt(np.pi))
+    visible = w @ sphere_shielding(2 * tau) / np.sqrt(np.pi)
+    light = sphere(N, T, 6. * size, dispersion=sigma)
+    print(size, visible, light.absorbed.sum())
+```
+
+At one-tenth the radius, the inferred mass fraction rises from about
+41% to 88%. The smaller sphere still absorbs about 90% of its own Lyα.
+At fixed total mass, splitting each cloud into 1,000 such spheres
+multiplies their total cross section by ten. Foreground gas, overlap
+between spheres and the radio background can further reduce the signal.
+Relative motion between clouds broadens the observed line without
+reducing the optical depth within any one cloud.
+
 ## Which photons escape?
 
 The returned `spectrum` gives escaping probabilities per bin of
