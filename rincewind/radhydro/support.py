@@ -163,7 +163,7 @@ def shear_limits(wind, state, cell, *, stream=0, path=0, composition=0.,
 
 
 def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0.,
-                 exponent=None, to_cloud=None, refine=0):
+                 exponent=None, to_cloud=None, refine=0, stability=False):
     """Steady CIE profiles [cgs] at the pressure of one cloud encounter.
 
     Hold elemental abundances fixed at a blend of the cloud (composition=0)
@@ -172,12 +172,13 @@ def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0.,
     Set to_cloud to the fraction of incident power that heats the cloud
     without first being radiated. By default use the thin front's exponent
     and skin_heat, or 1 and 0 for a parcel. Ignore external radiation
-    and eddy heating. Set refine > 0 before tracking rapid reactions. This
-    diagnostic leaves the simulated exchange unchanged. See docs/shear-layers.md.
+    and eddy heating. Set refine > 0 before tracking rapid reactions.
+    With stability=True, test for growing modes at fixed uptake.
+    These diagnostics leave the wind unchanged. See docs/shear-layers.md.
     """
     h, rho, power, logT, gas = _layer_inputs(wind, state, cell, stream, path, composition,
                                              exponent, to_cloud)
-    profiles = shear.layers(h, rho, power, refine=refine, **gas)
+    profiles = shear.layers(h, rho, power, refine=refine, stability=stability, **gas)
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 

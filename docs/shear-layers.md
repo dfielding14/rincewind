@@ -129,6 +129,8 @@ Use the same `to_cloud` in the [fast tests of material supply](layer-limits.md).
 
 ## Can a temperature disturbance grow?
 
+The simple sign test here applies to `to_cloud=0.` only. When heat flows into the cloud, use the [mode count and surface response](layer-stability.md) with `stability=True`. Even a temperature reversal can occur in a stable layer.
+
 If $1-2k+r<0$, the temperature has passed through a maximum. **That layer has a growing thermal mode if the cloud maintains its temperature and wind capture rate.** This result is for the isobaric model above. Compare the growth time with the cloud age. The sign alone gives no estimate of the rate. An insulated cloud whose temperature can change has a different response.
 
 To see why, use $e=(h-h_c)/A$, $C=\rho g/\rho_h$ and $R=\tau g\mathcal L/(\rho_h A)$. Hold the thermal pressure, $D_0$, the slip and the two reservoir temperatures fixed. With mass per area $m$ increasing toward the wind, the inward diffusive flux of wind material in units of $j$ is $Q=\rho^2 D\,\partial_m Y/j$. On the steady solution $Q=1-Y$ and $e''+2k=R(e)$, where primes denote derivatives in $Y$.
