@@ -68,6 +68,56 @@ class ShearDriveTest(unittest.TestCase):
         assert_allclose(good["time_ratio"], 1., rtol=.02)
         self.assertLess(good["cloud_fraction"], .2)
         self.assertLess(good["width_over_radius"], .51)
+        lower = rh.driven_limits(w, start, 0)
+        relaxed = rh.driven_limits(w, start, 0, strength=(0., 1.))
+        for name, value in lower.items():
+            self.assertGreater(value, 0.)
+            self.assertLessEqual(relaxed[name], value*(1.+1.e-10))
+            self.assertLessEqual(value, good[name])
+
+    def test_uniform_loss_inventory_is_exact(self):
+        from rincewind._driven_limits import budgets
+
+        h, rho = np.array([1., 20.]), np.ones(2)*3.
+        options = dict(cold=1., hot=2., pressure=1., strength=(0., 0.),
+                       marker=.2, beta=.1, pivot=.2, refine=1)
+        for w in (0., 3., -3.):
+            V, C, W = budgets(h, rho, rho, rho*0., slip=w, **options)
+            assert_allclose(3.*V, .9*(1.+.5*w**2), rtol=1.e-12)
+            assert_allclose([C, W], [V*2.*.8, V*(1.+2.*.2)], rtol=1.e-12)
+        tiny = dict(options, pivot=1.e-20)
+        V, _, _ = budgets(h, rho, rho, rho*0., slip=0., **tiny)
+        assert_allclose(3.*V, .9, rtol=1.e-12)
+        with self.assertRaisesRegex(ValueError, "gap"):
+            budgets(h, rho, rho*0., rho*0., slip=0., **options)
+
+    def test_slow_cooling_near_the_cloud(self):
+        from rincewind._driven_limits import budgets
+
+        # e'' = t (epsilon + e), e(0) = e'(0) = 0, e(1) = 1.
+        eps = 1.e-6
+        h = np.array([1., 2.])
+        V, _, _ = budgets(h, np.ones(2), eps+(h-1.), np.zeros(2), cold=1., hot=2.,
+                          slip=0., pressure=1., strength=(0., 0.), marker=.01,
+                          beta=0., pivot=.01, refine=1)
+        exact = np.arccosh(1.+1./eps)**2
+        self.assertLessEqual(2.*V, exact)
+        self.assertGreater(2.*V, .95*exact)
+
+    def test_narrow_density_drop(self):
+        from rincewind._driven_limits import budgets
+
+        # Constant loss gives e=Y². A sharp drop after the third knot
+        # would give slightly more wind mass than the tabulated ramp.
+        x = 4.23e-16
+        h = np.array([0., x, x*(1.+1.e-8), 1.])
+        rho = np.array([1.e14, 1.e14, 1., 1.])
+        _, _, W = budgets(h, rho, np.ones(4), np.zeros(4), cold=0., hot=1.,
+                          slip=0., pressure=1., strength=(0., 0.), marker=0.,
+                          beta=0., pivot=.01, refine=1)
+        upper = 1./3. + (rho[0]-1.)*h[2]*(1.-2./3.*np.sqrt(h[2]))
+        self.assertLessEqual(W, upper)
+        assert_allclose(W, upper, rtol=1.e-8)
 
     def test_flux_fits_the_available_motions(self):
         # Sample entire layers with and without stored ionization energy.
@@ -126,8 +176,11 @@ class ShearDriveTest(unittest.TestCase):
                 return (f*rho)**2 * (.3+np.asarray(line))
 
             cool = line_cooling.variable_density(lines, h, rho, loss(1.), electron, abundance)
+            power, residual = line_cooling.quenching_bound(lines, rho, loss(1.), electron, abundance)
             points = np.linspace(1., 6., 11)
             for f in (1., .24, .004):
+                envelope = f**2*power+(1.-f**2)*residual
+                self.assertTrue(np.all(loss(f) <= envelope*(1.+1.e-14)))
                 assert_allclose(cool(points, f*np.interp(points, h, rho)),
                                 np.interp(points, h, loss(f)), rtol=1.e-13)
 

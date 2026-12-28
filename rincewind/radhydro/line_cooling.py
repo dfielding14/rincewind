@@ -131,6 +131,24 @@ def emission(lines, pressure, theta, electrons, abundance=None, *, ceiling=False
     return jnp.concatenate((total, hot), -1)
 
 
+def quenching_bound(lines, rho, power, electrons, abundance):
+    """Upper bound q² L + (1-q²) R on the loss at reduced density q rho."""
+    residual = np.zeros_like(power)
+    if lines is None:
+        return power, residual
+    k = lines.coefficients.shape[-1]
+    terms = _terms(lines, 1., 1./rho, electrons, abundance)
+    n, a, b, c, d, w = map(np.asarray, terms)
+    if any(np.any(x < 0.) for x in (n, a, b, c, d, w)):
+        raise ValueError("Quenching bound needs nonnegative rate coefficients")
+    v = n*(c+n*d)
+    light = rho[:k]**2*w*(a+n*b)/(1.+v)
+    reference = power.copy()
+    reference[:k] = np.maximum(reference[:k], light.sum(0))
+    residual[:k] = np.sum(light*v/(1.+v), axis=0)
+    return reference, residual
+
+
 def variable_density(lines, enthalpy, rho, power, electrons, abundance=None):
     """Return a volumetric cooling function for one steady layer (NumPy).
 

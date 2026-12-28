@@ -191,6 +191,64 @@ def shear_layers(wind, state, cell, *, stream=0, path=0, composition=0.,
     return tuple(replace(s, temperature=10.**np.interp(s.enthalpy, h, logT)) for s in profiles)
 
 
+def _driven(wind, state, cell, stream):
+    """Read the wind's offer to one supported surface and its loss table."""
+    model = wind.options.medium
+    if model is None or model.shear_drive is None:
+        raise ValueError("Choose a wind with ShearDrive")
+    args, rate = _conditions(wind, state, cell, stream, 0, driven=True)
+    local = args[2]
+    point = stream, cell
+    if rate.grow[point] <= 0.:
+        raise ValueError("Select a cloud with positive uptake")
+    data = jax.device_get(_shear_curve(*args, None, driven=True))
+    if not data[0][0]:
+        raise ValueError("Select an active cloud inside the temperature table")
+    phases = wind.phases(state)
+    area = phases.get("capture_area", phases["interface_area"])[point]
+    uptake = float(rate.grow[point])
+    flux = float(uptake/area)
+    marker = float(cloud_ratios.blends(local, model.clouds).hot[point])
+    return local, uptake, flux, marker, data
+
+
+def _inventory(state, local, point, uptake, flux, volume, resident, captured, time):
+    cell = point[1]
+    head = float(local.radius[point]*jnp.cbrt(local.retained[point]))
+    return dict(
+        time_ratio=time*float(local.inv_capture[point]),
+        width_over_radius=flux*volume/head,
+        cloud_fraction=uptake*resident/float(local.M[point]),
+        diffuse_fraction=uptake*captured/float(state.U[cell, 0]),
+        volume_fraction=uptake*volume/float(local.volume[cell]),
+        fill_time=captured)
+
+
+def driven_limits(wind, state, cell, *, stream=0, strength=None, pivot=.01, refine=1):
+    """Lower bounds on the six inventory checks in driven_layer.
+
+    No steady profile needs to be computed. Use the wind's pressure law
+    or allow its strength to vary with depth within 'strength=(lo, hi)'.
+    'pivot' selects a test enthalpy in units of incident energy.
+    See docs/shear-drive.md for assumptions and numerical checks.
+    """
+    from .._driven_limits import budgets
+
+    local, uptake, flux, marker, data = _driven(wind, state, cell, stream)
+    model, point = wind.options.medium, (stream, cell)
+    curve, _, pressure, electrons, z = data
+    _, cold, hot, slip, h, rho, power, _ = curve
+    lines = wind.inputs.medium.capture.lines
+    light, quench = line_cooling.quenching_bound(lines, rho, power, electrons, z)
+    g = float(local.layer_drive[point])
+    volume, resident, captured = budgets(
+        h, rho, light, quench, cold=cold, hot=hot, slip=slip, pressure=pressure,
+        strength=(g, g) if strength is None else strength, marker=marker, beta=model.skin_heat,
+        pivot=pivot, refine=refine)
+    time = 2.*volume*np.interp(hot, h, rho)
+    return _inventory(state, local, point, uptake, flux, volume, resident, captured, time)
+
+
 def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
     """Resolve the steady ShearDrive layer for one cloud surface [cgs].
 
@@ -201,28 +259,15 @@ def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
     """
     from .. import shear_pressure
 
-    model = wind.options.medium
-    if model is None or model.shear_drive is None:
-        raise ValueError("Choose a wind with ShearDrive")
-    args, rate = _conditions(wind, state, cell, stream, 0, driven=True)
-    local = args[2]
-    point = stream, cell
-    if rate.grow[point] <= 0.:
-        raise ValueError("Select a cloud with positive uptake")
-    data = jax.device_get(_shear_curve(*args, None, driven=True))
+    local, uptake, flux, marker, data = _driven(wind, state, cell, stream)
+    model, point = wind.options.medium, (stream, cell)
     curve, variance, pressure, electrons, z = data
-    ok, cold, hot, slip, h, rho, power, logT = curve
-    if not ok:
-        raise ValueError("Select an active cloud inside the temperature table")
+    _, cold, hot, slip, h, rho, power, logT = curve
     lines = wind.inputs.medium.capture.lines
     cooling = None
     if lines is not None:
         cooling = line_cooling.variable_density(lines, h, rho, power, electrons, z)
 
-    phases = wind.phases(state)
-    area = phases.get("capture_area", phases["interface_area"])[point]
-    uptake = float(rate.grow[point])
-    flux = float(uptake/area)
     profile = shear_pressure.layer(
         h, rho, power, cold=cold, hot=hot, slip=slip, pressure=pressure,
         variance=variance, mass_flux=flux,
@@ -230,22 +275,17 @@ def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
         cooling=cooling, branch=branch, tol=tol, refine=refine)
     T = 10.**np.interp(profile.gas_enthalpy, h, logT)
     layer = replace(profile.layer, temperature=T)
-    marker = float(cloud_ratios.blends(local, model.clouds).hot[point])
     wind_fraction = marker+(1.-marker)*layer.fraction
-    head = float(local.radius[point]*jnp.cbrt(local.retained[point]))
     captured = layer.mass @ wind_fraction
     resident = layer.mass @ (1.-wind_fraction)
     # If stirring alone carries the imposed heat, bound the fluctuations
     # of gas enthalpy at the cloud by the normal velocity dispersion.
     gas_heat = model.skin_heat*(1.-float(local.layer_drive[point]))*layer.available
     surface_rms = flux*gas_heat/(profile.density[0]*np.sqrt(variance)*cold)
-    checks = dict(
-        time_ratio=layer.time*float(local.inv_capture[point]),
-        width_over_radius=flux*layer.volume.sum()/head,
-        cloud_fraction=uptake*resident/float(local.M[point]),
-        diffuse_fraction=uptake*captured/float(state.U[cell, 0]),
-        volume_fraction=uptake*layer.volume.sum()/float(local.volume[cell]),
-        fill_time=captured, marker=marker,
+    checks = _inventory(state, local, point, uptake, flux, layer.volume.sum(),
+                        resident, captured, layer.time)
+    checks.update(
+        marker=marker,
         correlation=np.max(profile.covariance/profile.variance),
         surface_rms=surface_rms, dissipation_min=np.min(profile.dissipation)/layer.available,
         power_deficit=profile.dy @ np.maximum(-profile.dissipation, 0.)/layer.available)

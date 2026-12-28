@@ -67,6 +67,28 @@ Inspect the following entries of `p.checks`.
   to the cloud mean, if parcels alone carry the heat at its surface.
   Large values require a broad range of temperatures or other transport.
 
+## Could another solution form sooner?
+
+Inside the loop above, try
+
+~~~python
+    minimum = rh.driven_limits(wind, state, cell=0)
+    print(minimum["fill_time"]/3.15576e7)
+~~~
+
+Any such steady layer needs at least **28,100 yr** in the cooler case
+and **6,370 yr** in the warmer one. This rules out the cooler surface
+at 10,000 yr even if we missed a faster solution. The test assumes
+no prior supply and steady uptake. With a history, compare the required
+mass (time × current uptake) to the wind material still available.
+A developing surface can radiate before it is steady.
+
+The first six inventory checks above each have a [lower bound](layer-inventory.md).
+They apply to the tabulated equilibrium cooling law. Use
+`strength=(0., 1.)` to allow support to vary across the layer.
+Increase `refine` or vary `pivot` to tighten a loose bound.
+Small bounds alone do not establish that a steady layer can form.
+
 ## Where does the stirring power come from?
 
 The [steady pressure model](shear-pressure.md) assumes a plane surface,
