@@ -17,6 +17,8 @@ CP = GAMMA/(GAMMA-1.)
 class EntropyDrive:
     """Assume a constant turbulent share of isobaric heat exchange.
 
+    reversible_compression allows adiabatic amplification of the cold
+    edge dispersion. Check the work on resident gas with compression_work.
     Match both edge dispersions. Limit the shear correlation, estimated
     depth in head radii and normal ram pressure change relative to pressure.
     iterations controls the approximation to the supported isobar.
@@ -24,6 +26,7 @@ class EntropyDrive:
     volume the steady layers can use together. See docs/layer-budget.md.
     """
 
+    reversible_compression: bool = field(default=False, kw_only=True)
     correlation: float = .15
     width: float = .5
     ram: float = .03
@@ -31,6 +34,8 @@ class EntropyDrive:
     inventory: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        if not isinstance(self.reversible_compression, bool):
+            raise ValueError("reversible_compression must be a bool")
         if not 0. < self.correlation <= 1. or not 0. < self.ram <= 1.:
             raise ValueError("Choose correlation and ram in (0, 1]")
         if not isfinite(self.width) or self.width <= 0.:
@@ -64,14 +69,64 @@ def wind_variance(model, s):
     return model.layer_support*jnp.minimum(normal, available)
 
 
-def edges(model, s, blend):
-    """Total pressure and random motions already present on the two sides."""
+def _compressed(p, theta, variance, wind):
+    """Solve p = theta*y + variance*y^(5/3) for density ratio y >= 1."""
+    raised = p > (1.+1.e-12)*(theta+variance)
+    p = jnp.maximum(p, theta+variance)
+    # For a final random pressure fraction t, a*y=1-t and b*y=t^(3/5).
+    # Interpolate (a+b)*y in f, matching both values and slopes at
+    # f=0 and f=1. Apply Newton's method to the cube root of y.
+    a = theta/p
+    b = (variance/p)**.6
+    f = a/(a+b)
+    y = (1.+f*(1.-f)*(.4+.6*f))/(a+b)
+    S = variance*y**(2./3.)
+    for _ in range(3):
+        z = 1.+(p/y-theta-S)/(3.*theta+5.*S)
+        y, S = y*z**3, S*z**2
+    S = jnp.where(raised, S, variance)
+    allowed = ~raised | (S <= (1.+1.e-12)*wind)
+    return S, allowed, jnp.where(raised, p/(theta+S), 1.)
+
+
+def compression_work(p, theta, variance, wind):
+    """Test reversible compression of a resident cloud face.
+
+    p is total layer pressure divided by the original face density.
+    theta is face gas pressure per mass. variance and wind are the
+    one-dimensional face variance and its wind ceiling, all in erg/g.
+    Return the hypothetical compressed state even if allowed is false.
+    Work and energy are per compressed gram. The live wind does not pay
+    these formation costs. See docs/eddy-compression.md.
+    """
+    p, theta, variance, wind = map(jnp.asarray, (p, theta, variance, wind))
+    S, allowed, y = _compressed(p, theta, variance, wind)
+    logy = jnp.log(y)
+    stored = 1.5*variance*jnp.expm1((2./3.)*logy)
+    slow = theta*logy+stored
+    sweep = (y-1.)/y
+    piston = p*sweep
+    directed = .5*(p-theta-variance)*sweep
+    # Convexity in specific volume bounds the loss from below. Use
+    # this bound when the difference is small compared to its terms.
+    loss = jnp.maximum(theta*logy, piston-directed-stored)
+    return dict(ratio=y, variance=S, allowed=allowed, stored=stored, slow=slow,
+                piston=piston, directed=directed, loss=loss)
+
+
+def edges(model, s, blend, *, with_check=False):
+    """Total pressure and assigned edge variances, optionally with admissibility."""
     wind = wind_variance(model, s)
     shocked = s.pressure/s.rho + .5*(1.-blend.speed_ratio**2)*s.slip**2/CP
     pressure = blend.pressure*(1.+wind/shocked)
-    cloud = s.temperature*jnp.maximum(0., pressure/s.cold_pressure-1.)
-    cloud = jnp.minimum(cloud, jnp.minimum(s.face_variance, wind))
-    return pressure, cloud, wind
+    ratio = pressure/s.cold_pressure
+    room = s.temperature*jnp.maximum(0., ratio-1.)
+    donor, allowed = s.face_variance, True
+    if model.shear_drive.reversible_compression:
+        donor, allowed, _ = _compressed(ratio*s.temperature, s.temperature, donor, wind)
+    cloud = jnp.minimum(room, jnp.minimum(donor, wind))
+    edge = pressure, cloud, wind
+    return (edge, allowed) if with_check else edge
 
 
 def table(h, theta, cold, hot, pressure, cloud, wind, *, iterations=3, binding=True):
