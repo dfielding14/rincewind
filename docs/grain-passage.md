@@ -23,7 +23,7 @@ For a whole cloud with hot capture $G$, stripping $L$, and initial and final mas
 
 When `exchange_depth < 1`, the [surface transfer solver](../rincewind/cloud_skin.py) finds these amounts separately. It transports a label for the hot boundary and one for each original layer under the same mass fluxes. Only the captured boundary material and the surviving **original outer layer** can pass through the mixing region. The clock uses that layer's temperature and composition. Material transported outward from the interior joins the exposed reservoir on the next substep. Surviving grains and released gas go to the same layers as their donor.
 
-The capture clock assigns $r$ grams of resident gas per gram of hot gas, where
+In the default blend the capture clock assigns $r$ grams of resident gas per gram of hot gas, where
 
 $$
 r = \frac{f_\mathrm{mix}}{f_\mathrm{cool}}
@@ -32,7 +32,9 @@ $$
 
 Both temperatures in this ratio are thermal. Zero hot feed gives no erosion by capture. In `MixingParcel` the two feed rates determine this ratio. In `CloudTail`, the head loses material and the tail also collects it. **Applying the clock's trial composition to all the collected gas is an extra assumption.** The supply of resident gas from the head alone can be much lower.
 
-The operator samples grains in $G'$ and $r G'$, subject to two bounds. In one cooling time the sampled resident mass cannot exceed the surviving resident mass available to the layer, and the total sampled hot mass across all simultaneous passages cannot exceed the diffuse mass in that cell. If necessary, reduce both samples by the same factor, first per stream and then across the cell. Material outside these bounds transfers normally with no extra erosion.
+With a [shocked wind or several blends](cloud-mixtures.md), use $r_i=(1-x_i)/x_i$ for hot fraction $x_i$ in each returning blend. Its share of the captured wind, cooling time and radius decrement can all differ from those of the other blends.
+
+For a single blend the operator samples grains in $G'$ and $r G'$. Each sampled mass flux times its cooling time gives the mass in transit. Sum the resident mass in transit over all blends and limit it to the surviving resident mass available in each stream. Sum the hot mass in transit over all blends and streams and limit it to the diffuse mass in that cell. If necessary, reduce both donor samples by the same factor, first per stream and then across the cell. Material outside these bounds transfers normally with no extra erosion.
 
 The operator processes each donor and each layer separately before combining the survivors. The cycled cold mass is capped at the available amount. The wind retries the step if the requested fraction exceeds the cloud step limit. Over many steps, the same grains can participate repeatedly. Histories are mixed within each size bin. Use the [size grid](dust-evolution.md) for a population with a range of exposure times.
 
@@ -40,7 +42,7 @@ In the output of `wind.transfers(state)`, `dust_capture_processed` counts grain 
 
 ## What does a passage cost?
 
-Use the same initial specific energy, final kinetic temperature and cooling table as the [capture clock](../rincewind/radhydro/capture.py). The initial energy includes any configured `slip_heat` and, in NEI mode, the actual donor ionization energy. The interior of the path uses collisional ionization equilibrium (CIE) at fixed gas abundances and pressure. For material $j$ the radius decrement is
+By default use the same initial specific energy, kinetic temperature of the cold donor and cooling table as the [capture clock](../rincewind/radhydro/capture.py). The initial energy includes any configured `slip_heat` and `capture_eddy_heat`. In a wind with time-dependent ion populations it also includes the actual donor ionization energy. The interior of the path uses collisional ionization equilibrium (CIE) at fixed gas abundances and pressure. For material $j$ the radius decrement is
 
 $$
 \Delta a_j = \int_{h_c}^{h_m}\frac{n_{\rm H}\,Y_j(T)}{\mathcal L(h)}\,dh.
@@ -48,7 +50,9 @@ $$
 
 Here $h$ is specific enthalpy including any ionization contribution, $\mathcal L=-dh/dt$ is the positive cooling power per mass and $Y_j$ is the [default thermal erosion coefficient](dust-evolution.md) or the one selected in the mixture. If both rates scale with density, a completed passage is independent of pressure. The *probability* of completion still depends on pressure. Collisional de-excitation can break the cancellation.
 
-The carrier receives sputtered nuclei as neutral gas. Its mass, momentum, total energy and ionization potential are unchanged by this step. For a tail with `cooling_fraction` $p$, stop at $h_c+(1-p)(h_m-h_c)$, where the gas meets its capture criterion. Let $q$ be the thermal enthalpy and relative kinetic energy lost per gram of captured hot material, after reserving any stirring work and `skin_heat`. If the trajectory costs more, stop earlier at $h_m-q/(1+r)$. This excludes turbulent dropout and losses of escaping parcels. **Do not add the CIE energy drop to the radiated energy.**
+The carrier receives sputtered nuclei as neutral gas. Its mass, momentum, total energy and ionization potential are unchanged by this step. For a tail with `cooling_fraction` $p$, stop at $h_c+(1-p)(h_m-h_c)$, where the gas meets its capture criterion. Let $q$ be the thermal enthalpy and relative kinetic energy lost per gram of captured hot material, after reserving any stirring work and `skin_heat`. If the trajectory costs more, stop earlier at $h_m-q/(1+r)$. Include the chosen fraction of the energy lost by the captured wind eddies in $q$. Exclude losses of escaping parcels. **Do not add the CIE energy drop to the radiated energy.**
+
+For a [time-dependent ion calculation](parcel-cooling.md#returning-the-cooled-ions), set `capture_nei > 0`. Grains then erode at the evolving temperature and hydrogen density of each returning blend. The capture test measures the loss of excess thermal enthalpy. A successful path continues toward the cold donor's thermal enthalpy for the charge, photon and grain calculations. Sputtered nuclei enter their own layer as neutrals after the integration. Check `capture_unsampled` for captured gas that could not complete this treatment.
 
 ## A prescribed path
 
@@ -75,6 +79,6 @@ ions, grains = dust.erode(model, net, ions, grains, da)
 ## Limits
 
 * Processing a fraction of a cloud and returning it immediately is a first-order approximation in time. Check the results against a smaller step and finer grain grid. No material is stored in transit. Escape, breakup, entrainment and drift can interrupt a passage. An escaping donor gets no additional erosion here and evolves at its new resolved temperature.
-* Use a `CloudTail` or deterministic `MixingParcel` path. A separate stripped-gas carrier is unsupported. A returning parcel has one thermal history shared by its participating layers. With a [sectional population](../rincewind/radhydro/events.py), donor exchange and ash return occur between the two half steps for splits, mergers and bin changes. [Unequal capture](selective-capture.md#which-grains-are-exposed) in one uniform layer limits both samples to the donors available in each group of clouds. Surviving grains and released nuclei move with their own stream.
+* Use a `CloudTail` or deterministic `MixingParcel` path. A separate stripped-gas carrier is unsupported. Each returning blend has one thermal history shared by its participating layers. With a [sectional population](../rincewind/radhydro/events.py), donor exchange and ash return occur between the two half steps for splits, mergers and bin changes. [Unequal capture](selective-capture.md#which-grains-are-exposed) in one blend and one uniform layer limits both samples to the donors available in each group of clouds. Surviving grains and released nuclei move with their own stream.
 * The path uses the gas abundances of both donors. Collisional losses to grains and line emission from atoms sputtered during the same passage are omitted. Both can shorten hot passages substantially. The unmeasured hot-to-cold feed ratio often matters more than the numerical accuracy of the integral. This calculation does not calibrate that ratio or predict the number of excursions of individual grains.
 * The energy allowance excludes heat reserved for the cloud even if the cloud dissolves immediately after capture and radiates the reserve. This can underestimate erosion on its last passage.
