@@ -67,6 +67,8 @@ The caps use the mean cloud motions and total diffuse turbulent pressure. Only e
 
 ## Check the approximation
 
+Both `rh.shear_layers` and `rh.shear_limits` inherit `skin_heat`, `layer_support` and the exponent of the thin front. Set `composition=None` to use the abundances of the chosen mixture. To try an insulated interface on this same solution, pass `to_cloud=0.` to both diagnostics. Choose `refine=2` or more in `rh.shear_layers` before [tracking rapidly reacting ions or grains](layer-reactions.md).
+
 - Leave `supply="unlimited"`. The [parcel supply options](cloud-growth.md) need a residence time for wind material. A front's width and speed alone do not give that time. Use the material checks below instead.
 - In a radiating wind the incident enthalpy includes stored ionization energy in time-dependent mode, any energy lost from the slip in a [bow shock](cloud-mixtures.md), and any `capture_eddy_heat`. In the integral, evaluate the wind density at that enthalpy and the adopted pressure. The path uses the mixture's gas-phase elemental abundances at both boundaries. The cloud boundary uses its kinetic temperature. Each encounter has its own pressure, composition and uptake.
 - This model assumes collisional ionization equilibrium along the interface. The rest of the wind and the dust can evolve with nonequilibrium charges and radiation. Keep `capture_dust`, `capture_nei`, `selective_capture` and `molecular` off. The surface model has no clock for the transit of an individual ion or grain. Take `cooling_fraction=1.` and `slip_heat=1.`.
