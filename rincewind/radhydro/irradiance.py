@@ -157,7 +157,9 @@ def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, i
     dust_power = grains*radiant*photon
     boundary = light.boundary
     if groups is not None:
-        pumping = (field @ groups.moments).reshape(-1, 4)
+        rates = (field @ groups.moments).reshape(-1, 4)
+        lw_force = (impulse @ groups.moments[:, 0]).ravel()
+        pumping = jnp.column_stack((rates, lw_force))
         field, ledger = groups.join(field, k), groups.join(ledger, k)
         dust_power = fixed[0]*field*net.photon
         if screen is not None:

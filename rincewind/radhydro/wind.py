@@ -102,6 +102,8 @@ class Wind:
                  geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
+        if plasma.binding[-1] < 0.:
+            raise ValueError("Build Wind with the original atomic plasma before adding H₂")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
         if not (0 < cfl <= .5 and 0 < change < 1 and min_tol <= field_tol < 1):
             raise ValueError("Check CFL, maximum thermal change and field tolerance")

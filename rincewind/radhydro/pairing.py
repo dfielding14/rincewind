@@ -74,6 +74,8 @@ def setup(net, model, data):
     """Keep atomic indices intact and append one neutral carrier for H₂."""
     ni = len(net.weight)
     paired = model.fraction
+    if data.collisions is not None:
+        raise ValueError("Radiative cloud sticking requires a fixed atomic composition")
     if data.grains is not None and np.any(data.grains.nuclei[:, 0] != 0.):
         raise ValueError("Molecular chemistry requires hydrogen-free grains")
     source = np.insert(data.composition, ni, paired)
@@ -128,11 +130,12 @@ def rates(p, model, a, y, ne, T, light):
     return formed, lw.YIELD*light[:, 0], light[:, 1], collision, cool
 
 
-EVENTS = ("formed", "lw", "euv", "collisional", "pumped", "ionized", "absorbed", "emitted", "cooling")
+EVENTS = ("formed", "lw", "euv", "collisional", "pumped", "ionized",
+          "absorbed", "emitted", "cooling", "lw_work")
 TOTALS = ("initial", "source", "export", "transfer") + EVENTS
 
 
-def radiation(model, pairs, y, z, rates, light):
+def radiation(model, pairs, y, z, rates, light, velocity):
     """Book actual intercepted photons at y and backward-Euler events at z.
 
     pairs is the number of H₂ if all reference H nuclei paired. Only the
@@ -142,7 +145,7 @@ def radiation(model, pairs, y, z, rates, light):
     from . import h2_rates
 
     form, uv, ion, collide, cool = rates
-    pump, ionize, lw_power, ion_power = light.T
+    pump, ionize, lw_power, ion_power, force = light.T
     count = pairs*z[:, -1]
     seen = pairs*y[:, -1]
     formed = pairs*z[:, 0]*form
@@ -150,8 +153,12 @@ def radiation(model, pairs, y, z, rates, light):
     excess = uv*(rotation.D0+.4*EV) + ion_power - ionize*(h2_rates.IP-rotation.D0)
     emitted = (rotation.D0-model.formation_heat)*formed + count*cool
     emitted += seen*(lw_power-uv*(rotation.D0+.4*EV) + ionize*(h2_rates.IP-rotation.D0))
+    # Fluorescence pays the bulk work so each LW breakup heats the gas
+    # by 0.4 eV in its own frame. Ionizing photons pay from excess heat.
+    work = seen*force*velocity
+    emitted -= work
     events = jnp.column_stack((formed, count*uv, count*ion, count*collide,
-                               seen*pump, seen*ionize, absorbed, emitted, count*cool))
+                               seen*pump, seen*ionize, absorbed, emitted, count*cool, work))
     slope = count*(3.*cool+2.*rotation.D0*collide)
     return events, emitted, (count-seen)*excess, slope
 

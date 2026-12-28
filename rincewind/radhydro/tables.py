@@ -24,12 +24,18 @@ class Plasma(NamedTuple):
     members: np.ndarray          # [ion, element] membership
     element: np.ndarray          # [ion] index of element
     nuclei: np.ndarray           # [element] number of nuclei per gram
-    weight: np.ndarray           # [ion] nuclei per gram of its element
+    weight: np.ndarray           # [ion] particles per gram at unit nuclei fraction
     electrons: np.ndarray        # [ion] charge times weight
     binding: np.ndarray          # [ion] cumulative ionization cost times weight
     neutral_lines: tuple | None = None  # collider indices, target indices, loss coefficients
     atomic_weight: np.ndarray | None = None  # mass per nucleus in hydrogen masses
     fine_structure: fine.Lines | None = None
+
+    @property
+    def atomic_numbers(self):
+        """Count atomic stages of each element, excluding bound molecules."""
+        atomic = self.binding >= 0.
+        return (self.members.T @ atomic).astype(int)-1
 
 
 def checked(value, shape, label):

@@ -31,7 +31,12 @@ def _cooling(p, T, pressure, reference, *, spectrum=False):
     net = p.plasma
     at = charge.interval(net.logT, T.ravel())
     x = charge.linear(p.medium.collisional, at)
-    if composition.variable(p):
+    if p.medium.molecular is not None:
+        # Freeze H₂ on the mixing path. Only atomic gas assumes CIE.
+        donor = reference.reshape(x.shape)
+        abundance = donor[:, :-1] @ net.members[:-1]
+        x = (x*abundance[:, net.element]).at[:, -1].set(donor[:, -1])
+    elif composition.variable(p):
         abundance = reference.reshape(x.shape) @ net.members
         x *= abundance[:, net.element]
     P = jnp.broadcast_to(pressure, T.shape).ravel()
