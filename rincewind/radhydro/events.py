@@ -4,9 +4,9 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cloud_internal, cloud_skin, cloud_sources, clouds, kinetic
+from .. import cascade, cloud_internal, cloud_skin, cloud_sources, clouds, kinetic
 from ..physics import GAMMA
-from . import internal, matter, medium, response
+from . import internal, matter, medium, occupied, response
 
 
 def _deposit(model, width, k, parents, row, product, meetings, energy):
@@ -30,17 +30,40 @@ def _deposit(model, width, k, parents, row, product, meetings, energy):
     change = cloud_internal.stirring_gain(pair(parents[..., k]), pair(H), source[..., None]*weights)
     dK = jnp.zeros_like(layers).at[product, cells].add(meetings[..., None]*change)
     row = row.at[..., k].add(dK)
+    if model.displacement:
+        row = row.at[..., -2].add(gain)
     # The last column integrates reversible work with the same RK weights.
     return row.at[..., -1].add(dK.sum(-1)-gain)
 
 
-def advance(g, hot, extra, model, cooling, fields, time, dt, heating, *, sort):
-    """Advance one population half-step, including any deferred layer heat."""
+def _merger_work(g, B, extra, model, P, gain):
+    """Share the change in pressure during merger stirring in a fixed volume."""
+    weights = model.layers
+    fraction = (GAMMA-1.)*gain.sum(0)/(P*g.volume)
+    z, mean = occupied.factors(1.+fraction)
+    # The products have already received their energy at the old pressure.
+    # Apply full adiabatic work to old energy and mean work to new energy.
+    H = matter.layers(extra.cold[..., 5:], weights)[..., -1]
+    Q = gain[..., None]*jnp.asarray(weights)
+    dH = (z-1.)[:, None]*H + (mean-z)[:, None]*Q
+    C = internal.shift(extra.cold, dH, weights)
+    B = B.at[:, 2].add(-dH.sum((0, 2)))
+    # Keep the pooled layer's thermal gas and both wind eddies adiabatic.
+    d = (mean/z-1.)[:, None]*Q
+    K = z[:, None]*cloud_internal.stirred(extra.cloud_K, H, d)
+    KL = cascade.adiabatic(extra.KL, (1.+fraction)**(1./GAMMA))
+    extra = medium.record(extra, internal_work=K-extra.cloud_K, eddy_work=cascade.energy(KL-extra.KL))
+    return B, extra._replace(cold=C, cloud_K=K, KL=KL), fraction.max()
+
+
+def coupled(g, B, extra, model, cooling, fields, time, dt, heating, *, sort):
+    """Advance a population half-step and return the wind after pressure work."""
     law, weights = model.clouds, model.layers
     skin = weights if model.exchange_depth < 1. else None
     KL = None if model.turbulence is None else extra.KL
-    q = cloud_sources._gas(hot, g.volume, g.phi, KL)
-    pressure = cloud_sources._pressure(q, g.volume, KL, True)
+    diffuse, hot = occupied.intrinsic(g, B, extra.cold, model.displacement)
+    q = cloud_sources._gas(hot, diffuse.volume, g.phi, KL)
+    pressure = cloud_sources._pressure(q, diffuse.volume, KL, True)
     ambient = cloud_sources._fields(fields, hot[:, 0], KL, model.wake)
     row = clouds.pack_moments(extra.cold, law, extra._asdict())
     width = row.shape[-1]
@@ -59,7 +82,8 @@ def advance(g, hot, extra, model, cooling, fields, time, dt, heating, *, sort):
     deposit = None
     if model.internal is not None and model.internal.collision:
         deposit = partial(_deposit, model, extra.cold.shape[-1], k)
-        columns.append(jnp.zeros_like(row[..., :1]))
+        n = 2 if model.displacement else 1
+        columns.append(jnp.zeros_like(row[..., :n]))
     row = jnp.concatenate(columns, axis=-1)
 
     def states(data, elapsed):
@@ -92,6 +116,17 @@ def advance(g, hot, extra, model, cooling, fields, time, dt, heating, *, sort):
         extra = medium.record(extra, internal_collision=gain, internal_drive=gain,
                               internal_work=row[..., -1])
         loss = loss-gain
+        if model.displacement:
+            P = q[:, 2] if pressure is None else pressure
+            B, extra, change = _merger_work(g, B, extra, model, P, row[..., -2])
+            peak = jnp.maximum(peak, change)
     extra = medium.record(extra, splits=book.fragment, mergers=book.coagulate,
                           collision_loss=loss, projection_loss=book.projection_loss)
-    return extra, loss.sum(), peak, heating
+    return B, extra, loss.sum(), peak, heating
+
+
+def advance(g, hot, extra, model, cooling, fields, time, dt, heating, *, sort):
+    """Advance dilute clouds with a fixed wind state."""
+    if model.displacement:
+        raise ValueError("Use events.coupled to include wind pressure work")
+    return coupled(g, hot, extra, model, cooling, fields, time, dt, heating, sort=sort)[1:]

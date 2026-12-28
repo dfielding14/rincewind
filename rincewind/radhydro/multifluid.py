@@ -138,6 +138,8 @@ def exchange_work(g, original, U, extra, model, growth, shedding):
     """Withdraw the donor's share of hot volume before compressing its eddies."""
     hot, E = original
     U, extra = compress(g, U, extra, buoyancy.pressure(hot, E), model)
+    if model.turbulence is None:
+        return U, extra
     keep = 1.-growth.sum(0)/(E[:, 0]+.5*shedding.sum(0))
     return U, _eddy_work(g, U, extra, keep*hot.volume)
 
@@ -355,7 +357,9 @@ def hydro(p, opt, s, dt, mass, power, move):
         previous = buoyancy.pressure(h, occupied.full(h, new, extra.cold, model.displacement))
         new, ions, extra, lost, peak, heating = interface.exchange(
             p, opt, h, new, ions, extra, s.time, dt, heating)
-        if not eddies:
+        # With displacement, exchange applies pressure work before sorting
+        # the donors and after each heated merger. Do not apply it again.
+        if not (eddies or (model.displacement and model.clouds.sectional)):
             new, extra = compress(h, new, extra, previous, model)
         if model.displacement:
             new, extra, wall, change = viscous(h, new, extra, dt, model)

@@ -39,9 +39,9 @@ The example uses very small parcels to allow fast pressure equilibration. Repeat
 
 The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. With the same initial densities, temperatures and rms speeds, displacement preserves the common pressure and reduces the diffuse mass. To match the masses instead, multiply the initial diffuse hydrogen density in each shell by $1+f$, where $f$ is that shell's initial dilute filling fraction. The common pressure rises by the same factor and the new filling fraction is $f/(1+f)$. Start each run with the desired volume assumption.
 
-This option supports independent streams with FB22, [CloudTail](cloud-growth.md) or [MixingParcel](interface-law.md), including surface exchange, internal motions, isotropic eddies, grains, and fixed or moving cells. [Multiple stripped mixtures](stripped-gas.md) use a separate whole-cloud exchange model. [Line trapping](line-trapping.md) works within uniform and layered spheres. The separate `capture_lines` option requires a [cooling path](parcel-cooling.md) and a fine-structure table.
+This option supports independent streams or [sectional populations](cloud-collisions.md) with FB22, [CloudTail](cloud-growth.md) or [MixingParcel](interface-law.md), including surface exchange, internal motions, isotropic eddies, grains, and fixed or moving cells. [Multiple stripped mixtures](stripped-gas.md) use a separate whole-cloud exchange model. [Line trapping](line-trapping.md) works within uniform and layered spheres. The separate `capture_lines` option requires a [cooling path](parcel-cooling.md) and a fine-structure table.
 
-Displacement excludes flux memory, anisotropic wake stress, delayed [cloud pressure response](cloud-response.md) and sectional populations. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
+Displacement excludes flux memory, anisotropic wake stress and delayed [cloud pressure response](cloud-response.md). Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 
 ## Follow a growing cloud
 
@@ -74,6 +74,8 @@ print("Energy error", wind.residuals(s)["energy"]/s.initial[2])
 Expect a peak filling fraction near 0.090, a surviving fraction near 0.9992 and both errors below $10^{-12}$ with 64-bit arithmetic. These are checks on a short integration. Repeat with a smaller step and different viscosities.
 
 The radius comes from the cloud volume at the **total** confining pressure. Cooling uses the diffuse **thermal** pressure. The ram force acts on the surviving head. The tail can enlarge the cooling area without adding extra volume. Viscosity changes velocities and heats each phase. It leaves the surviving mass and the ratio of the stretched area to the sphere area unchanged. The physical area still varies as the cloud expands or contracts. Stripping removes launch material in proportion to its share of the **whole** cloud, even when the chemical composition of the shed gas comes from the skin.
+
+When the open volume shrinks, the intrinsic wind density can stay finite even as its mass approaches zero. Capture by a large population of long tails can then drain the wind faster than stripping and inflow replenish it. Compare `CloudTail(stretch=0.)` with [obstruction by neighboring clouds](cloud-growth.md#do-other-clouds-block-the-supply). Obstruction uses cloud counts per full volume and reduces the accessible tail area without shortening the tails.
 
 For an alternative that allows escaping gas to radiate, import `MixingParcel` and use `law=MixingParcel(partial_cooling=True)`. Omit the printout of surviving heads, which this law does not track. Neither model resolves the spatial distribution of emission along a tail. Cloud optics use isolated spheres. Check whether the tail length exceeds the pressure scale height and whether the implied surface motion is subsonic before interpreting a long tail in a region of rapidly falling pressure.
 
@@ -115,6 +117,24 @@ $$
 The heat coefficient tends to one at $p=1$. This preserves the adiabat of every unheated phase. If a temperature floor is active, the solver finds the extra heat required at the **final** common pressure and includes it in `s.floor_heat`.
 
 With `implicit=True`, the reaction solver updates all intrinsic densities and cloud radii in every iteration. The pressure is proportional to the sum of the enthalpies of **all** phases, including diffuse gas. Trial temperatures and ion populations determine the thermal part. Internal motions contribute additional pressure and evolve adiabatically. Inverting the equation above gives the heat required to reach the trial state, which the solver balances against the rates of absorption, emission and change in ionization energy. Hydrodynamics and local reactions remain separate steps. Reduce the step targets to check sensitivity during rapid heating or cooling.
+
+## What happens in a merger?
+
+Run the [collision example](cloud-collisions.md) with occupied volumes.
+
+```sh
+python examples/cloud_collisions.py --efficiency 0.6 --viscosity 1e25
+```
+
+At $10^8$ s the merger products have a one-dimensional rms speed near 11.95 km/s. Physical mergers release $1.91\times10^{42}$ erg. Viscous heating of the wind and cloud streams totals $4.82\times10^{41}$ erg. Try a smaller viscosity to see how these two energy budgets change.
+
+A split or merger redistributes cloud volume among mass and velocity bins. When all the lost kinetic energy escapes, the common pressure stays unchanged. Energy discarded by averaging different velocities in a bin is recorded as `projection_loss`. This numerical loss never supplies heat.
+
+Let `CloudTurbulence(collision=.6)` send 60% of the resolved kinetic energy lost in each physical merger into cloud motions. During either population half step, denote that input by $Q_i$ for each product layer $i$. At fixed shell volume the pressure rises by $(\gamma-1)\sum_i Q_i/V$. The unheated wind and its eddies compress adiabatically. For the [test of colliding streams](../tests/test_displaced_events.py), the amount of compression follows from the cloud encounter count and initial velocities.
+
+The solver stirs each product at the initial pressure before averaging it with other clouds in the bin. It carries $Q_i$ with the material through subsequent bin changes. If the resulting enthalpy of a layer is $H_*$, its final value is $z(H_*-Q_i)+\gamma(p-z)Q_i/(p-1)$, using the heat formula above. The correction preserves the thermal adiabat of the **averaged** layer. Adjusting that layer and freezing the surrounding pressure during the encounter count are approximations. The pressure rise limits the timestep. Check convergence with smaller `Clouds.step_fraction` and more bins.
+
+Encounter rates use cloud counts per **full shell volume**. The geometrical kernel still assumes isolated pairs with no spatial correlations. A crowded wind can violate this assumption even while the volumes sum correctly. Viscosity also dissipates relative motion across cells. Its calibration should account for the energy already dissipated by resolved collisions.
 
 ## Include turbulent pressure
 
