@@ -57,3 +57,5 @@ Following the idea of [positive quadrature on a finite set](https://arxiv.org/ab
 - Double the initial number of parcel histories and check both light and speed. Repeat with more selected speeds. The largest error of an individual line can increase between two group counts.
 - Keep both young and old detached gas under observation. A stream that continually collects newly heated or highly ionized gas can emit very differently from an isolated parcel.
 - Check the kinetic energy at **other** donor ratios. The one-sided bound for `compress` does not apply here. At every ratio the two donor totals and the total momentum still match.
+
+For light from gas that has already evolved, [summarize each parent ion's temperatures and velocities](emission-moments.md) and evaluate new line rates later.
