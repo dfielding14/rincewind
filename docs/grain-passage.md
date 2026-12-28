@@ -19,7 +19,9 @@ Supply this medium to a new `Wind`. Capture requires a finite isobaric cooling t
 
 ## Which grains participate?
 
-In a substep with hot capture $G$, cold stripping $L$, and initial and final cloud masses $M$ and $M'$, let $A=M'+\sqrt{M M'}$. The [transfer solver](../rincewind/cloud_sources.py) leaves $G'=GA/(A+L)$ of the hot donor and $M'-G'$ of the original cold donor in the cloud. Using the full gross $G$ here would process material stripped again during the same step.
+For a whole cloud with hot capture $G$, stripping $L$, and initial and final masses $M$ and $M'$, let $A=M'+\sqrt{M M'}$. The [transfer solver](../rincewind/cloud_sources.py) leaves $G'=GA/(A+L)$ of the hot donor and $M'-G'$ of the original cold donor in the cloud. Using the full gross $G$ here would process material stripped again during the same substep.
+
+When `exchange_depth < 1`, the [surface transfer solver](../rincewind/cloud_skin.py) finds these amounts separately. It transports a label for the hot boundary and one for each original layer under the same mass fluxes. Only the captured boundary material and the surviving **original outer layer** can pass through the mixing region. The clock uses that layer's temperature and composition. Material transported outward from the interior joins the exposed reservoir on the next substep. Surviving grains and released gas go to the same layers as their donor.
 
 The capture clock assigns $r$ grams of resident gas per gram of hot gas, where
 
@@ -30,7 +32,7 @@ $$
 
 Both temperatures in this ratio are thermal. Zero hot feed gives no erosion by capture. In `MixingParcel` the two feed rates determine this ratio. In `CloudTail`, the head loses material and the tail also collects it. **Applying the clock's trial composition to all the collected gas is an extra assumption.** The supply of resident gas from the head alone can be much lower.
 
-The operator samples grains in $G'$ and $r G'$, subject to two bounds. In one cooling time the sampled resident mass cannot exceed $M'-G'$, and the total sampled hot mass across all simultaneous passages cannot exceed the diffuse mass in that cell. If necessary, reduce both samples by the same factor, first per stream and then across the cell. Material outside these bounds transfers normally with no extra erosion.
+The operator samples grains in $G'$ and $r G'$, subject to two bounds. In one cooling time the sampled resident mass cannot exceed the surviving resident mass available to the layer, and the total sampled hot mass across all simultaneous passages cannot exceed the diffuse mass in that cell. If necessary, reduce both samples by the same factor, first per stream and then across the cell. Material outside these bounds transfers normally with no extra erosion.
 
 The operator processes each donor and each layer separately before combining the survivors. The cycled cold mass is capped at the available amount. The wind retries the step if the requested fraction exceeds the cloud step limit. Over many steps, the same grains can participate repeatedly. Histories are mixed within each size bin. Use the [size grid](dust-evolution.md) for a population with a range of exposure times.
 
@@ -46,7 +48,7 @@ $$
 
 Here $h$ is specific enthalpy including any ionization contribution, $\mathcal L=-dh/dt$ is the positive cooling power per mass and $Y_j$ is the [default thermal erosion coefficient](dust-evolution.md) or the one selected in the mixture. If both rates scale with density, a completed passage is independent of pressure. The *probability* of completion still depends on pressure. Collisional de-excitation can break the cancellation.
 
-The carrier receives sputtered nuclei as neutral gas. Its mass, momentum, total energy and ionization potential are unchanged by this step. For a tail with `cooling_fraction` $p$, stop at $h_c+(1-p)(h_m-h_c)$, where the gas meets its capture criterion. The dynamical transfer solver removes $q$ in thermal enthalpy and relative kinetic energy per gram of captured hot material. If the trajectory costs more, stop earlier at $h_m-q/(1+r)$. This excludes turbulent dropout and losses of escaping parcels. It uses the transfer cost before any subsequent redistribution into heating or turbulent support. **Do not add the CIE energy drop to the radiated energy.**
+The carrier receives sputtered nuclei as neutral gas. Its mass, momentum, total energy and ionization potential are unchanged by this step. For a tail with `cooling_fraction` $p$, stop at $h_c+(1-p)(h_m-h_c)$, where the gas meets its capture criterion. Let $q$ be the thermal enthalpy and relative kinetic energy lost per gram of captured hot material, after reserving any stirring work and `skin_heat`. If the trajectory costs more, stop earlier at $h_m-q/(1+r)$. This excludes turbulent dropout and losses of escaping parcels. **Do not add the CIE energy drop to the radiated energy.**
 
 ## A prescribed path
 
@@ -71,5 +73,5 @@ ions, grains = dust.erode(model, net, ions, grains, da)
 ## Limits
 
 * Processing a fraction of a cloud and returning it immediately is a first-order approximation in time. Check the results against a smaller step and finer grain grid. No material is stored in transit. Escape, breakup, entrainment and drift can interrupt a passage. An escaping donor gets no additional erosion here and evolves at its new resolved temperature.
-* The calculation requires a `CloudTail` or deterministic `MixingParcel` path and whole-cloud exchange. Surface-only transfer, sectional streams and a separate stripped-gas carrier are unsupported. A well-mixed returning parcel has one thermal history shared by all its layers.
+* Use a `CloudTail` or deterministic `MixingParcel` path. A separate stripped-gas carrier and selective capture are unsupported. A returning parcel has one thermal history shared by its participating layers. With a [sectional population](../rincewind/radhydro/events.py), donor exchange and ash return occur between the two half steps for splits, mergers and bin changes. Surviving grains and released nuclei then move with their own stream.
 * Grain cooling of the layer and enriched gas cooling during a single passage are absent. Both can shorten hot passages substantially. The unmeasured hot-to-cold feed ratio often matters more than the numerical accuracy of the integral. This calculation does not calibrate that ratio or predict the number of excursions of individual grains.

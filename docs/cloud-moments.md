@@ -26,7 +26,7 @@ for name, label in [("all", None), ("original", 0), ("captured", 1)]:
 
 Some parcels acquired more gas than others. They move faster and contain proportionately less of the original material. Change `fraction` to zero and `variance` to zero. Every parcel now acquires the same amount per unit mass. Change the fraction to one. Wind and cloud gas now move independently and the lost kinetic energy vanishes.
 
-This [Lagrangian calculation](../rincewind/cloud_moments.py) follows an ensemble through a sequence of prescribed encounters. It predicts moments without sampling individual parcels. It is separate from the spatial wind solvers. A cell in those solvers can receive clouds of many ages. Its present ratio of surviving mass to total mass does not specify its history. Use [independent streams](stripped-gas.md) to move material at different speeds through the gas grid.
+This [Lagrangian calculation](../rincewind/cloud_moments.py) follows an ensemble through a sequence of prescribed encounters. It predicts moments without sampling individual parcels. In a spatial wind, a cell can receive clouds of many ages. Its present ratio of surviving mass to total mass does not specify its history. Use [selective capture](selective-capture.md) to evolve clouds with different gains in mass and velocity, or [independent streams](stripped-gas.md) to follow detached gas.
 
 ## What sets the spread?
 

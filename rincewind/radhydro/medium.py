@@ -9,6 +9,7 @@ import numpy as np
 
 from .. import cascade
 from ..cloud_internal import CloudTurbulence
+from ..cloud_packets import SelectiveCapture
 from ..cloud_laws import CloudTail, MixingParcel
 from ..clouds import Clouds, retained_fraction, sphere_measure
 from ..feedback import Wake
@@ -38,6 +39,7 @@ class Medium:
     True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
     from diffuse eddies, thermal energy and the motion of cloud centers.
+    selective_capture resolves unequal gains in cloud mass and speed.
     response gives the weak-wave adjustment time in sound crossings.
     Use 1/3 to match the initial acoustic response of a uniform sphere.
     line_width enables line trapping in uniform clouds and specifies the
@@ -66,6 +68,7 @@ class Medium:
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
     capture_lines: bool = field(default=False, kw_only=True)
+    selective_capture: SelectiveCapture | None = field(default=None, kw_only=True)
     capture_dust: bool = field(default=False, kw_only=True)
     response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
@@ -141,6 +144,18 @@ class Medium:
         if skin and (len(weights) < 2 or not np.isclose(weights[-1], depth, rtol=1.e-12, atol=0.)):
             raise ValueError("The outermost layer mass fraction must equal exchange_depth")
         object.__setattr__(self, "layers", tuple(weights))
+        if self.selective_capture is not None:
+            if not isinstance(self.selective_capture, SelectiveCapture):
+                raise ValueError("Supply SelectiveCapture with the mean donor fraction per encounter")
+            if (self.clouds is None or not self.clouds.sectional or
+                    self.clouds.mass.velocity_edges is None):
+                raise ValueError("Selective capture requires sectional mass and velocity bins")
+            if (len(weights) != 1 or self.internal or self.response or self.stripped or
+                    self.displacement or self.source_fraction or self.capture_dust):
+                raise ValueError("Selective capture requires one dilute layer in thermal pressure "
+                                 "balance without deferred heating or grain passage")
+            if self.selective_capture.nodes and not capture.enabled(self.clouds.law):
+                raise ValueError("SelectiveCapture.cooling requires a cloud cooling path")
         if self.line_samples is not None:
             samples = np.asarray(self.line_samples)
             if (self.line_width is None or samples.shape != (2,) or samples.dtype.kind not in "iu"
@@ -174,8 +189,8 @@ class Medium:
             if not (isinstance(law, CloudTail) or
                     isinstance(law, MixingParcel) and capture.enabled(law) and law.deterministic):
                 raise ValueError("capture_dust requires CloudTail or a deterministic MixingParcel path")
-            if skin or self.clouds.sectional or self.stripped is not None:
-                raise ValueError("capture_dust requires independent whole cloud streams")
+            if self.stripped is not None:
+                raise ValueError("capture_dust is incompatible with a stripped carrier")
         if (not 0. <= self.slip_heat <= 1. or
                 (self.slip_heat and not capture.enabled(law))):
             raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")
@@ -230,7 +245,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
           "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat",
-          "dissolved")
+          "dissolved", "capture_spread", "capture_unsampled")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
             "internal_drive", "internal_work", "internal_decay", "internal_capture", "internal_collision")
