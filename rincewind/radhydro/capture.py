@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import cloud_ratios
+from .. import cloud_ratios, cooling_front
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, composition, line_cooling, matter
@@ -314,6 +314,38 @@ def goal(law, first, last):
     return last if fraction == 1. else last+(1.-fraction)*(first-last)
 
 
+def thermal(grid, mode, energy, abundance):
+    """P/rho along an equilibrium capture path."""
+    binding = 0.
+    if mode == "nei":
+        binding = grid.binding.sum(-1) if abundance is None else abundance @ grid.binding.T
+    return (energy-binding)/CP
+
+
+def incident(p, opt, s, blend):
+    """Wind enthalpy and tangential slip after any shock on this path."""
+    hot = CP*s.pressure/s.rho
+    if opt.mode == "nei":
+        ions = matter.layers(s.passive_hot, opt.medium.layers)[..., :len(p.plasma.weight)]
+        hot += ions.sum(-2) @ p.plasma.binding
+    slip = blend.speed_ratio*s.slip
+    return hot+.5*(s.slip**2-slip**2), slip
+
+
+def _front(p, opt, s, blend, path_data):
+    T, active, _, cold, h, _, _, loss, z = path_data
+    if blend is None:
+        blend = cloud_ratios.blends(s, opt.medium.clouds)
+    hot, slip = incident(p, opt, s, blend)
+    hot += eddy_heat(opt.medium, s)
+    if p.curve is not None:
+        active &= jnp.log10(T) >= p.curve[0][0]-1.e-12
+    theta = thermal(p.medium.capture, opt.mode, h, z)
+    rho = blend.pressure[..., None]/theta
+    return cooling_front.tabulated(h, rho, loss*rho**2, cold, jnp.where(active, hot, cold),
+                                   slip, opt.medium.clouds.law.thin_front)
+
+
 def fields(p, opt, s, *, hot_fraction=None):
     """Time to reach the cloud kinetic temperature and optional escaped heat."""
     clouds = opt.medium.clouds
@@ -327,6 +359,9 @@ def _fields(p, opt, s, blend, hot_fraction=None):
     clouds, grid = opt.medium.clouds, p.medium.capture
     law = clouds.law
     path_data = _mixture(p, opt, s, blend, hot_fraction=hot_fraction)
+    if getattr(law, "thin_front", None) is not None:
+        inverse, _ = _front(p, opt, s, blend, path_data)
+        return dict(inv_capture=inverse)
     T, supported, first, last, energy, rate = path_data[:6]
     escape = None
     if hot_fraction is None and getattr(law, "partial_cooling", False):
@@ -397,12 +432,17 @@ def _spectrum(p, opt, s, full, partial, blend=None):
     bands = p.medium.capture.bands
     if bands is None:
         raise ValueError("Build the cooling table with spectrum=True")
-    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s, blend)
+    data = _mixture(p, opt, s, blend)
+    _, supported, first, last, E, rate, electrons, loss, abundance = data
     clouds = opt.medium.clouds
     law = clouds.law
     escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None
-    captured, escaped = spectral_weights(E, rate, first, last, escape,
-                                         getattr(law, "deterministic", False), returns=s.inv_cool > 0.)
+    if getattr(law, "thin_front", None) is not None:
+        _, captured = _front(p, opt, s, blend, data)
+        escaped = None
+    else:
+        captured, escaped = spectral_weights(E, rate, first, last, escape,
+                                             getattr(law, "deterministic", False), returns=s.inv_cool > 0.)
     full, partial = jnp.asarray(full), jnp.asarray(partial)
     heat = full[..., None]*captured
     if escaped is not None:

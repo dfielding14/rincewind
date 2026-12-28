@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import _shear
+from . import _shear, _shear_limits
 
 
 @dataclass(frozen=True)
@@ -55,21 +55,7 @@ class Layer:
         return self.speed(diffusivity) * self.hot_density * self.volume.sum()
 
 
-def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
-    """Estimate steady fronts joining two gases at the same pressure.
-
-    Supply an increasing table of specific enthalpy, density and net
-    radiated power per volume. 'cold' and 'hot' are specific enthalpies.
-    'slip' is the relative tangential velocity. Use consistent units.
-
-    The thermal, momentum and material diffusivities are all
-    D = D0 * (rho_hot / density)**exponent * (1 - wind_fraction)**2.
-    Density, rho*D/(1-Y)² and its product with loss are interpolated
-    linearly in enthalpy. No extrapolation or density adjustment is made.
-
-    Returns a tuple. A rising profile comes first when one exists.
-    The search for temperature reversals can miss closely spaced branches.
-    """
+def _prepare(enthalpy, density, loss, cold, hot, slip, exponent):
     cold, hot, slip, exponent = map(float, (cold, hot, slip, exponent))
     h = np.asarray(enthalpy, float)
     rho = np.broadcast_to(np.asarray(density, float), h.shape)
@@ -97,6 +83,27 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
         raise ValueError("The insulated surface requires a positive one-sided loss")
     curve = _shear.Curve((edge - cold)/available, rate, k, (hot - cold)/available)
     thin = hot_density * available / (2. * curve.normal)
+    return h, rho, g, curve, available, thin, hot_density
+
+
+def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
+    """Estimate steady fronts joining two gases at the same pressure.
+
+    Supply an increasing table of specific enthalpy, density and net
+    radiated power per volume. 'cold' and 'hot' are specific enthalpies.
+    'slip' is the relative tangential velocity. Use consistent units.
+
+    The thermal, momentum and material diffusivities are all
+    D = D0 * (rho_hot / density)**exponent * (1 - wind_fraction)**2.
+    Density, rho*D/(1-Y)² and its product with loss are interpolated
+    linearly in enthalpy. No extrapolation or density adjustment is made.
+
+    Returns a tuple. A rising profile comes first when one exists.
+    The search for temperature reversals can miss closely spaced branches.
+    """
+    h, rho, g, curve, available, thin, hot_density = _prepare(
+        enthalpy, density, loss, cold, hot, slip, exponent)
+    k, cold = curve.k, float(cold)
 
     profiles = []
     for ratio, x, power, gradient, length in curve.paths():
@@ -117,3 +124,35 @@ def layers(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
     if not profiles:
         raise ValueError("No resolved steady path between the cloud and wind")
     return tuple(profiles)
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Lower bounds for every steady layer, with a thin-front estimate."""
+
+    time: float          # D0/v_in²
+    volume: float        # layer volume / uptake rate
+    cloud_time: float    # resident cloud mass / uptake rate
+    wind_time: float     # resident wind mass / uptake rate
+    light_error: float   # minimum error of the thin cumulative light fraction
+    thin_time: float     # estimate, can lie on either side of the true time
+
+
+def limits(enthalpy, density, loss, *, cold, hot, slip, exponent=1.):
+    """Test the material requirements without solving for a layer.
+
+    Use the same inputs as layers(). Multiply volume, cloud_time and
+    wind_time by the capture rate. If any exceeds its local supply,
+    the steady prescription fails at that rate. The bounds cover
+    temperatures that rise past the wind temperature and return to it.
+    See docs/layer-limits.md.
+    """
+    h, rho, g, curve, energy, thin, hot_density = _prepare(
+        enthalpy, density, loss, cold, hot, slip, exponent)
+    edge = float(cold) + energy * curve.x
+    ratio = np.interp(edge, h, rho)/hot_density
+    eta, budget = _shear_limits.budgets(curve, ratio, np.interp(edge, h, g))
+    tau = thin*eta
+    volume, cloud_mass, wind_mass = tau*budget
+    return Limits(tau, volume/hot_density, cloud_mass, wind_mass,
+                  _shear_limits.light_error(curve), thin)

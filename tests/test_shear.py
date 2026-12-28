@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from numpy.testing import assert_allclose
 
-from rincewind.shear import layers
+from rincewind.shear import layers, limits
 
 
 class ShearLayers(unittest.TestCase):
@@ -18,6 +18,26 @@ class ShearLayers(unittest.TestCase):
         assert_allclose([front.light.sum(), front.light @ y], [1., 1./3.])
         assert_allclose([front.wind_time, front.cloud_time], [5./6., 5./3.])
         assert_allclose([front.width(.2), front.speed(.2)], [.5, .2])
+        b = limits([1., 4.], 1., 2., cold=1., hot=4., slip=2.)
+        assert_allclose([b.time, b.volume, b.cloud_time, b.wind_time],
+                        [5., 2.5, 5./3., 5./6.])
+        self.assertEqual(b.light_error, 0.)
+
+    def test_budget_for_nonmonotone_density(self):
+        h = [0., .24, .5, 1.]
+        density = [1., 15., 2., 12.]
+        for p in (.5, 1.5):
+            # A cooling maximum near the wind gives the thin estimate
+            # too little emission below h=.5, even with no shear.
+            power = np.array([1., .2, 1., 110.]) * (np.array(density)/12.)**(p-1.)
+            cfg = dict(cold=0., hot=1., slip=0., exponent=p)
+            b = limits(h, density, power, **cfg)
+            l, = layers(h, density, power, **cfg)
+            self.assertGreater(b.light_error, .35)
+            self.assertLess(b.time, l.time)
+            self.assertLess(b.wind_time, l.wind_time)
+            self.assertLess(b.cloud_time, l.cloud_time)
+            self.assertLess(b.volume, l.volume.sum())
 
     def test_without_slip(self):
         # The temperature stays very close to the cloud's until Y is near 1.
@@ -66,6 +86,12 @@ class ShearLayers(unittest.TestCase):
         loss = np.array([2., .1, 300., 0., 0., 0.])
         density = np.array([1.e5, 3000., 500., 100., 1., .5])
         result = layers(h, density, loss, cold=0., hot=.1, slip=np.sqrt(1.8))
+        b = limits(h, density, loss, cold=0., hot=.1, slip=np.sqrt(1.8))
+        for layer in result:
+            self.assertLessEqual(b.time, layer.time*(1.+1.e-10))
+            self.assertLessEqual(b.volume, layer.volume.sum()*(1.+1.e-10))
+            self.assertLessEqual(b.wind_time, layer.wind_time)
+            self.assertLessEqual(b.cloud_time, layer.cloud_time)
         self.assertEqual(len(result), 3)
         self.assertLess(result[0].maximum, result[1].maximum)
         self.assertLess(result[1].maximum, result[2].maximum)

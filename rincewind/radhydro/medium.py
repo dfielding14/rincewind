@@ -245,6 +245,11 @@ class Medium:
             raise ValueError("interface_light='path' requires CloudTail or a MixingParcel cooling path")
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
+        if getattr(law, "thin_front", None) is not None:
+            if self.slip_heat != 1. or self.interface_light not in ("path", False):
+                raise ValueError("A thin front requires slip_heat=1 and interface_light='path' or False")
+            if self.capture_nei or self.capture_dust or self.selective_capture or self.molecular:
+                raise ValueError("A thin front requires atomic gas without parcel processing")
         if self.capture_dust:
             if not (isinstance(law, CloudTail) or
                     isinstance(law, MixingParcel) and capture.enabled(law) and law.deterministic):

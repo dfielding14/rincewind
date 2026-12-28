@@ -95,6 +95,8 @@ Even with `CloudTail(cooling_fraction=.98)`, captured gas owes the full excess e
 
 This is a model of a cooling parcel. [Transport and shear dissipation](https://arxiv.org/abs/2211.01395) can shift emission into colder gas. [Delayed recombination and irradiation](https://arxiv.org/abs/2203.15814) can produce high ions even when the equilibrium temperature is low. Check hard photons against evolving charges.
 
+Compare a growing cloud to a [thin radiating front](thin-front.md) with the same launch and stirring. It uses a different time for uptake and a different distribution of the radiated energy.
+
 ## Returning the cooled ions
 
 The equilibrium spectrum can miss photons from recombination of highly charged ions inherited from the hot gas. In the default wind these ions enter the cloud and can emit there. The following small wind evolves both donors' ions during capture and delivers the **resulting** charges to the cloud. It also uses the reacting gas to estimate the growth and stripping rates. All inputs are in cgs units.

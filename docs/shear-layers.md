@@ -6,6 +6,8 @@ A wind flowing past a cold cloud can transfer momentum, heat and material across
 
 This is a diagnostic for a single interface. The wind solver and its cloud growth law are unchanged. A steady solution may require many times the mass present in the cell, or longer to assemble than the age of the wind.
 
+Try the [minimum mass and volume test](layer-limits.md) before solving for a layer. To evolve a wind with an approximate interface spectrum and uptake, see the [thin front](thin-front.md).
+
 ## Try a constant radiative loss
 
 ~~~python
