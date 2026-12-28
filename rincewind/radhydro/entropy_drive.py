@@ -1,0 +1,188 @@
+"""Carry the energy of wind eddies through a radiating cloud surface."""
+
+from dataclasses import dataclass
+from math import isfinite
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from ..physics import GAMMA
+
+CP = GAMMA/(GAMMA-1.)
+
+
+@dataclass(frozen=True)
+class EntropyDrive:
+    """Assume a constant turbulent share of isobaric heat exchange.
+
+    Match both edge dispersions. Limit the shear correlation, depth
+    in head radii and normal ram pressure change relative to pressure.
+    iterations controls the approximation to the supported isobar.
+    """
+
+    correlation: float = .15
+    width: float = .5
+    ram: float = .03
+    iterations: int = 3
+
+    def __post_init__(self):
+        if not 0. < self.correlation <= 1. or not 0. < self.ram <= 1.:
+            raise ValueError("Choose correlation and ram in (0, 1]")
+        if not isfinite(self.width) or self.width <= 0.:
+            raise ValueError("The maximum layer width must be positive")
+        if not isinstance(self.iterations, int) or self.iterations < 1:
+            raise ValueError("Use at least one iteration for the pressure curve")
+
+
+class Path(NamedTuple):
+    """Supported equilibrium curve and properties of the two donors."""
+
+    energy: jax.Array
+    density: jax.Array
+    share: jax.Array
+    support: jax.Array       # lower bound on turbulent fraction of pressure
+    start: jax.Array         # total pressure per unit density at the cold edge
+    end: jax.Array
+    pressure: jax.Array
+    variance: jax.Array      # one-dimensional cold edge velocity variance
+    hot: jax.Array           # gas enthalpy plus net random enthalpy of wind
+    ok: jax.Array
+
+
+def wind_variance(model, s):
+    """Limit random enthalpy by the kinetic energy and work charged to the wind."""
+    normal = jnp.maximum(0., (s.confining-s.pressure)/s.rho)
+    work = GAMMA if model.displacement else 1.
+    available = (.5*work/CP)*s.sigma**2
+    return model.layer_support*jnp.minimum(normal, available)
+
+
+def edges(model, s, blend):
+    """Total pressure and random motions already present on the two sides."""
+    wind = wind_variance(model, s)
+    shocked = s.pressure/s.rho + .5*(1.-blend.speed_ratio**2)*s.slip**2/CP
+    pressure = blend.pressure*(1.+wind/shocked)
+    cloud = s.temperature*jnp.maximum(0., pressure/s.cold_pressure-1.)
+    cloud = jnp.minimum(cloud, jnp.minimum(s.cold_sigma**2, wind))
+    return pressure, cloud, wind
+
+
+def table(h, theta, cold, hot, pressure, cloud, wind, *, iterations=3, binding=True):
+    """Integrate the entropy relation on all surfaces at once.
+
+    h is gas enthalpy including any chemical energy I, theta is
+    thermal pressure / density. Use a cumulative integral in I and
+    algebraic Newton steps. See layer_entropy.table for an independent
+    bin-by-bin solution including the region beyond the hot edge.
+    """
+    cold, hot, pressure, cloud, wind = map(jnp.asarray, (cold, hot, pressure, cloud, wind))
+
+    def value(x):
+        w = jnp.clip((x[..., None]-h[..., :-1])/jnp.diff(h), 0., 1.)
+        return theta[..., 0]+jnp.sum(w*jnp.diff(theta), axis=-1)
+
+    hot = jnp.maximum(hot, cold)
+    lo, hi = value(cold), value(hot)
+    start, end = lo+cloud, hi+wind
+    # Work only between the two donor temperatures. The first and
+    # last clipped knots now sit exactly on the two edges.
+    gas = jnp.clip(theta, lo[..., None], hi[..., None])
+    d = (start/end)**(2./3.)
+    top = wind-d*cloud
+    base = jnp.where(end > start, end-d*start, 1.)
+    pc = cloud/start
+    ok = (hi > lo) & (hot <= h[..., -1]) & (cold >= h[..., 0])
+    correction = 0.
+    if binding:
+        I = jnp.clip(h, cold[..., None], hot[..., None])-CP*gas
+        increment = jnp.diff(I)
+        ok &= jnp.all(increment >= -1.e-10*gas[..., 1:], axis=-1)
+        correction = (2./3.)*jnp.maximum(0., I[..., -1]-I[..., 0])
+    # The rising isobar has d <= Z <= 1. Bracket the share before
+    # solving. Use its upper bound for regularity and lower for flux.
+    lower = top/(base+correction)
+    ok &= top < (base+d*correction)*(.6+.4*pc)
+
+    # With Q = theta + S and Z = (Q / Q_hot)^(2/3),
+    # d[(S - share Q) Z] = (2/3) share Z dI.
+    # Freeze the integral during each correction. Use the exact
+    # boundary conditions to determine the heat fraction.
+    def update(_, data):
+        S, share = data
+        Q = gas+S
+        Z = (Q/end[..., None])**(2./3.)
+        integral = 0.
+        if binding:
+            parts = (Z[..., :-1]+Z[..., 1:])*jnp.maximum(0., increment)/3.
+            zero = jnp.zeros_like(parts[..., :1])
+            integral = jnp.concatenate((zero, jnp.cumsum(parts, axis=-1)), axis=-1)
+            share = top/(base+integral[..., -1])
+        a = share[..., None]
+        edge = ((cloud-share*start)*d)[..., None]
+        target = (edge+a*integral)/Z
+        error = S-a*Q-target
+        slope = 1.-a+(2./3.)*(S/Q-a)
+        S = S-error/jnp.maximum(slope, 1.e-12)
+        S = jnp.clip(S, 0., end[..., None]-gas)
+        S = jnp.where(gas <= lo[..., None], cloud[..., None], S)
+        S = jnp.where(gas >= hi[..., None], wind[..., None], S)
+        return S, share
+
+    # At uniform turbulent pressure fraction the seed is linear in
+    # thermal pressure per mass plus two thirds of the binding change.
+    x = gas-lo[..., None]
+    if binding:
+        x += (2./3.)*(I-I[..., :1])
+    fraction = x/jnp.where(x[..., -1:] > 0., x[..., -1:], 1.)
+    S = cloud[..., None]+(wind-cloud)[..., None]*fraction
+    S, share = jax.lax.fori_loop(0, iterations, update, (S, top/base))
+    energy = h+CP*(S-cloud[..., None])
+    density = pressure[..., None]/(theta+S)
+    return Path(energy, density, share, jnp.minimum(pc, lower), start, end,
+                pressure, cloud, hot+CP*(wind-cloud), ok)
+
+
+def flux(model, path, cold, slip, marker, radius, inverse):
+    """Maximum supported wind uptake per area [g/cm²/s]."""
+    p = path
+    excess = jnp.maximum(0., p.hot-cold)+.5*slip**2
+    xmax = excess/CP
+    # Bound covariances of velocity and the wind fraction. Requiring
+    # D/sigma <= width introduces the maximum of Y(1-Y)^4.
+    recycled = (1.-marker)/jnp.where(marker > 0., marker, 1.)
+    demand = jnp.maximum(xmax, p.start*recycled)
+    demand = jnp.maximum(demand, 4.*(p.start+(256./3125.)*xmax))
+    limit = jnp.sqrt(p.support/demand)
+    shear = model.correlation*p.support/jnp.where(slip != 0., jnp.abs(slip), 1.)
+    limit = jnp.where(slip != 0., jnp.minimum(limit, shear), limit)
+    # Cloud material passes in both directions. Count both crossings.
+    factor = (4.+marker)*(1.-marker)
+    rms = jnp.sqrt(p.variance/jnp.where(marker < 1., factor, 1.))
+    limit = jnp.where(marker < 1., jnp.minimum(limit, marker*rms/p.start), limit)
+    # Isobaric error due to the neglected normal acceleration.
+    k = .5*slip**2/jnp.where(excess > 0., excess, 1.)
+    above = jnp.maximum(2.*k-1., 0.)**2/jnp.where(k > 0., 4.*k, 1.)
+    change = xmax*jnp.maximum(1.-k, above)
+    limit = jnp.minimum(limit, jnp.sqrt(model.ram/jnp.where(change > 0., change, 1.)))
+    width = 2.*model.width*radius*inverse/p.end
+    result = p.pressure*jnp.minimum(limit, width)
+    return jnp.where(p.ok & (marker > 0.), result, 0.)
+
+
+def retain(model, s, book):
+    """Budget stirring, heat and the random enthalpy arriving with captured gas."""
+    from ..cloud_ratios import blends
+
+    blend = blends(s, model.clouds)
+    _, cloud, wind = edges(model, s, blend)
+    imported = jnp.minimum(CP*wind*book.grow, book.eddy_loss)
+    carried = jnp.minimum(CP*cloud*book.grow, imported)
+    donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
+    net = imported-carried
+    through = model.skin_heat*(donor+net)
+    # The charge states in the live wind can differ from the equilibrium
+    # curve. Spend no more than the actual tangential recoil and eddies.
+    recoil = .5*book.grow*(blend.speed_ratio*(book.hstar-book.cstar))**2
+    power = jnp.minimum(s.layer_drive*through, recoil+net)
+    return power, through-power, carried[..., None]*jnp.asarray(model.layers)

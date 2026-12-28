@@ -1,0 +1,129 @@
+"""Eddies, thermal radiation and pressure work at cloud surfaces."""
+
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+from numpy.testing import assert_allclose
+
+from rincewind import cloud_internal, cloud_ratios, layer_entropy, radhydro as rh
+from rincewind.cascade import Cascade
+from rincewind.cloud_laws import CloudTail
+from rincewind.clouds import Clouds, Sizes
+from rincewind.radhydro import entropy_drive
+
+
+def example(shock=False):
+    law = CloudTail(thin_front=1., postshock=shock, shock_pressure=shock)
+    clouds = Clouds(0., 0., Sizes([1.e28, 1.e29], [.4, .6]), 8.e11,
+                    f_cool=1., f_mix=1., law=law)
+    cfg = rh.Medium(clouds=clouds, slip_heat=1., implicit=True, interface_light="path",
+                    skin_heat=.03, layer_support=1., shear_drive=rh.EntropyDrive(),
+                    internal=rh.CloudTurbulence(1.e6, drag=0.), turbulence=Cascade(.1, 1.e17))
+    if shock:
+        cfg = replace(cfg, skin_heat=0., displacement=rh.Displacement(1.e24))
+    net = rh.hydrogen([13.6, 54.4, 500.])
+    w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=cfg)
+    start = w.initial(1., 1.e6, 5.e7, ions=[0., 1.], eddies=(3.e6, 1.e17),
+                      clouds=rh.CloudSeed(1.e-25, temperature=1.5e4))
+    return w, start
+
+
+class EntropyDriveTest(unittest.TestCase):
+    def test_uniform_random_enthalpy_survives_bulk_and_skin_flow(self):
+        weights = (.7, .25, .05)
+        mass = np.ones(5)
+        growth = np.array([0., .4, .25, .1, .002])
+        loss = np.array([.1, .25, .4, .1, 0.])
+        old = 1.5*mass[:, None]*weights
+        flow = 2.5*growth[:, None]*weights
+        for skin in (None, weights):
+            K = cloud_internal.retained(old, mass, growth, loss, skin)
+            H = cloud_internal.carried(flow, mass, growth, loss, skin)
+            assert_allclose(K+.6*H, 1.5*(mass+growth-loss)[:, None]*weights)
+
+    def test_ion_binding_and_velocity_limits(self):
+        theta = np.geomspace(1., 200., 301)
+        h = 2.5*theta + 14./(1.+(2./theta)**9)
+        params = dict(cold=h[2], hot=h[220], pressure=.7)
+        low, high = .2, 25.
+        exact = layer_entropy.table(h, theta, lambda x, r: r**2, **params,
+                                    cold_variance=low, hot_variance=high)
+        fit = entropy_drive.table(h, theta, **params, cloud=low, wind=high)
+        self.assertTrue(fit.ok)
+        assert_allclose(fit.share, exact.share, rtol=1.e-4)
+        assert_allclose(fit.density[2:221], exact.density[:219], rtol=1.e-3)
+        self.assertLessEqual(float(fit.support), (exact.variance*exact.density/.7).min()+1.e-12)
+
+        # Test even a profile heated well above the incident enthalpy.
+        drive = rh.EntropyDrive()
+        marker = .07
+        for slip in [0., -30.]:
+            j = entropy_drive.flux(drive, fit, h[2], slip, marker, 1.e4, 1.)
+            y = np.linspace(0., 1., 401)
+            q = exact.state(exact.hot*y+.5*slip**2*y*(1.-y))
+            speed = float(j)/q.density
+            z = marker+(1.-marker)*y
+            self.assertLessEqual(np.max(speed*abs(slip)*(1.-y)/q.variance), drive.correlation+1.e-12)
+            self.assertLessEqual(np.max(speed**2*(1.-z)/(q.variance*z)), 1.+1.e-12)
+            self.assertLessEqual(np.max(2.*speed*(1.-y)**2/np.sqrt(q.variance)), 1.+1.e-12)
+
+        # Across the rapid ionization rise, treating binding as constant
+        # would reject a regular thermal path.
+        params.update(hot=h[70])
+        exact = layer_entropy.table(h, theta, lambda x, r: r**2, **params,
+                                    cold_variance=.5, hot_variance=10.)
+        fit = entropy_drive.table(h, theta, **params, cloud=.5, wind=10.)
+        self.assertTrue(fit.ok)
+        assert_allclose(fit.share, exact.share, rtol=2.e-4)
+        assert_allclose(fit.density[2:71], exact.density[:69], rtol=5.e-4)
+
+    def test_wind_budgets_and_profiles(self):
+        w, start = example()
+        s, _ = rh.cloud_rates(w, start)
+        p = rh.driven_layer(w, start, 0)
+        b, c = p.layer, p.checks
+        self.assertLess(abs(c["share_error"]), 1.e-5)
+        self.assertLess(c["correlation"], .15)
+        self.assertLess(c["ram"], .03)
+        self.assertGreater(c["imported"], 0.)
+        self.assertEqual(c["power_deficit"], 0.)
+        lost = (1.-c["share"])*.5*float(s.slip[0, 0])**2 + .97*c["share"]*b.available
+        assert_allclose(p.dy @ p.dissipation, lost, rtol=1.e-6)
+        for key, limit in rh.driven_limits(w, start, 0).items():
+            self.assertLessEqual(limit, c[key]*(1.+1.e-6))
+        first, = rh.forming_layer(w, start, 0, [1.e10], fraction=.1, cells=32)
+        self.assertLess(first.checks["budget"], 1.e-9)
+        self.assertLess(first.totals["captured"], first.checks["delivery_limit"])
+
+        end = w.advance(start, 1.e8)
+        self.assertGreater(w.transfers(end)["internal_capture"], 0.)
+        self.assertGreater(w.transfers(end)["skin_heat"], 0.)
+        assert_allclose(w.residuals(end)["energy"]/end.initial[2], 0., atol=1.e-10)
+        with TemporaryDirectory() as folder:
+            file = Path(folder)/"surface.npz"
+            w.save(end, file)
+            np.testing.assert_array_equal(w.advance(w.resume(file), 2.e8).U, w.advance(end, 2.e8).U)
+
+    def test_supported_shock_in_occupied_volume(self):
+        w, start = example(shock=True)
+        s, _ = rh.cloud_rates(w, start)
+        cfg = w.options.medium
+        f, b, pressure = blend = cloud_ratios.blends(s, cfg.clouds)
+        P, sc, sh = entropy_drive.edges(cfg, s, blend)
+        self.assertTrue(np.all(b < 1.))
+        self.assertTrue(np.all(sc > 0.))
+        assert_allclose(sh, s.sigma**2/3.)
+        assert_allclose(P + (s.rho*b)*s.slip**2, s.pressure+s.rho*(sh+s.slip**2))
+        assert_allclose(2.5*b*pressure/s.rho+.5*(b*s.slip)**2,
+                        2.5*s.pressure/s.rho+.5*s.slip**2)
+
+        end = w.advance(start, 1.e8)
+        transfer = w.transfers(end)
+        self.assertEqual(transfer["skin_heat"], 0.)
+        self.assertGreater(transfer["internal_capture"], 0.)
+        assert_allclose(w.residuals(end)["energy"]/end.initial[2], 0., atol=1.e-10)
+        assert_allclose(w.residuals(end)["internal_energy"]/end.medium.cloud_K.sum(),
+                        0., atol=1.e-10)

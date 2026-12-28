@@ -93,6 +93,13 @@ def exchange(g, model, extra, U, C, book, skin, radius, chi, dt):
         change *= jnp.minimum(1., ratio)[..., None]
     C = shift(C, gain, weights, fixed_volume=extra.cloud_V is not None)
     U = U.at[:, 2].add(-drive.sum(0))
+    if book.carried is not None:
+        # The entering mass brought this share of the restored K. Its
+        # pressure work is distinct from adding heat to existing gas.
+        lost += book.carried/GAMMA
+        gain += book.carried
+        work -= ((GAMMA-1.)/GAMMA)*book.carried
+        capture += book.carried.sum(-1)
     extra = medium.record(extra, internal_shed=lost, internal_drive=gain, internal_capture=capture,
                           internal_work=work, internal_decay=heat)
     return U, C, extra._replace(cloud_K=after), change.max()

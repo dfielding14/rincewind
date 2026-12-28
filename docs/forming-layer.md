@@ -119,8 +119,9 @@ wind strikes initially slow, dense gas. Depositing this heat in
 the cloud gas can dominate the resulting luminosity. Try `entry=0`
 to send the entire boundary term to `external` or choose an
 intermediate fraction to deposit here. No temperature or spectrum
-is assigned to the rest. Momentum still arrives at the same rate.
-Use this as a sensitivity test of where braking occurs.
+is assigned to the rest. The incident impulse stays fixed.
+The impulse reaching the cloud can change with the resulting
+density and diffusivity.
 
 ## A bound independent of the cooling law
 

@@ -71,7 +71,7 @@ The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and ad
 | Significant cloud volume | Use [displacement](displacement.md) with positive viscosity and isotropic pressure. Independent streams can [adjust their pressure gradually](cloud-compression.md). Sectional bins and detached gas require instantaneous balance. For [flux memory](porosity.md) also set `porosity_lag > 0`. Displacement excludes selective capture and entropy mixing. |
 | `molecular=Molecular(...)` | Follow [H₂ in the wind](molecular-wind.md). Resolve the cloud skin and count the photons used for dissociation. [CO chemistry](carbon.md) is a separate calculation on gas trajectories. |
 | `capture_nei=.04` | [Evolve charge states during capture](parcel-cooling.md#returning-the-cooled-ions). Use a growing tail with full slip heating. Compare to a separate run for molecular gas or surface charge exchange. |
-| `shear_drive=ShearDrive()` | [Limit cloud growth by the pressure and momentum of the mixing gas](shear-drive.md). Use a thin atomic front with motions in both phases. Check the material requirement and time to form the layer. |
+| `shear_drive` | Use a thin atomic front with motions in both phases. Compare [support created by shear](shear-drive.md) with [support carried in by the wind](layer-entropy.md#use-in-a-wind). Check the material required and [how long the layer takes to form](forming-layer.md). |
 
 Each line counts a different part of the flow. For instance, charge exchange can generate an oxygen photon while the oxygen nucleus stays in the hot wind. Condensation can move that nucleus into a cloud. A larger line luminosity by itself does not measure a larger mass transfer. Check both `wind.transfers(state)` and `wind.residuals(state)`.
 

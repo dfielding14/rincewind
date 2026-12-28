@@ -9,6 +9,10 @@ gas against compression. Both effects change the supply of cooling gas.
 `ShearDrive` tries this idea in a wind. **It is an experimental
 closure.** Its parameters have no universal calibration.
 
+Can the pressure profile in the layer be sustained locally?
+[Carry wind eddies into the layer](layer-entropy.md#use-in-a-wind)
+to test a different energy supply and account for their pressure work.
+
 ## Check two cloud surfaces
 
 Start with hydrogen to see where the thin front approximation breaks down.

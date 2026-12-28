@@ -45,7 +45,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Can a steady radiating layer fit around each cloud? | [Shear heating, layer thickness and required mass](shear-layers.md) |
 | Can a heated cloud keep a steady surface? | [Thermal modes of a radiating shear layer](layer-stability.md) |
 | Can the surface spectrum change the evolution of the wind? | [Approximate uptake and light from a thin radiating front](thin-front.md) |
-| Can stirring carry the momentum, heat and ions required by that front? | [Limit cloud growth in a wind](shear-drive.md), [resolve the layer](shear-pressure.md) and [test the ion fluxes](layer-reactions.md) |
+| Can stirring carry the momentum, heat and ions required by that front? | [Stir the layer](shear-drive.md), [use the wind's eddies](layer-entropy.md), [follow a young surface](forming-layer.md) and [check ion fluxes](layer-reactions.md) |
 
 ## Evolve the gas, light and grains
 
