@@ -332,6 +332,12 @@ into a single old group can cause a large jump in the spectrum.
 The [tests](../tests/test_birth_intervals.py) check energy, pressure
 work and the restart at a boundary.
 
+If the oldest groups have very different temperatures, combining them
+can erase cool material. Try [choosing a merger by its entropy
+production](cohort-mergers.md). This experimental option for dilute
+gas keeps the same number of groups. Their ordering gives the relative
+ages of the gas, but older groups no longer span equal times.
+
 ## Does each speed represent the same gas everywhere?
 
 The wind-to-cloud supply ratio can change greatly along the wind. For a
