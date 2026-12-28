@@ -217,6 +217,21 @@ class MixingRatios:
         shape = (-1,) + (1,)*ndim
         return jnp.asarray(self.hot).reshape(shape), jnp.asarray(self.cold).reshape(shape)
 
+    def compress_for_lines(self, groups, *, hot_fraction, emission):
+        """Select up to groups mixtures for the light and its speed at birth.
+
+        Supply an array of yields per gram of mixed material. Each row
+        describes an input mixture. Columns may represent different lines,
+        ages or wind conditions. Give one mean wind mass fraction for the
+        whole array or one per column. Return (ratios, input_row_indices).
+
+        Both donor masses and the kinetic energy lost at the specified
+        fractions are preserved. Check the light and the centroids on
+        independent data. This is an offline calculation on the CPU.
+        """
+        from .mixture_spectra import sample
+        return sample(self, groups, hot_fraction, emission)
+
     def compress(self, groups, *, hot_fraction):
         """Represent many mixtures with a few velocities at birth.
 
