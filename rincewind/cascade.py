@@ -269,11 +269,11 @@ def pressure_limit(before, after, fraction=0.):
     return jnp.column_stack((bound, kept*KL[:, 1])), K-bound
 
 
-def links(model, g, U, KL, allowed=None, *, carriers=None):
-    """Specific (heat, k, k L), conductance and caps at interior faces.
+def _link_rates(model, g, U, KL, allowed=None, *, carriers=None, separate=False):
+    """Thermal energy, eddy scales, conductance and carrier mass rates.
 
-    Optional carrier moments set the normal pressure, mixing speed and length.
-    The actual energy in KL still determines the thermal energy.
+    Carrier moments can specify axial velocity variance. With separate
+    rates a source contributes only on faces where it exists on both sides.
     """
     mass = U[:, 0]
     rho = mass/g.volume
@@ -285,21 +285,32 @@ def links(model, g, U, KL, allowed=None, *, carriers=None):
         KL = carriers
         k, length = fields(mass, KL)
         internal = heat+k
-    y = jnp.column_stack((heat, total(KL)/mass[:, None]))
     active = eligible(rho, (2./3.)*rho*internal, v, None)
     if allowed is not None:
         active &= allowed
-    rms = jnp.where(active, jnp.sqrt(2.*k), 0.)
-    # Both cells must already carry turbulence. A compact wake cannot
-    # diffuse into a pristine stream, even if the shock guard misses it.
-    u = jnp.minimum(rms[:-1], rms[1:])
-    if KL.shape[1] == 4:
-        u *= _overlap(KL).sum(axis=1)
     area = g.area[1:-1]
     r = g.edge[1:-1]
     resistance = (r-g.center[:-1])/rho[:-1] + (g.center[1:]-r)/rho[1:]
+    density = jnp.minimum(rho[:-1], rho[1:])
+    if separate:
+        K = KL[:, ::2]
+        k = K/mass[:, None]
+        length = KL[:, 1::2]/jnp.where(K > 0., K, 1.)
+        area, resistance, density = area[:, None], resistance[:, None], density[:, None]
+        active = active[:, None]
+    rms = jnp.where(active, jnp.sqrt(2.*k), 0.)
+    u = jnp.minimum(rms[:-1], rms[1:])
+    if not separate and KL.shape[1] == 4:
+        u *= _overlap(KL).sum(axis=1)
     link = area*model.mixing*u*.5*(length[:-1]+length[1:])/resistance
-    rate = area*u*jnp.minimum(rho[:-1], rho[1:])/jnp.sqrt(3.)
+    rate = area*u*density/jnp.sqrt(3.)
+    return heat, k, length, link, rate
+
+
+def links(model, g, U, KL, allowed=None):
+    """Specific (heat, k, k L), conductance and caps at interior faces."""
+    heat, _, _, link, rate = _link_rates(model, g, U, KL, allowed)
+    y = jnp.column_stack((heat, total(KL)/U[:, :1]))
     cap = rate[:, None]*jnp.maximum(y[:-1], y[1:])
     return y, link, cap
 

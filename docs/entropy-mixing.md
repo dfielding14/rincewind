@@ -6,6 +6,8 @@ An adiabatically expanding wind gets colder with radius. Imagine displacing a pa
 
 Use **`Medium(entropy_mixing=True, turbulence=...)`** in the cgs wind to test this picture. One signed flux responds to the gradient of the thermal adiabat over an eddy turnover time. It travels with the wind and exchanges energy with the eddies through pressure work. A flux made near the stars can persist for some distance into an isentropic region.
 
+If you track separate stellar and cloud-driven eddies, use **`entropy_mixing="separate"`** to let each population respond on its own transport time.
+
 ## Try an open wind
 
 Start from the [adiabatic stellar wind](cascade.md#start-with-a-steady-wind). Turn off dissipation and radiative losses to isolate the effect of mixing. All lengths are in cm.
@@ -62,7 +64,7 @@ D_t k &= -gk\theta+B, & B&=-f\,\partial_r\alpha
 \end{aligned}
 $$
 
-Here $w$ is dimensionless, $|w|\le 1/5$, $\tau=D/\sigma^2$ and $D=C_{\rm mix} L\sqrt{2k}$. Shortening the relaxation time at large imbalance is a modeling choice. The chain rule gives
+Here $w$ is dimensionless, $|w|\le 1/5$, $\tau=D/\sigma^2$ and $D=C_{\rm mix} L\sqrt{2k}$. Shortening the relaxation time at large imbalance is a modeling choice. The smooth relaxation law assumes a positive eddy length and imbalance strictly below the cap. The chain rule gives
 
 $$
 D_t e=-ge\theta-\frac{\partial_r(AF)}{A\rho}-B,\qquad
@@ -93,7 +95,7 @@ $$
 
 A delayed flux can run up the instantaneous entropy gradient. Its decay increases $Q$. One interpretation assumes pressure-balanced parcels with a mass-weighted standard normal variable $Z$, radial speed fluctuation $\sigma Z$ and adiabat $s\exp(wZ-w^2/2)$. The parcel means of the adiabat, entropy and enthalpy flux are then exactly $s$, $c_p Q$ and $F$. Gaussian velocities have no third moment to carry eddy energy.
 
-This assumption ties **all** entropy variance to the flux. The model cannot store uncorrelated parcel contrasts, resolve their buoyancy oscillations or start turbulence in quiet gas. Supersonic eddies, magnetic stress and large pressure fluctuations challenge the parcel picture. With changing ionization, abundances or grain depletion, $s$ still measures a thermal adiabat for the adopted equation of state. $c_p Q$ then omits chemical entropy and changes in particle number. The entropy inequality applies to the isolated mixing step.
+The single-current model ties **all** entropy variance to the flux. It cannot store uncorrelated parcel contrasts, resolve their buoyancy oscillations or start turbulence in quiet gas. Supersonic eddies, magnetic stress and large pressure fluctuations challenge the parcel picture. With changing ionization, abundances or grain depletion, $s$ still measures a thermal adiabat for the adopted equation of state. $c_p Q$ then omits chemical entropy and changes in particle number. The entropy inequality applies to the isolated mixing step.
 
 ## Read the budgets
 
@@ -124,9 +126,29 @@ For specific work $W$ multiply $k_s,X,Y_a$ by $1+W/k_a$. This leaves any purely 
 
 This split assumes rapid redistribution within the isotropic part of the wake. It counts **organized axial motion as a potential heat carrier**. A coherent wake can produce a broad projected line without efficiently exchanging parcels. [Single-cloud measurements](wake-stress.md#what-the-cloud-measurements-constrain) give reason to vary this assumption. There is no independent estimate of the participating fraction in this model.
 
+## When the two response times differ
+
+Use `Medium(entropy_mixing="separate", turbulence=...)` with `Cascade(separate_wakes=True, mixing=...)`. The stellar and wake currents can point in opposite directions, and fresh wake energy dilutes only the wake imbalance. Define $\boldsymbol\sigma=(\sqrt{g k_s},\sqrt{2X})$ for directional wakes or $(\sqrt{g k_s},\sqrt{g k_w})$ for isotropic wakes. Write $\sigma=\|\boldsymbol\sigma\|$ and let $w=(w_s,w_w)$ with $\|w\|\le1/5$. The two currents give one net transport speed $j$,
+
+$$
+j=\boldsymbol\sigma\cdot w,\qquad f=sj,\qquad F=\rho h j,\qquad
+D_t w_i=-\sigma_i\,\partial_r\ln s-\frac{w_i}{\tau_i(1-25\|w\|^2)},\qquad
+\tau_i=\frac{\sqrt3 C_{\rm mix} L_i}{\sigma_i}.
+$$
+
+At $C_{\rm mix}=1/3$ the axial wake response time is $L_w/\sqrt{6X}$. It equals the cascade turnover time $L_w/\sqrt{2k_w}$ at isotropy. A population with zero axial speed has zero current. Work $B=-j\,\partial_r p/\rho$ is still shared over $k_a$. Assigning each current its own work can make the wave equations lose an eigenvector when the currents oppose one another. Sharing the net work avoids that defect and retains the same flux and signal speed bounds.
+
+In the weak, slowly varying limit the diffusivity becomes $D=\sum_i\sigma_i^2\tau_i$. A short wake now **adds** to stellar transport without shortening the stellar turnover time. This sum has a physical motivation in [Taylor's velocity correlation integral](https://empslocal.ex.ac.uk/people/staff/gv219/classics.d/Taylor21.pdf#page=12) if the fluctuations are uncorrelated across populations and each correlation decays on its own $\tau_i$. Neither assumption has been established for winds. Relabeling one population as two equal parts at the same length would artificially raise $D$ by $\sqrt2$.
+
+The entropy balance uses $Q=\ln(s/s_0)-\|w\|^2/2$, current $\rho j$ and production $\sum_i w_i^2/[\tau_i(1-25\|w\|^2)]$. For the parcel interpretation take two independent standard normals $Z_i$, velocity fluctuation $\boldsymbol\sigma\cdot Z$ and parcel adiabat $s\exp(w\cdot Z-\|w\|^2/2)$. Entropy contrasts can persist while the net current vanishes.
+
+The two columns of `state.medium.J` are $Mw_s,Mw_w$. The profile gives `turbulent_power_stellar` and `turbulent_power_wake` in erg/s, which sum to `turbulent_power`. These estimates split the numerical gradient flux by each population's share of the face conductance. This recovers the individual diffusivities for a weak steady gradient in uniform gas with inactive limiters. The split is uncertain on a coarse grid near sharp transitions. The energy budget and enthalpy cap apply to the **sum**. `turbulent_flux_ratio` gives $5\|w\|$.
+
 ## Which disturbances travel upstream?
 
-Write $c^2=\gamma g(e+k)$ for isotropic eddies or $c_f^2=\gamma(p/\rho+gk_s)+6X$ for a directional wake with frozen stresses. Linearize around uniform gas at zero flux and ignore sources. The five coupled wave speeds relative to the gas are $0,\pm\sigma,\pm c$ or $0,\pm\sigma,\pm c_f$. An adiabatic sound wave leaves $s$ unchanged. In a stationary weak entropy disturbance the decay length against a flow of speed $u>0$ is $D/u-u\tau$, positive only for $u<\sigma$.
+Write $c^2=\gamma g(e+k)$ for isotropic eddies or $c_f^2=\gamma(p/\rho+gk_s)+6X$ for a directional wake with frozen stresses. Linearize around uniform gas with all currents zero and ignore sources. The five coupled wave speeds relative to the gas are $0,\pm\sigma,\pm c$ or $0,\pm\sigma,\pm c_f$. An adiabatic sound wave leaves $s$ unchanged. Including relaxation, the decay length $\ell$ of a stationary weak entropy disturbance against a flow of speed $u>0$ is $D/u-u\tau$ for one current. For two, solve $u=\sum_i \sigma_i^2 \tau_i/(\ell+u\tau_i)$. In either case a positive $\ell$ exists only for $u<\sigma$.
+
+Separate response times can **shorten** the upstream reach even as they increase $D$. Take $\sigma_s=0.6\sigma$, $\sigma_w=0.8\sigma$, $L_w=L_s/30$ and $C_{\rm mix}=1/\sqrt3$. At $u=0.25\sigma$, changing from one response time to two increases $\ell/L_s$ from 1.43 to 2.11. At $u=0.8\sigma$ it falls from 0.172 to 0.040. In the faster flow the stellar motions alone cannot carry a disturbance upstream, and the wake loses its memory quickly.
 
 In the nonlinear smooth equations **$1.10c$ or $1.11c_f$ bounds all five speeds**. For the directional timestep take the larger $c_f$ at the current and relaxed wake fractions. The solver adds the gas speed relative to the grid. The bound excludes radiation, shocks, active limiters and other streams.
 
@@ -143,49 +165,80 @@ Set $a=\sigma^2$. Define the compression and work coefficients
 $$
 q=(g^2 k_s+4X)/a,\qquad \beta=a/k_a.
 $$
-For isotropic turbulence take $q=\beta=g$ and $c_f=c$. For a directional wake $g\le\beta\le q\le2$ by $k_s+X\le k_a\le k_s+3X$ and $a^2\le(k_s+X)(g^2k_s+4X)$. In either case $c_f^2=\gamma p/\rho+(1+q)a$. In the principal part $D_t\ln a=-q\,\partial_r v+B/k_a$. Area gradients, return to isotropy and flux relaxation act as local sources.
+For isotropic turbulence take $q=\beta=g$ and $c_f=c$. In either case $c_f^2=\gamma p/\rho+(1+q)a$. In the principal part $D_t\ln a=-q\,\partial_r v+B/k_a$. Area gradients, return to isotropy and flux relaxation act as local sources.
 
-Put $z=(\lambda-v)/c_f$, $x=a/c_f^2$, $b^2=(1+q)x$, $T_p=1-b^2$, $d=w\sqrt x$ and $m=\beta T_p w^2/2$. With positive heat and axial variance, $0<b<1$. Take $r=\delta\ln\rho$, $l=\delta\ln a$. In variables $(r,\delta v/c_f,\delta\ln s,l,\delta w)$ the principal matrix relative to the gas in units of $c_f$ is
-
-$$
-\begin{pmatrix}
-0&1&0&0&0\\
-1-qx&0&T_p&x&0\\
-d&0&d&d/2&\sqrt x\\
-\beta T_p d/x&q&\beta T_p d/x&0&0\\
-0&0&\sqrt x&0&0
-\end{pmatrix}.
-$$
-
-With directional wakes, $\delta X-X[l+(2-q)r]$ and $\delta Y-Y_a[l-qr]$ propagate independently with the gas. These two extra modes remain independent at zero flux. The five coupled modes have polynomial
+Use $j=\sigma w$ and $\chi=qj/c_f$ for a single current. For separate currents put $H=(g,2)$ for directional wakes or $(g,g)$ for isotropic wakes, $n_i=\sigma_i/\sigma$ and $\chi=\sum_i H_i \sigma_i w_i/c_f$. Then $q=\sum n_i^2 H_i$. With either law put
 
 $$
-P(z)=z(z^2-b^2)(z^2-dz-x-m)-T_p(z+\beta d)(z^2+qdz/2-x).
+z=(\lambda-v)/c_f,\quad x=a/c_f^2,\quad b^2=(1+q)x,\quad
+T_p=1-b^2,\quad d=j/c_f,\quad m=\beta T_p d^2/(2x).
 $$
 
-For $0<w\le1/5$, $P$ has signs $+,-,+,-$ at $-b,-\beta d,0,b$ respectively. At $\pm b$ the last factor is $qx(1\pm w\sqrt{1+q}/2)>0$. At $-\beta d$ the first quadratic after $z(z^2-b^2)$ is $\beta(\beta+1)d^2-x-m<0$. There are five separated real roots. Reversing $w$ reverses every speed.
+With positive heat and axial variance, $0<b<1$. Take $r=\delta\ln\rho$, $U=\delta v/c_f$, $P_1=\delta\ln(\rho s)$, $l=\delta\ln a$ and $J_1=\delta j/c_f$. The linearized principal equations are
 
-For $z>1$, put $Z=z^2$. Then
 $$
-\frac{P(z)}{Z-x}=z(Z-1)-mz-w\sqrt x\,R,\qquad
-R=\beta T_p+\frac{Z[Z-1+(1+q/2)T_p]}{Z-x}>0.
+\begin{aligned}
+zr&=U,\\
+zU&=x(r+l)+T_p P_1,\\
+zP_1&=U+dP_1+J_1,\\
+zl&=qU+(\beta T_p d/x)P_1,\\
+zJ_1&=\chi U/2+(x+m)P_1-xr .
+\end{aligned}
 $$
-Replacing $\beta$ by $q$ bounds $R$ above by
-$Z+3q/2-q(1+q)x-q[Z(3+q)-1]x/[2(Z-x)]\le C-Nx$, with $C=Z+3q/2$ and $N=q(4+3q)/2$. Thus $\sqrt x\,R\le2\sqrt{C^3/N}/(3\sqrt3)$. At $z=1.11$, $C^3/N<7.6$ at both endpoints of $g\le q\le2$. Its derivative has the sign of $9q^2/2+(12-6Z)q-4Z$, so any interior stationary point is a minimum. Hence
+
+With directional wakes, $\delta X-X[l+(2-q)r]$ and $\delta Y-Y_a[l-qr]$ propagate with the gas. For two isotropic populations the energy fraction is passive. For separate currents $n_s\,\delta w_w-n_w\,\delta w_s$ is also passive. These variables complete the basis even at $j=0$ for positive occupied variances. The five coupled modes have polynomial
+
 $$
-mz+|w|\sqrt x\,R\le z/25+2\sqrt{7.6}/(15\sqrt3)<z(Z-1).
+P(z)=z(z^2-b^2)(z^2-dz-x-m)-T_p(z+\beta d)(z^2+\chi z/2-x).
 $$
-For $q=\beta=g$ use $z=1.10$, $m\le1/75$ and $C^3/N<5.4$ in the same inequality. This bounds both outer roots. In a purely axial wake with $x=1/9$ and $w=0.19995$, the fastest speed is $1.10018c_f$. The isotropic bound would miss it.
+
+Take $d>0$ and $L=1/5$. Then $d\le L\sqrt x$, $|\chi|\le 2L\sqrt x$ and $P$ has signs $+,-,+,-$ at $-b,-\beta d,0,b$ respectively. At $\pm b$ the last factor is at least $x(q-L\sqrt{1+q})>0$. At $-\beta d$ the first quadratic is $\beta(\beta+1)d^2-x-m<0$. There are five separated real roots. Reversing all memories reverses every speed. At $d=0$ the quartic $P(z)/z=(z^2-1)(z^2-x)-T_p\chi z/2$ is positive at zero and negative at $\pm b$. Opposing currents can thus shift the sound speed even at zero net flux if their responses to compression differ.
+
+To bound the outer roots use $V=(q-g)(2-q)$ and $H_*=\sqrt{q^2+V}$. For directional wakes $1/\beta\ge(k_s+X)/a=(g+2-q)/(2g)$ and $k_a\le k_s+3X$. Consequently $g\le\beta\le q\le2$ and $q-\beta\ge V/2$. Also $H_*-q\le V/(2q)$. With two currents $V$ is the variance of $H_i$ weighted by $n_i^2$.
+
+For $z\ge1.10$ put $Z=z^2$, $A=Z-b^2+\beta(1-x/Z)T_p$, $B_1=T_p/2$. Expand
+
+$$
+P(z)/z=(Z-1)(Z-x)-z(Ad+B_1\chi)-m(Z-b^2)-T_p\beta d\chi/2 .
+$$
+
+Cauchy–Schwarz and $A\ge T_p$ give
+$$
+|Ad+B_1\chi|\le L\sqrt x\sqrt{(A+qB_1)^2+B_1^2 V}
+             \le L\sqrt x(A+qB_1+T_p V/8).
+$$
+Since $Z>2x$, replacing $\beta$ by $q$ in $A$ increases it by at least $T_p V/4$. Also $|\chi|\le L H_*\sqrt x$, so
+$$
+m(Z-b^2)+T_p\beta d\chi/2\le T_p\beta L^2[Z-x+(H_*-q)x]/2
+                             \le T_p qL^2 (Z-x)/2.
+$$
+Both $P(z)/(Z-x)$ and $-P(-z)/(Z-x)$ are thus bounded below by
+$$
+z(Z-1)-z T_p qL^2/2-L\sqrt x\,R,\qquad
+R=q T_p+\frac{Z[Z-1+(1+q/2)T_p]}{Z-x}.
+$$
+Substituting $T_p=1-(1+q)x$ gives $R\le C-Nx$, with $C=Z+3q/2$ and $N=q(4+3q)/2$. Hence $\sqrt x\,R\le2\sqrt{C^3/N}/(3\sqrt3)$. At $z=1.11$, $C^3/N<7.6$ at both endpoints of $g\le q\le2$. Its derivative has the sign of $9q^2/2+(12-6Z)q-4Z$, so any interior stationary point is a minimum. Therefore
+$$
+z T_p qL^2/2+L\sqrt x\,R\le z/25+2\sqrt{7.6}/(15\sqrt3)<z(Z-1).
+$$
+For $q=\beta=g$ use $z=1.10$, $T_p qL^2/2\le1/75$ and $C^3/N<5.4$. This bounds both outer roots. In a purely axial wake with $x=1/9$ and $w=0.19995$, the fastest speed is $1.10018c_f$. The isotropic bound would miss it.
 
 </details>
 
 ## Conservative mixing on the grid
 
-The [kernel](../rincewind/radhydro/entropy_mixing.py) insulates the end faces. It applies the [shock veto](../rincewind/turbulence.py) to the total pressure along the tube. Both cells need active eddies. With two populations, multiply transport by the sum of the smaller shares of axial variance at each face. Completely disjoint sources cannot mix.
+The [kernel](../rincewind/radhydro/entropy_mixing.py) insulates the end faces. It applies the [shock veto](../rincewind/turbulence.py) to the total pressure along the tube. Both cells need active eddies. A single current uses the total speed times the sum of the smaller shares of axial variance at each face. For separate currents each population must exist on both sides to carry heat. Completely disjoint sources cannot mix.
 
-At fixed cell mass and volume, let $H$ be the signed outward transfer of $Ms$. Use subscripts $l,r$ for the neighboring cells and $\Delta_f y=y_r-y_l$. Define a bounded log jump $q=2\Delta_f s/(s_l+s_r)$, a drift $d=(w_l+w_r-q)/2$ and the harmonic mean $s_H$. The update uses $H=\Delta t\,W s_H d$. The initial mass rate uses $R=A\rho_H\sigma_H$ times the shared fraction. For conductance $G$ from the [diffusion law](cascade.md#optional-radial-transport) with the harmonic speed, use $W=4RG/(R+\sqrt{R^2+16G^2})$. On a uniform grid with a weak steady gradient this gives the correct diffusivity even for short relaxation lengths. With $u=W/R$, $u^2D+u\sigma\Delta r/2=D$.
+At fixed cell mass and volume, let $H$ be the signed outward transfer of $Ms$. Use subscripts $l,r$ for the neighboring cells, $\Delta_f y=y_r-y_l$ and subscript $H$ for harmonic means. For one current put $n=1$. For two, $n$ is a unit vector along the componentwise harmonic speeds $\boldsymbol\sigma_H$ on an open face. Define a bounded log jump $q=2\Delta_f s/(s_l+s_r)$ and a drift $d=[n\cdot(w_l+w_r)-q]/2$. The transfer is $H=\Delta t\,W s_H d$.
 
-Predict the change in the carrier speed due to pressure work before limiting $W$. A frozen carrier can amplify short waves at large $w$ and small $k$. Bound $W|d|$ by $A\min(\rho)\min(\sigma)/5$ times the shared fraction. The same positive rate, including all subsequent reductions, drives the update of $w$.
+For each current let $G_i$ be the [conductance](cascade.md#optional-radial-transport) computed with the smaller speed $\sigma_{\min,i}$ across the face. For a single current include the shared fraction in both $\sigma_H$ and $\sigma_{\min}$. Put $G=\sum G_i$ and $C=A\rho_H\|\boldsymbol\sigma_{\min}\|$. Start with the mass rate
+$$
+W=u A\rho_H\|\boldsymbol\sigma_H\|,\qquad
+u=\frac{4G}{C+\sqrt{C^2+16G^2}}.
+$$
+With a weak steady gradient, uniform coefficients and spacing, and no further reduction in $W$, the memories contribute $u^2 D$ and the upwind flux adds $u\sigma\Delta r/2$. Their sum is $D$, even for short relaxation lengths. For separate currents this correction targets the **total** diffusivity.
+
+Predict the change in the carrier speed due to pressure work before limiting $W$. A frozen carrier can amplify short waves at large $w$ and small $k$. Bound $W|d|$ by $A\min(\rho)\|\boldsymbol\sigma_{\min}\|/5$. The same positive rate, including all subsequent reductions, drives the update of $w$.
 
 After finding the change of $s$ from both faces, evaluate the **secant** $\bar\alpha_i=\Delta e_i/\Delta s_i$ in each cell, using $e_i\propto s_i^\gamma$ at fixed density. Move energy $H(\bar\alpha_l+\bar\alpha_r)/2$ through the face and give **each** neighbor eddy work $-H\Delta_f\bar\alpha/2$. These updates conserve energy and $Ms$ and give the prescribed thermal change in each cell. They avoid subtracting nearly equal large thermal energies to recover a tiny $k$.
 
@@ -196,29 +249,35 @@ Let $a,b$ be $\Delta t\,W/M_i$ on the left and right faces of cell $i$. Cap each
 
 The secant ratio is $\bar\alpha_i/\alpha_i=\int_0^1(1+t\xi)^g dt$. Its difference from unity is at most $|\xi|/2$. Before applying the eddy limit, set $E_i=\alpha_i(|H_{i-1/2}|+|H_{i+1/2}|)/(2M_i s_i)$. The maximum eddy drain from either neighbor is bounded by $\max[0,H\Delta_f\alpha+|H|(E_l+E_r)]/2$. Reduce $H$ and $W$ together so this bound uses at most one quarter of either energy reserve, $Mk$ or $Mk_a$. The bound remains valid if another face is reduced. Each active component retains at least half its energy during transport.
 
-For the entropy check put $X=q+\Delta_f w$, $Y=\Delta_f w-q$, $\delta=a-b$ and $r=3\delta^2$. Now use $-$ and $+$ for the left and right faces of cell $i$. Its increments before relaxation are
-
+For the entropy check take $-$ and $+$ to denote the left and right faces of a cell. Put $y=n\cdot\Delta_f w$, $\delta=a n_- - b n_+$ and $t=\delta\cdot w$. Define
 $$
-\begin{aligned}
-\xi &=\delta w-\tfrac12(aX_-+bY_+)-\tfrac12(aq_-d_-+bq_+d_+),\\
-\zeta=\Delta w&=-r w-\tfrac12(aX_--bY_+).
-\end{aligned}
+U=a(q_-+y_-),\quad V=b(y_+-q_+),\quad I=a q_- d_-,\quad J=b q_+ d_+ .
 $$
-
-The term $r w$ damps changes of the carrier rate and is second order in $\Delta t$. Summing by faces gives
-
+The cell increments before relaxation are
 $$
-2\sum M_i(\xi_i-w_i\zeta_i)
-=\sum_f\Delta t\,W_f[q_f^2+(\Delta_f w)^2]+2\sum_i M_i r_i w_i^2 .
+\xi=t-(U+V+I+J)/2,\qquad \zeta=\Delta w=-3\delta t-(n_- U-n_+ V)/2.
 $$
 
-Since $\xi\ge-2/15$, $\ln(1+\xi)\ge\xi-(15/13)\xi^2/2$. To bound the quadratic cost, separate the terms in $X,Y$ from the others and use $|u+v|^2\le2(|u|^2+|v|^2)$. This gives
-
+The term $-3\delta t$ damps changes of the carrier rate and is second order in $\Delta t$. Summing by faces gives
 $$
-\xi^2+\zeta^2\le a^2 X_-^2+b^2 Y_+^2+3(aq_-d_-)^2+3(bq_+d_+)^2
-                         +(3+18\delta^2)\delta^2 w^2 .
+2\sum_i M_i(\xi_i-w_i\cdot\zeta_i)
+=\sum_f\Delta t\,W_f(q_f^2+y_f^2)+6\sum_i M_i t_i^2.
+$$
+Since $\xi\ge-2/15$, $2\ln(1+\xi)\ge2\xi-(15/13)\xi^2$. The quadratic cost satisfies
+$$
+\xi^2+\|\zeta\|^2\le\tfrac76(U^2+V^2)+3(I^2+J^2)+\tfrac{14}3 t^2 .
+$$
+To check this, divide the five columns of the linear map to $(\xi,\zeta)$ by the square roots of these weights. With $c=3/14$, the map times its transpose has first diagonal entry $3c+1/6$, cross terms $c(n_- - n_+ -3\delta)$ and remaining block $c(n_- n_-^\mathsf T+n_+ n_+^\mathsf T+9\delta\delta^\mathsf T)$. At a closed face choose either unit vector since its rate vanishes. Put $k=3(a+b)\le2$. Nonnegative components of $n_\pm$ and $3a,3b\le1$ imply $\|3\delta\|^2\le k$ and $\|n_- - n_+ -3\delta\|^2\le2-k$. The block norm is thus at most $c(2+k)$. The largest eigenvalue of the product is less than unity since
+$$
+(1-3c-1/6)[1-c(2+k)]-c^2(2-k)\ge5/294>0 .
 $$
 
-Sum with weight $15M_i/13$. The coefficient multiplying $\Delta t\,W_f[q_f^2+(\Delta_f w)^2]$ is at most $(15/13)(2+6d^2)\min(1,1/(5|d|))/3<1$ for $|d|\le1.2$. Also $(15/13)(3+18\delta^2)\delta^2\le2r$. The first-order gain thus covers the quadratic cost. Relaxation reduces $|w|$ further. Consequently $\sum_i M_i Q_i$ cannot fall in this step, up to roundoff. This is a global bound on the mixing operator. Accuracy of the coupled wind still requires refinement.
+Sum the cost with weight $15M_i/13$. The coefficient multiplying $\Delta t\,W_f(q_f^2+y_f^2)$ is at most $(15/13)(7/3+6d^2)\min(1,1/(5|d|))/3\le193/195$ for $|d|\le1.2$. Also $(15/13)(14/3)<6$. The first-order gain covers the quadratic cost.
+
+Finally let $v=w+\zeta$, $z=5\|v\|$ and $t_i=\Delta t/[\tau_i(1+5\|w\|)]$. Relax each component to
+$$
+w'_i=\frac{2v_i}{1+t_i+z+\sqrt{(1+t_i-z)^2+4t_i z}} .
+$$
+Each denominator is at least $2\max(1,z)$, so $\|w'\|\le\min(1/5,\|v\|)$. This step approximates the nonlinear rate to first order away from the cap. Consequently $\sum_i M_i Q_i$ cannot fall in the isolated mixing update, up to roundoff. Accuracy of the coupled wind still requires refinement.
 
 </details>

@@ -343,6 +343,7 @@ class Wind:
         Flux memory adds instantaneous signed face powers and caps [erg/s],
         a per-cell flux ratio and a flag for clipping at the current state.
         Entropy mixing also gives entropy_work_rate [erg/s] received by the eddies.
+        Separate currents give turbulent_power_stellar and turbulent_power_wake [erg/s].
         """
         net, g = self.inputs.plasma, self.grid(state)
         U = state.U
