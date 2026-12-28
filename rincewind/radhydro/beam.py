@@ -164,7 +164,10 @@ def surfaces(law, model, a, extra, slip, volume):
     if law.geometry == "sphere":
         return area.T, None
     fraction = retained_fraction(C, extra.retained_mass)
-    shape = jnp.maximum(1., extra.surface/_safe(sphere_measure(C)))
+    # No surface inventory is stored when cloud stretching is disabled.
+    shape = 1.
+    if model.clouds.stretching:
+        shape = jnp.maximum(1., extra.surface/_safe(sphere_measure(C)))
     mach2 = slip.T**2*a.density[:, 0]/(GAMMA*a.pressure[:, 0])
     exposed = model.clouds.law.capture_area(fraction, shape, mach2, radius, C[..., 4], volume)
     sides = jnp.clip(1.-jnp.cbrt(fraction)**2/_safe(exposed), 0., 1.)

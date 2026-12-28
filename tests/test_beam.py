@@ -46,6 +46,28 @@ class BeamTests(unittest.TestCase):
         assert_allclose((w*v**2*mu2).sum(-1)/norm, 1.+slip**2, rtol=1.e-5)
         assert_allclose((w*v**2*(1.-mu2)).sum(-1)/norm, 3., rtol=1.e-5)
 
+    def test_unstretched_tail(self):
+        from rincewind.cloud_laws import CloudTail
+        from rincewind.radhydro import matter
+
+        clouds = Clouds(0., 0., 1.e28, 1.e12, law=CloudTail(stretch=0.))
+        model = rh.Medium(clouds, implicit=True, interface_cx=table(), beam=rh.Beam())
+        R = 1.e19
+        w = rh.Wind([0., R, 2.*R], R, network(), medium=model)
+        s = w.initial(1., 3.e6, clouds=rh.CloudSeed(1.e-24, temperature=1.e4))
+        extra = s.medium._replace(retained_mass=s.medium.cold[..., 0]/8.)
+        g = w.grid(s)
+        a = matter.phases(g, s.U, s.ions, extra, model.layers)
+        args = model, a, extra, np.zeros((2, 1)), g.volume
+        sphere, _ = beam.surfaces(rh.Beam(), *args)
+        for geometry in ("random", "aligned"):
+            area, side = beam.surfaces(rh.Beam(geometry=geometry), *args)
+            # One eighth of the cloud mass gives a head of half the radius.
+            self.assertEqual(area.shape, sphere.shape)
+            assert_allclose(area, sphere/4.)
+            if geometry == "aligned":
+                assert_allclose(side, 0., atol=1.e-14)
+
     def test_thin_layer_renewal(self):
         layers = (.8, .19999, 1.e-5)
         law = rh.CloudTurbulence(mixing=.2)
