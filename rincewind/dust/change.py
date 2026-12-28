@@ -17,13 +17,19 @@ _YIELD = (
 
 
 def sputtering(model, nH, T):
-    """Positive radius loss rate [cm/s] at H nucleus density [cm⁻³] and T [K]."""
+    """Positive radius loss rate [cm/s] at H nucleus density [cm⁻³] and T [K].
+
+    Use model=None for the default graphite and silicate rates in that order.
+    A mixture returns one rate per size bin including its sputter multiplier.
+    """
     hot = jnp.clip(T, 1.e4, 1.e10)
     p = jnp.polyval(jnp.asarray(_YIELD).T[::-1], jnp.log10(hot)[..., None])
     materials = (1.e-4 / 31557600.) * 10.**p
+    n = jnp.where(jnp.asarray(T) >= 1.e4, nH, 0.)
+    if model is None:
+        return n[..., None] * materials[..., :2]
     generic = 3.2e-18 * 1.4 / (1. + (2.e6/hot)**2.5)
     rates = jnp.concatenate((generic[..., None], materials), axis=-1)
-    n = jnp.where(jnp.asarray(T) >= 1.e4, nH, 0.)
     return n[..., None] * model.sputter * rates[..., model.yield_index]
 
 

@@ -58,6 +58,7 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
     this grid. Start and finish are specific energies, and limit is
     an optional finite residence time [s]. An unsupported or stalled
     complete path gives infinite time and zero release and erosion.
+    Use model=None for graphite and silicate without a size distribution.
     """
     weights, released = time_weights(energy, power, start, finish, limit)
     length = (weights*nH) @ dust.sputtering(model, 1., temperature)
@@ -93,18 +94,37 @@ def _sample(supplied, remaining, ratio, cycles, hot_mass):
     return supplied*bound*common
 
 
+def _pairs(supplied, remaining, ratio, cycles, hot_mass):
+    """Sample each parent stream before partitioning its surviving donors."""
+    cohorts = supplied.ndim == 3
+    hot = supplied.sum(0) if cohorts else supplied
+    cold = remaining.sum(0) if cohorts else remaining
+    sampled = _sample(hot, cold, ratio, cycles, hot_mass)
+    fraction = ratio*sampled/jnp.where(cold > 0., cold, 1.)
+    if cohorts:
+        # Each cohort samples the same fraction of its new hot material.
+        # Reduce both samples if that cohort lacks enough resident gas.
+        share = sampled/jnp.where(hot > 0., hot, 1.)
+        sampled = supplied*share
+        cap = remaining/jnp.where(ratio > 0., ratio, 1.)
+        sampled = jnp.where(ratio > 0., jnp.minimum(sampled, cap), sampled)
+    return sampled, jnp.minimum(ratio*sampled, remaining), fraction
+
+
 def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
           duration, hot_mass, slip, protected):
-    """Process the surviving mixed parcel, separately by donor and layer."""
+    """Process the surviving mixed parcel, separately by donor and layer.
+
+    Supplied and remaining are grams per stream and cell. For unequal
+    capture these arrays and the extensive record after have a leading
+    cohort axis. The cooling path and time limit belong to the parent.
+    """
     m, net, cfg = p.medium.grains, p.plasma, opt.medium
     ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
     if cfg.internal is not None and cfg.internal.capture:
         cost = cost-cfg.internal.capture_work(s, slip, 1.)
     shift = _returned(p, opt, s, (1.-cfg.skin_heat)*cost/(1.+ratio))
-    sampled = _sample(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
-    requested = ratio*sampled
-    fraction = requested/jnp.where(remaining > 0., remaining, 1.)
-    cycled = jnp.minimum(requested, remaining)
+    sampled, cycled, fraction = _pairs(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
     untouched = protected + (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
     before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))
     # The last layer field holds gas enthalpy. Preserve it. Only change
@@ -115,9 +135,10 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
     resident = matter.layers(untouched, cfg.layers)[..., ni:-1]
     new = matter.layers(after, cfg.layers).at[..., :ni].add(atoms.sum(0))
     new = new.at[..., ni:-1].set(resident+jnp.concatenate(solids, -1).sum(0))
-    exposed = grain_budget._materials(p, grains.mass.sum((1, 2, 3)))
+    axes = tuple(range(1, grains.mass.ndim-1))
+    exposed = grain_budget._materials(p, grains.mass.sum(axes))
     loss = grain_budget._materials(p, grains.mass-solids.mass)
-    loss = jnp.maximum(loss, 0.).sum((1, 2, 3))
+    loss = jnp.maximum(loss, 0.).sum(axes)
     changed = (sampled > 0.) & jnp.any(shift > 0., -1)
     new = jnp.where(changed[..., None], new.reshape(after.shape), after)
     return new, jnp.stack((exposed, loss)), fraction

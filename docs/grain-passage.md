@@ -36,7 +36,7 @@ The operator samples grains in $G'$ and $r G'$, subject to two bounds. In one co
 
 The operator processes each donor and each layer separately before combining the survivors. The cycled cold mass is capped at the available amount. The wind retries the step if the requested fraction exceeds the cloud step limit. Over many steps, the same grains can participate repeatedly. Histories are mixed within each size bin. Use the [size grid](dust-evolution.md) for a population with a range of exposure times.
 
-In the output of `wind.transfers(state)`, `dust_capture_processed` counts grain mass entering these passages and `dust_capture_eroded` counts the amount removed. Both are grams, with rows for the hot and resident donors and columns for graphite and silicate. Repeated exposure can make the first sum exceed the inventory. **Both erosion rows are already included in the cloud row of `dust_eroded`.** Gross exchanges in `dust_received` retain their usual meaning.
+In the output of `wind.transfers(state)`, `dust_capture_processed` counts grain mass selected for these passages, even when the available cooling energy is zero. `dust_capture_eroded` counts the amount removed. Both are grams, with rows for the hot and resident donors and columns for graphite and silicate. The hot donor can include material shed by clouds in the same substep. Repeated exposure can make the first sum exceed the inventory. **Both erosion rows are already included in the cloud row of `dust_eroded`.** Gross exchanges in `dust_received` retain their usual meaning.
 
 ## What does a passage cost?
 
@@ -51,6 +51,8 @@ Here $h$ is specific enthalpy including any ionization contribution, $\mathcal L
 The carrier receives sputtered nuclei as neutral gas. Its mass, momentum, total energy and ionization potential are unchanged by this step. For a tail with `cooling_fraction` $p$, stop at $h_c+(1-p)(h_m-h_c)$, where the gas meets its capture criterion. Let $q$ be the thermal enthalpy and relative kinetic energy lost per gram of captured hot material, after reserving any stirring work and `skin_heat`. If the trajectory costs more, stop earlier at $h_m-q/(1+r)$. This excludes turbulent dropout and losses of escaping parcels. **Do not add the CIE energy drop to the radiated energy.**
 
 ## A prescribed path
+
+Run [`python examples/grain_passage.py`](../examples/grain_passage.py) to cool gas to $10^5$ K along the bundled [solar loss curve](radhydro.md), with a fixed heat capacity for fully ionized H and He. At $P/k_B=10^5$ K cm⁻³ a parcel starting at $5\times10^5$ K takes 0.197 Myr and removes about 1 nm of radius from either material. Starting at $2\times10^6$ K takes 7.72 Myr. The decrements are 60 nm for graphite and 117 nm for silicate. A 100 nm graphite grain retains only 6.2% of its mass. A 100 nm silicate grain disappears. These results require the parcel to complete the entire descent.
 
 For separate calculations `grain_passage.exposure` accepts a 1D temperature grid and arrays indexed by temperature along their last axis. For example, take a fully ionized gas with constant mean particle mass and a constant cooling coefficient per H nucleus pair.
 
@@ -68,10 +70,11 @@ t, paid, da = grain_passage.exposure(
 ions, grains = dust.erode(model, net, ions, grains, da)
 ~~~
 
-`ions` and `grains` are the inventories supplied to this example. Outputs are seconds, erg/g and cm per size bin. Omit `limit` to require a completed path. A stalled or unsupported complete descent gives infinite elapsed time, zero release and zero decrement. A finite residence can include time spent at a stall. Samples of both power and erosion speed are linear in $h$. The code integrates that interpolant analytically and clips the final interval to the time available.
+`ions` and `grains` are the inventories supplied to this example. Outputs are seconds, erg/g and cm per size bin. Pass `None` in place of `model` to `exposure` to get just the default graphite and silicate decrements, in that order. Omit `limit` to require a completed path. A stalled or unsupported complete descent gives infinite elapsed time, zero release and zero decrement. A finite residence can include time spent at a stall. Samples of both power and erosion speed are linear in $h$. The code integrates that interpolant analytically and clips the final interval to the time available.
 
 ## Limits
 
 * Processing a fraction of a cloud and returning it immediately is a first-order approximation in time. Check the results against a smaller step and finer grain grid. No material is stored in transit. Escape, breakup, entrainment and drift can interrupt a passage. An escaping donor gets no additional erosion here and evolves at its new resolved temperature.
 * Use a `CloudTail` or deterministic `MixingParcel` path. A separate stripped-gas carrier and selective capture are unsupported. A returning parcel has one thermal history shared by its participating layers. With a [sectional population](../rincewind/radhydro/events.py), donor exchange and ash return occur between the two half steps for splits, mergers and bin changes. Surviving grains and released nuclei then move with their own stream.
-* Grain cooling of the layer and enriched gas cooling during a single passage are absent. Both can shorten hot passages substantially. The unmeasured hot-to-cold feed ratio often matters more than the numerical accuracy of the integral. This calculation does not calibrate that ratio or predict the number of excursions of individual grains.
+* The path uses the gas abundances of both donors. Collisional losses to grains and line emission from atoms sputtered during the same passage are omitted. Both can shorten hot passages substantially. The unmeasured hot-to-cold feed ratio often matters more than the numerical accuracy of the integral. This calculation does not calibrate that ratio or predict the number of excursions of individual grains.
+* The energy allowance excludes heat reserved for the cloud even if the cloud dissolves immediately after capture and radiates the reserve. This can underestimate erosion on its last passage.

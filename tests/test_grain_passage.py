@@ -15,7 +15,7 @@ from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.population import Sectional
 from rincewind.radhydro import CloudSeed, Medium, Wind, grain_budget, grain_passage, interface, matter
-from rincewind.radiation.atoms import K_B
+from rincewind.radiation.atoms import K_B, M_H
 
 
 @partial(jax.jit, static_argnames="opt")
@@ -47,6 +47,8 @@ class Passages(unittest.TestCase):
         assert_allclose(light, q)
         self.assertTrue(np.all(delta > 0.))
         assert_allclose(x, delta, rtol=2.e-13)
+        _, _, both = call(None, T, 1./T, T, T, T[-1], T[0])
+        assert_allclose(delta, both[m.material], rtol=2.e-13)
 
     def test_stalled_cooling_and_invalid_path(self):
         m = dust.mixture(plasma(), sizes=2)
@@ -162,6 +164,37 @@ class Passages(unittest.TestCase):
         stalled = grain_passage._sample(np.ones(2), np.ones(2), 1., np.zeros(2), 1.)
         assert_array_equal(stalled, 0.)
 
+    def test_cohort_capacity_and_unexposed_clouds(self):
+        w, state = self.wind()
+        p, opt = w.inputs, w.options
+        c = state.medium.cold[:1, :1, 5:]/state.medium.cold[:1, :1, :1]
+        y = np.concatenate((state.ions[:1], state.medium.grains[:1]), -1)/state.U[:1, :1]
+        h = matter.distribute(y, np.zeros(1), opt.medium.layers)
+        theta = opt.medium.clouds.temperature
+        # A contrast of 900 and feed coefficients in the ratio 0.1
+        # require three grams of resident material per incoming gram.
+        s = SimpleNamespace(passive_hot=h, passive_cold=c, present=np.ones((1, 1), bool), active=True,
+                            pressure=1., rho=1./(900.*theta), temperature=theta,
+                            temperature_ratio=900., slip=0., inv_capture=10.)
+        H = np.array([0., .1])[:, None, None]
+        C = np.array([2., .15])[:, None, None]
+        before = H[..., None]*h + C[..., None]*c
+        new, budget, fraction = grain_passage.erode(
+            p, opt, s, H, C, 1.e16, h, c, before, duration=1., hot_mass=10.,
+            slip=0., protected=0.)
+        # The first cohort never participated. The other can process
+        # only half its hot donor. The step test uses the parent demand.
+        assert_array_equal(new[0], before[0])
+        self.assertTrue(np.all(budget[1] > 0.))
+        assert_allclose(fraction, .3/2.15)
+        assert_allclose(budget[0], [.05*grain_budget.layers(p, h)[0],
+                                    .15*grain_budget.layers(p, c)[0, 0]])
+        loss = grain_budget.layers(p, before-new).sum((0, 1, 2))
+        assert_allclose(loss, budget[1].sum(0), rtol=2.e-13)
+        x = matter.layers(new, opt.medium.layers)[..., :-1].sum(-2)
+        assert_allclose(matter.elements(p.plasma, p.medium.grains, x)/(H+C)[..., None],
+                        1., rtol=2.e-13)
+
     def test_tail_criterion(self):
         w, start = self.wind(law=CloudTail(cooling_fraction=.98))
         state, _, error = step(w.inputs, w.options, start, 1.e10)
@@ -263,6 +296,30 @@ class Passages(unittest.TestCase):
         full = replace(m, skin_heat=1.)
         kept = step(w.inputs, replace(w.options, medium=full), start, 1.e9)[0]
         assert_array_equal(w.transfers(kept)["dust_capture_eroded"], 0.)
+
+    def test_enriched_wind_and_dusty_skin(self):
+        base, _ = self.wind(law=CloudTail(cooling_fraction=.98))
+        net = base.inputs.plasma
+        # The synthetic cooling rate stays large even below 10,000 K.
+        model = replace(base.options.medium, dust=base.inputs.medium.grains,
+                        implicit=True, exchange_depth=.25, skin_heat=.1, cloud_floor=1.e4)
+        x = np.asarray(model.cloud_ions)
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model, self_light=False,
+                 mass=1.e22, power=1.e38, injected=x, enrichment={8: 3., 26: .5})
+        seed = CloudSeed(1.e-22, 0., 1.e4)
+        start = w.initial(100., 1.e7, 6.e7, ions=x, clouds=seed)
+        end = w.advance(start, 1.e9)
+        q, b = w.phases(end), w.transfers(end)
+        self.assertTrue(np.all(b["dust_capture_eroded"] > 0.))
+        local = q["elements"]/q["mass"][..., None]
+        self.assertGreater(local[0, 2, 2], 1.+1.e-7)  # oxygen in the skin
+        self.assertLess(local[0, 2, -1], 1.-1.e-7)    # iron in the skin
+        grams = net.nuclei*net.atomic_weight*M_H
+        assert_allclose(local @ grams, 1., rtol=2.e-12)
+        err = w.residuals(end)
+        assert_allclose(err["element_mass"]/(start.initial[0]*grams), 0., atol=2.e-12)
+        assert_allclose(err["energy"]/start.initial[2], 0., atol=2.e-12)
+        assert_allclose(err["dust_mass"]/b["dust_initial"], 0., atol=2.e-12)
 
     def test_validate_path(self):
         with self.assertRaisesRegex(ValueError, "deterministic"):
