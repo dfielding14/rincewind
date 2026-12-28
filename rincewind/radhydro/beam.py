@@ -29,6 +29,7 @@ class Beam:
     helium: bool = False
     streams: tuple | None = None
     renewal: float = 0.
+    renewal_from: str = "adjacent"
     surface_response: bool = False
     reserve_drag: bool = True
     proton_return: float = 1.
@@ -49,6 +50,8 @@ class Beam:
             object.__setattr__(self, "streams", streams)
         if not 0. <= self.renewal <= 1.:
             raise ValueError("Choose a surface renewal fraction in [0, 1]")
+        if self.renewal_from not in ("adjacent", "core"):
+            raise ValueError("Use the adjacent layer or the core for additional renewal")
         if self.geometry not in ("sphere", "random", "aligned"):
             raise ValueError("Choose sphere, random or aligned cloud geometry")
         if self.face not in ("exterior", "skin"):

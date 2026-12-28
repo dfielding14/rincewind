@@ -65,14 +65,20 @@ def rates(law, weights, volume, radius, dispersion, beam=None):
     rate *= resolution(jnp.diff(center, axis=-1), length)
     rates = connections(left, right, width, length, rate, sphere=flux)
     if beam is not None and beam.renewal:
-        # Shorter eddies can exchange gas across the outermost internal
-        # face. Each side supplies at most rho*sigma/sqrt(2*pi) per area.
+        # Each side supplies at most rho*sigma/sqrt(2*pi) per area.
         current = jnp.asarray(weights)*dispersion/jnp.where(share > 0., share, 1.)
-        capacity = 3.*right[..., -2]**2*jnp.minimum(current[..., -2], current[..., -1])
-        capacity /= jnp.sqrt(2.*jnp.pi)*jnp.where(radius > 0., radius, 1.)
-        spare = jnp.maximum(0., capacity-rates[..., -1, :].sum(-1))
+        capacity = 3.*right[..., :-1]**2*jnp.minimum(current[..., :-1], current[..., 1:])
+        capacity /= jnp.sqrt(2.*jnp.pi)*jnp.where(radius > 0., radius, 1.)[..., None]
+        first = 0 if beam.renewal_from == "core" else len(weights)-2
+        spare = capacity[..., -1]-rates[..., -1, :].sum(-1)
+        # The direct path from the core must fit through EVERY boundary.
+        # Count all existing paths starting inside and ending outside it.
+        for i in range(first, len(weights)-2):
+            used = rates[..., :i+1, i+1:].sum(axis=(-2, -1))
+            spare = jnp.minimum(spare, capacity[..., i]-used)
+        spare = jnp.maximum(0., spare)
         added = beam.renewal*spare*beam.active(len(radius))[:, None]
-        rates = rates.at[..., -2, -1].add(added).at[..., -1, -2].add(added)
+        rates = rates.at[..., first, -1].add(added).at[..., -1, first].add(added)
     return rates
 
 
