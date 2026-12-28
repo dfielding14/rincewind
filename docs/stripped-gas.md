@@ -195,7 +195,8 @@ For the example above at $H/C=0.003,\,0.04,\,0.30$, three layers retain
 in the 512-layer distribution. Six retain 100%, 100% and 98.8% to the
 precision shown. Inspect the fastest and slowest mixtures separately.
 A weak line can come almost entirely from one of them, and its strength
-has no such bound.
+has no such bound. If you know the line yields, try
+[choosing the mixture speeds for their light](mixture-spectra.md).
 
 ### What if the donor ratio changes a lot?
 
