@@ -106,7 +106,7 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     mid, u, flow, flow2, *wake = stages
     source = .5*dt*power*model.fraction
     before = extra.KL+cascade.inject(g.source*source, model.length, separate=model.separate_wakes)
-    entropy = extra.J.shape[1] == 1
+    entropy = extra.J.shape[1] in (1, 2)
     if entropy:
         J = entropy_mixing.dilute(extra.J, extra.KL, before, axial=extra.axial)
         J = flux_memory.passive(J, U[:, 0], u[:, 0], dt*flow, dt*flow2)

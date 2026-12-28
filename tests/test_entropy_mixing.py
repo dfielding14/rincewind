@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
+from scipy.linalg import expm
 
 from rincewind import cascade, stirred
 from rincewind.clouds import Clouds
@@ -46,6 +47,10 @@ class EntropyMixingTests(unittest.TestCase):
             Medium(turbulence=eddies, entropy_mixing=True, displacement=Displacement(1.e23))
         with self.assertRaisesRegex(ValueError, "separate_wakes"):
             Medium(turbulence=cascade.Cascade(mixing=.3), entropy_mixing=True, stress=WakeStress(.7, 1.))
+        with self.assertRaisesRegex(ValueError, "separate_wakes"):
+            Medium(turbulence=cascade.Cascade(mixing=.3), entropy_mixing="separate")
+        with self.assertRaisesRegex(ValueError, "entropy_mixing"):
+            Medium(turbulence=eddies, entropy_mixing="false")
 
     def test_temperature_falls_but_adiabat_can_rise_fall_or_stay_constant(self):
         g = planar(np.linspace(0., 1., 33))
@@ -147,6 +152,81 @@ class EntropyMixingTests(unittest.TestCase):
         assert_allclose(mixing.dilute(J, KL, 2.*KL, axial=np.ones(4), next_axial=np.full(4, .5)), J)
         assert_allclose(mixing.dilute(J, KL, 2.*KL, axial=np.ones(4)), J/np.sqrt(2.))
 
+    def test_separate_currents_can_cancel_and_relax_at_different_rates(self):
+        g = planar(np.arange(9.))
+        U, KL, _ = initial(g, 1., 1., 3.)
+        KL = np.column_stack((.5*KL, .5*KL*[1., .01]))
+        J = U[:, :1]*[.12, -.12]
+        model = cascade.Cascade(mixing=.3, decay=0., separate_wakes=True)
+        p = mixing.powers(model, g, U, KL, J)
+        self.assertGreater(p["turbulent_power_stellar"][4], 0.)
+        assert_allclose(p["turbulent_power_stellar"], -p["turbulent_power_wake"])
+        new, after, j, H, work, _ = step(model, g, U, KL, J, .2)
+        assert_allclose(H, 0., atol=1.e-16)
+        assert_allclose(work, 0., atol=1.e-16)
+        assert_allclose(new, U)
+        assert_allclose(after, KL)
+        self.assertGreater(j[4, 0], 10.*abs(j[4, 1]))
+        assert_allclose(mixing.dilute(J, KL, KL*[1., 1., 4., 4.]), J*[1., .5])
+
+        # The weak steady gradient tests the partial fluxes even when
+        # a cell is one hundred wake lengths wide.
+        slope = .0001
+        U, _, _ = initial(g, 1., np.exp(GAMMA*slope*g.center), 3.)
+        D = model.mixing*np.sqrt(3.)*np.array([1., .01])
+        c = np.sqrt(2.)
+        u = 4.*D.sum()/(c+np.hypot(c, 4.*D.sum()))
+        p = mixing.powers(model, g, U, KL, -u*U[:, :1]*slope*D)
+        h = GAMMA*np.exp(GAMMA*slope*g.edge[1:-1])/(GAMMA-1.)
+        for i, name in enumerate(("stellar", "wake")):
+            assert_allclose(p["turbulent_power_"+name][1:-1], -h*slope*D[i], rtol=1.e-8)
+
+    def test_separate_currents_compete_for_one_work_and_entropy_budget(self):
+        rng = np.random.default_rng(14)
+        g = planar(np.r_[0., np.cumsum(10.**rng.uniform(-1., 1., 64))])
+        rho, p, k = 10.**rng.uniform(-1., 1., (3, 64))
+        U, KL, _ = initial(g, rho, p, k*p/rho*1.e-3)
+        m = U[:, 0]
+        f, angle = rng.uniform(0., 1., (2, 64, 1))
+        f[4:6, 0] = [1., 0.]
+        KL = np.column_stack((KL*f, KL*(1.-f)*[1., .001]))
+        J = .199*m[:, None]*np.column_stack((np.sin(2.*np.pi*angle), np.cos(2.*np.pi*angle)))
+        model = cascade.Cascade(mixing=1.e8, separate_wakes=True, decay=0.)
+        new, kl, j, H, work, _, a = step(model, g, U, KL, J, 1.e6, axial=rng.random(64))
+        self.assertEqual(H[5], 0.)  # The populations on opposite sides are disjoint.
+        assert_allclose(new[:, 2], U[:, 2]-np.diff(H), rtol=3.e-14)
+        assert_allclose(cascade.energy(kl), cascade.energy(KL)+work, rtol=3.e-14)
+        self.assertTrue(np.all(kl >= .5*KL))
+        s, t = adiabat(g, U, KL), adiabat(g, new, kl)
+        assert_allclose(m @ t, m @ s, rtol=3.e-14)
+        self.assertGreater(m @ (np.log(t/s)-.5*(j*j-J*J).sum(1)/m**2), 0.)
+        self.assertLessEqual((np.linalg.norm(j, axis=1)/m).max(), mixing.LIMIT+1.e-15)
+        p = mixing.powers(model, g, new, kl, j, axial=a)
+        assert_allclose(p["turbulent_power_stellar"]+p["turbulent_power_wake"],
+                        p["turbulent_power"], atol=1.e-14)
+        self.assertTrue(np.all(abs(p["turbulent_power"]) <= p["turbulent_heat_cap"]*(1.+1.e-14)))
+
+    def test_two_turnover_times_reproduce_the_coupled_weak_mode(self):
+        g = planar(np.linspace(0., 1., 257))
+        model = cascade.Cascade(mixing=1./np.sqrt(3.), decay=0., separate_wakes=True)
+        sigma = np.array([.6, .8])
+        tau = np.array([.2, .005])
+        angle = 2.*np.pi*g.center
+        eps, end = 1.e-5, .55
+        U, _, _ = initial(g, 1., (1.+eps*np.cos(angle))**GAMMA, 1.5)
+        K = 1.5*U[:, :1]*sigma**2
+        KL = np.stack((K, K*sigma*tau), axis=2).reshape(-1, 4)
+
+        def evolve(_, state):
+            return mixing.step(model, g, *state, end/1024)[:3]
+
+        u, k, j = jax.lax.fori_loop(0, 1024, evolve, (U, KL, np.zeros_like(K)))
+        amplitude = np.r_[np.mean((adiabat(g, u, k)-1.)*np.cos(angle)),
+                          np.mean(j/u[:, :1]*np.sin(angle[:, None]), axis=0)]
+        a, b = 2.*np.pi*sigma
+        rates = np.array([[0., -a, -b], [a, -1./tau[0], 0.], [b, 0., -1./tau[1]]])
+        assert_allclose(2.*amplitude/eps, expm(rates*end)[:, 0], atol=.01)
+
     def test_weak_mode_in_wave_and_diffusion_limits(self):
         g = planar(np.linspace(0., 1., 257))
         mode = np.cos(2*np.pi*g.center)
@@ -184,13 +264,13 @@ class EntropyMixingTests(unittest.TestCase):
         self.check_restart()
 
     def test_directional_wakes_in_moving_tube_restart(self):
-        self.check_restart(WakeStress(.84, 4.6))
+        self.check_restart(WakeStress(.84, 4.6), "separate")
 
-    def check_restart(self, stress=None):
+    def check_restart(self, stress=None, entropy=True):
         R = 3.e18
         eddies = cascade.Cascade(.1, R/10, mixing=.3, separate_wakes=True, ejecta_drag=1. if stress else 0.)
         medium = Medium(clouds=Clouds(0., 2.e6, 1.e29, 7.e11), wake=Wake(),
-                        turbulence=eddies, cascade_delay=True, entropy_mixing=True, stress=stress)
+                        turbulence=eddies, cascade_delay=True, entropy_mixing=entropy, stress=stress)
         wind = Wind(np.linspace(0., 2*R, 11), R, hydrogen(), medium=medium, mode="cie",
                     mass=1.e19, power=1.e34, material_face=5, material_cells=1,
                     geometry=Flared(R, R, omega=np.pi) if stress else None)
@@ -211,6 +291,9 @@ class EntropyMixingTests(unittest.TestCase):
         self.assertTrue(np.all(abs(profile["turbulent_power"]) <= profile["turbulent_heat_cap"]))
         self.assertFalse(profile["turbulent_flux_clipped"].any())
         self.assertNotEqual(wind.transfers(state)["entropy_work"], 0.)
+        if entropy == "separate":
+            assert_allclose(profile["turbulent_power_stellar"]+profile["turbulent_power_wake"],
+                            profile["turbulent_power"])
         if stress:
             self.assertGreater(wind.transfers(state)["ejecta_drag"], 0.)
             self.assertTrue(np.any(profile["sigma_axial"] > profile["sigma_transverse"]))
