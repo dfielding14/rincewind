@@ -300,10 +300,12 @@ def wave_limit(p, opt, g, s, motion):
     if clouds is None:
         return jnp.inf
     C = s.medium.cold
-    limit = cold_flow.wave_limit_grid(C, g, motion, opt.cfl)
+    linear = opt.medium.cloud_advection == "linear"
+    limit = cold_flow.wave_limit_grid(C, g, motion, opt.cfl, linear=linear)
     if clouds.mdot:
         source = cold_flow.injection(clouds, g, p.medium.radius, geometry=opt.geometry)
-        limit = jnp.minimum(limit, cold_flow.wave_limit_grid(source, g, motion, opt.cfl))
+        injected = cold_flow.wave_limit_grid(source, g, motion, opt.cfl, linear=linear)
+        limit = jnp.minimum(limit, injected)
     if s.medium.cloud_V is not None:
         return jnp.minimum(limit, opt.cfl*response.limit(g, s.U, C, s.medium.cloud_V))
     proxy = occupied.full(g, s.U, C, opt.medium.displacement)
@@ -420,7 +422,8 @@ def hydro(p, opt, s, dt, mass, power, move):
         C = pack_moments(C, model.clouds, extra._asdict())
         src = pack_moments(src, model.clouds)
         result = cold_flow.transport_grid(C, g, h, dt, src, hc=None, sink=g.edge[0] > 0.,
-                                          source_phi=g.phi, faces=tally is not None)
+                                          source_phi=g.phi, faces=tally is not None,
+                                          linear=model.cloud_advection == "linear")
         ok &= result.ok
         C, moments = split_moments(result.C, model.clouds, projected=True)
         extra = extra._replace(**moments)
