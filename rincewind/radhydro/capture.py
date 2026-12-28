@@ -243,6 +243,11 @@ def _mixture(p, opt, s, hot_fraction=None):
     mixed = f[..., None]*hot + (1.-f[..., None])*cold
     first = CP*(f*(s.pressure/s.rho)+(1.-f)*s.temperature)
     first += .5*model.slip_heat*f*(1.-f)*s.slip**2
+    if model.capture_eddy_heat:
+        # Local sigma includes all three components. Displacement
+        # removes the eddy pressure work along with the captured energy.
+        work = GAMMA if model.displacement else 1.
+        first += .5*model.capture_eddy_heat*work*f*s.sigma**2
     if opt.mode == "nei":
         first += mixed @ net.binding
 

@@ -51,10 +51,12 @@ interval of permitted cloud sizes.
 The diffuse gas and each cloud layer can evolve their own ions and dust. The unresolved parcel follows a cheaper [collisional equilibrium table](../rincewind/radhydro/capture.py). It has the elemental gas abundances of the mixture. Write $h=\gamma P/[(\gamma-1)\rho]$ for thermal enthalpy. The starting specific energy is
 
 $$
-E_i=f h_h+(1-f)h_c+b_i+\tfrac12\epsilon f(1-f)(v_h-v_c)^2.
+E_i=f h_h+(1-f)h_c+b_i+\tfrac12\epsilon f(1-f)(v_h-v_c)^2+\eta f k_h.
 $$
 
 In `mode="nei"`, $b_i$ is the initial ionization energy and the table includes the change in binding along the equilibrium curve. Equilibrium modes omit this storage. `Medium(slip_heat=0.)` sets $\epsilon=0$. Try 1 to thermalize all the relative kinetic energy when estimating the return time. This changes the probabilities. The dynamical budget still pays for relative motion and binding energy only once.
+
+With diffuse turbulence, $k_h$ is the specific kinetic energy of the hot eddies. Use $\gamma k_h$ when displacement includes their pressure work. Capture already removes this energy from the eddies and allocates it to radiation. `Medium(capture_eddy_heat=1.)` puts it into the mixture **before** computing its cooling time, grain erosion and path spectrum. The default $\eta=0$ omits it from the starting energy. Its radiation then has the spectral shape of the cooler mixture. Vary $\eta$ between 0 and 1 to test the unknown timing of dissipation. The budget for a given amount of captured material is unchanged. The rates of growth and stripping can change. Partial cooling is unsupported because the eddy budget charges only captured mass.
 
 By default the table uses low-density losses at constant diffuse thermal pressure. It excludes incident light, direct grain cooling, and charge exchange along the unresolved path. A temperature outside the rate table or a zero rate along the path can prevent return. Check the assumed cooling history before inferring a cloud mass from the light.
 

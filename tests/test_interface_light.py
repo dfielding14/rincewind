@@ -10,13 +10,47 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from dust_inputs import plasma
+from rincewind.cascade import Cascade
 from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
-from rincewind.radhydro import CloudSeed, Medium, StrippedGas, Wind, capture, hydrogen, interface
+from rincewind.radhydro import (CloudSeed, Displacement, Medium, StrippedGas, Wind,
+                               capture, hydrogen, interface)
 from rincewind.radiation.atoms import K_B
 
 
 class PromptSpectra(unittest.TestCase):
+    def test_thermalizing_captured_eddies_changes_time_and_hardness(self):
+        net = hydrogen([13.6, 55., 500.])
+        net.impact[:, 0], net.alpha[:] = 1.e-8, 0.
+        net.power[:] = 1.e-22
+        hard = (net.logT-net.logT[0])/np.ptp(net.logT)
+        net.bands[:, 1] = 1.e-22*np.stack((1.-hard, hard), axis=1)/net.photon
+        theta = 2.e4*K_B*net.nuclei[0]
+        cloud = Clouds(0., 0., 1.e28, theta, law=CloudTail())
+        model = Medium(clouds=cloud, turbulence=Cascade(), interface_light="path")
+        x = np.array([[0., 1., 0.]])
+        s = SimpleNamespace(passive_hot=x, passive_cold=x, pressure=1.e-9,
+                            temperature=theta, rho=1.e-9/(81.*theta), temperature_ratio=81.,
+                            sigma=np.sqrt(200.*theta), slip=0., inv_cool=1.,
+                            present=np.array([True]), active=np.array([True]))
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model)
+        for eta, volume in ((0., None), (.5, None), (1., None), (1., Displacement(1.e24))):
+            hot = replace(model, capture_eddy_heat=eta, displacement=volume)
+            opt = replace(w.options, medium=hot)
+            # A tenth of the mixture mass carries 100 theta of eddy energy.
+            top = 9.+eta*(5./3. if volume else 1.)*10./capture.CP
+            t = capture.CP*(top**2-1.)*theta**2/(2.*s.pressure*net.nuclei[0]**2*1.e-22)
+            assert_allclose(capture.fields(w.inputs, opt, s)["inv_capture"]*t, 1., rtol=1.e-4)
+            counts, missing = capture.spectrum(w.inputs, opt, s, 7.)
+            mean_logT = 4.+(top*np.log(top)/(top-1.)-1.)/np.log(10.)
+            h = (mean_logT-net.logT[0])/np.ptp(net.logT)
+            assert_allclose(counts[0]*net.photon, 7.*np.array([1.-h, h]), rtol=1.e-5)
+            assert_allclose(missing, 0., atol=1.e-13)
+        for changes in (dict(turbulence=None), dict(capture_eddy_heat=1.1),
+                        dict(clouds=replace(cloud, law=MixingParcel(partial_cooling=True)))):
+            with self.assertRaisesRegex(ValueError, "capture_eddy_heat"):
+                replace(model, **(dict(capture_eddy_heat=1.) | changes))
+
     def test_escaping_light_weights_earlier_hotter_stages(self):
         # Power proportional to E and unit escape hazard give S(E) = E/E_i.
         # A hard band whose fraction is proportional to E has a known yield.
