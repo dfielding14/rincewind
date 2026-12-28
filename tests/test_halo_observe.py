@@ -1,0 +1,73 @@
+"""True halo columns and separate gas and sky luminosity budgets."""
+
+import unittest
+
+import numpy as np
+from numpy.testing import assert_allclose
+
+from rincewind.radhydro import Wind, columns, hydrogen, rays
+from study.halo_observe import observe
+
+
+class HaloObservation(unittest.TestCase):
+    def setUp(self):
+        self.edge = np.array([.3, 1., 2., 4.]) * 1.e18
+        self.plasma = hydrogen()
+        self.number = np.array([[.5, .5], [.001, 2.], [10., .1]])
+        self.T = np.array([1.e4, 1.e6, 1.e5])
+        self.sky = np.ones_like(self.plasma.photon) * 1.e8
+        self.b = np.array([0., .3, 1.5, 4., 5.]) * 1.e18
+
+    def sample(self, **kwargs):
+        return observe(self.edge, self.number, self.T, self.number[:, 1],
+                       self.plasma, self.sky, self.b, **kwargs)
+
+    def test_chords(self):
+        data = self.sample()
+        wind = Wind(self.edge, self.edge[1], self.plasma)
+        nH = self.number.sum(axis=1)
+        state = wind.initial(nH, self.T, ions=self.number/nH[:, None])
+        assert_allclose(data["column"], columns(wind, state, self.b))
+        assert_allclose(data["column"][0], 2*np.diff(self.edge) @ self.number)
+        assert_allclose(data["column"][-2:], 0.)
+        # A uniform hollow shell is a ball minus the excised central ball.
+        def half(radius):
+            return np.sqrt(np.maximum(0., radius**2-self.b**2))
+        length = 2*(half(self.edge[-1])-half(self.edge[0]))
+        assert_allclose(data["length_cm"].sum(axis=1), length)
+        assert_allclose(data["ion_Z"], [1, 1])
+        assert_allclose(data["ion_charge"], [0, 1])
+
+    def test_power_and_reciprocity(self):
+        annuli = np.linspace(0., self.edge[-1], 10)
+        data = self.sample(annuli=annuli)
+        paths = rays.chords(self.edge, annuli)
+        opacity = self.number @ self.plasma.sigma
+        energy = self.plasma.photon
+        emitted = data["emitted_erg_s"]
+        escaping = data["escaping_erg_s"]
+        absorbed = data["absorbed_gas_erg_s"]
+        sky_loss = data["absorbed_background_erg_s"]
+        # Isolate each emitting shell and compare its direct outgoing
+        # power to the escape probability from the unit sky.
+        for i in range(len(emitted)):
+            source = np.zeros_like(emitted)
+            source[i] = emitted[i]/energy
+            light = rays.transport(paths, opacity, source, self.sky*0.)
+            assert_allclose(escaping[i], light.escaped*energy, rtol=1.e-12)
+        assert_allclose(emitted.sum(0), (absorbed+escaping).sum(0), rtol=1.e-12)
+        assert_allclose(data["incident_erg_s"],
+                        data["transmitted_erg_s"]+sky_loss.sum(0), rtol=1.e-12)
+        self.assertLess(data["net_erg_s"].min(), 0.)
+        assert_allclose(data["net_bolometric_erg_s"],
+                        data["intrinsic_bolometric_erg_s"].sum()-absorbed.sum()-sky_loss.sum())
+
+    def test_no_gas_light(self):
+        data = self.sample(self_light=False)
+        assert_allclose(data["escaping_erg_s"], data["emitted_erg_s"])
+        assert_allclose(data["absorbed_gas_erg_s"], 0.)
+        assert_allclose(data["flux_gas"], 0.)
+        self.assertGreater(data["absorbed_background_erg_s"].sum(), 0.)
+        self.sky *= 0.
+        data = self.sample(self_light=False)
+        assert_allclose(data["net_bolometric_erg_s"], data["intrinsic_bolometric_erg_s"].sum())
