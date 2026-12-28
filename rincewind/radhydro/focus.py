@@ -110,13 +110,15 @@ def layers(fronts, column, count, *, skin=0., minimum=1.e-6):
     return _layers(fronts, count, column*edges[::-1], edges, edges, skin, minimum)
 
 
-def adapt(wind, state, cell, stream=0, *, width, minimum=1.e-6):
+def adapt(wind, state, cell, stream=0, *, width, minimum=1.e-6, refine=False):
     """Refocus the shared grid on one occupied cloud. Return a wind and state.
 
     Approximate the front depths by the H⁺ and unpaired radial columns.
     They coincide with sharp fronts if atoms separate a fully molecular
     core from a fully ionized surface. width [cm⁻²] sets the depth
     sampled near the molecular front. Preserve any exchanging skin.
+    refine=True also keeps every old boundary, up to 2*n-1 layers
+    in total. Splitting alone preserves local temperatures and charges.
     """
     model = wind.options.medium
     if model is None or model.molecular is None:
@@ -140,6 +142,15 @@ def adapt(wind, state, cell, stream=0, *, width, minimum=1.e-6):
     fronts = Fronts(ionized, neutral+ionized, width)
     skin = model.exchange_depth if model.exchange_depth < 1. else 0.
     weights = _layers(fronts, n, depth, radius, mass, skin, minimum)
+    if refine:
+        edges = np.cumsum(weights)[:-1]
+        nearest = np.min(abs(edges[:, None]-mass), axis=1)
+        extra = edges[nearest >= minimum]
+        if not len(extra):
+            return wind, state
+        weights = np.diff(np.sort(np.r_[mass, extra]))
+        if skin:
+            weights[-1] = skin
     return remap(wind, state, weights)
 
 
