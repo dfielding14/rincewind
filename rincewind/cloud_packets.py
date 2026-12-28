@@ -60,17 +60,14 @@ class SelectiveCapture:
         hi = jnp.minimum(r-jnp.finfo(var.dtype).eps, jnp.where(skew>=0., far, near))
         return lo, hi
 
-    def __call__(self, mid, model, M, C, old, hot, original, book, *, window=None):
+    def __call__(self, mid, model, received, C, old, hot, retained, book, *, window=None):
         """Partition one accepted exchange, then pool by mass and velocity.
 
-        M is the initial stream mass. C contains the shared-capture result.
+        C contains the shared-capture result after remnant destruction.
         old and hot hold wind, ions and grains per gram at the two donors.
         """
         mass = C[..., 0]
-        ac = mass+jnp.sqrt(M)*jnp.sqrt(mass)
-        # Eliminate the cold donor in cloud_sources._transfer. Some
-        # incoming material can leave again during simultaneous stripping.
-        live = book.grow*(ac/jnp.where(ac>0., ac+book.loss, 1.))
+        live = jnp.where(mass>0., received, 0.)
         y = live/jnp.where(mass>0., mass, 1.)
         parameters = None
         missed = jnp.zeros_like(y)
@@ -86,7 +83,7 @@ class SelectiveCapture:
         energy = .5*mass*lo*hi*slip**2
         # With drag and recoil the predicted two-donor slip can exceed
         # the actual slip loss. Shorten both velocity offsets together.
-        available = jnp.maximum(book.radiation-book.partial-book.dropout, 0.)
+        available = jnp.maximum(book.radiation-book.partial-book.eddy_loss, 0.)
         slip_loss = .5*book.grow*(book.hstar-book.cstar)**2
         kept = jnp.minimum(energy, jnp.minimum(slip_loss, available))
         slip *= jnp.sqrt(kept/jnp.where(energy>0., energy, 1.))
@@ -101,8 +98,8 @@ class SelectiveCapture:
             carriers = m[..., None]*((1.-x[..., None])*old + x[..., None]*hot)
             row = row.at[..., 3].set(carriers[..., 0]).at[..., 5:-1].set(carriers[..., 1:])
             moments = {}
-            if original is not None:
-                moments["retained_mass"] = m*(1.-x)*(original/jnp.where(M>0., M, 1.))
+            if retained is not None:
+                moments["retained_mass"] = m*(1.-x)*retained
             if model.stretching:
                 moments["surface"] = weight*jnp.cbrt(ratio)*book.surface
             return clouds.pack_moments(row, model, moments)

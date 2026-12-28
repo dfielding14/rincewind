@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import rays
+from .disk import Disk
 
 
 class Paths(NamedTuple):
@@ -25,6 +26,7 @@ class Paths(NamedTuple):
     volume: np.ndarray    # gas volumes [cm^3]
     source: rays.SourceGrid | None = None
     faces: np.ndarray | None = None
+    twin: tuple | None = None   # cap, through for inward rays from a symmetric lobe
 
 
 def emission_faces(edge, emitted, radius, count=2, *, quantiles=(.95,)):
@@ -172,7 +174,7 @@ def _angles(n, z, r, radius, xp):
     return mu, xp.asarray(x*w), x*xp.sqrt(2-x*x)/mu
 
 
-def geometry(edges, area, volume, n=16, *, radius=None, faces=None, xp=np):
+def geometry(edges, area, volume, n=16, *, radius=None, faces=None, mirror=False, xp=np):
     """Connect circular faces by frusta and conserve each cell volume.
 
     The stellar radius and any additional marked faces must be in edges.
@@ -193,14 +195,29 @@ def geometry(edges, area, volume, n=16, *, radius=None, faces=None, xp=np):
     extra = mu*(a+b)*(d*xp.sin(angle)-abs(a-b)*angle)
     wall = xp.maximum(0., extra-(xp.minimum(cap[:-1], cap[1:])-common))
 
-    if radius is None and faces is None:
+    twin = None
+    if radius is None and faces is None and not mirror:
         cap, through = cap[..., None], common[..., None]
     else:
         marks = xp.asarray([] if faces is None else faces)
         if radius is not None:
             marks = xp.append(marks, radius)
-        marked = _visible(z, r, mu, slope, cap, common, xp.sort(marks))
-        cap, through = map(xp.asarray, marked)
+        marks = xp.sort(marks)
+        if mirror:
+            # Trace from -z_max to +z_max. A ray retains its first
+            # visible disk on the far side when it crosses the plane.
+            def both(x):
+                return xp.concatenate((x[:0:-1], x))
+            k = len(z)-1
+            height = xp.concatenate((-z[:0:-1], z))
+            marks = xp.concatenate((-marks[::-1], xp.zeros(1), marks))
+            shared = xp.concatenate((common[::-1], common))
+            ends, links = map(xp.asarray, _visible(height, both(r), mu, slope,
+                                                   both(cap), shared, marks))
+            twin = ends[k::-1], links[:k][::-1]
+            cap, through = ends[k:], links[k:]
+        else:
+            cap, through = map(xp.asarray, _visible(z, r, mu, slope, cap, common, marks))
 
     # Through lengths are h/mu on a frustum. Give all other rays
     # their common mean length, rescaling both for a curved area law.
@@ -209,7 +226,7 @@ def geometry(edges, area, volume, n=16, *, radius=None, faces=None, xp=np):
     rest = ((cap[:-1]-through)+(cap[1:]-through)).sum(-1)+wall
     short = long*xp.clip((full-through.sum(-1))/xp.where(rest > 0., rest, 1.), 0., 1.)
     return Paths(mu, weight, cap, through, wall, xp.stack((long, short), axis=-1),
-                 volume, faces=faces)
+                 volume, faces=faces, twin=twin)
 
 
 @partial(jax.jit, static_argnames=("model", "n"))
@@ -218,7 +235,8 @@ def paths(grid, model, n, faces=None):
     source = rays.split(grid, model.R, geometry=model, faces=faces)
     volume = grid.volume[source.parent]*source.fraction
     p = geometry(source.edge, model.area(source.edge, jnp), volume, n,
-                 radius=model.R, faces=faces, xp=jnp)
+                 radius=model.R, faces=faces, mirror=isinstance(model, Disk) and model.mirror,
+                 xp=jnp)
     return p._replace(source=source)
 
 
@@ -228,7 +246,8 @@ def transport(paths, opacity, emitted, background):
 
     opacity [cm^-1] and emitted [photons/s] include all carriers per
     cell and group. The same isotropic background [cm^-2 s^-1 sr^-1]
-    enters both ends and the walls. Escaping photons never re-enter.
+    enters all exterior surfaces. At a symmetry plane, the outgoing
+    beam supplies the incoming intensity from a twin lobe.
     """
     mu, weight = paths.mu, paths.weight
     sky = 4*jnp.pi*weight[:, None]*background
@@ -237,7 +256,7 @@ def transport(paths, opacity, emitted, background):
     coeff = None
     if paths.length.size*opacity.shape[1] <= 2**22:
         coeff = rays.weights(paths.length[..., None]*opacity[:, None, None, :])
-    layers = paths.through, paths.wall, paths.length, paths.volume, opacity, emitted, coeff
+    layers = paths.wall, paths.length, paths.volume, opacity, emitted, coeff
 
     def cross(beam, layer):
         start, end, through, wall, length, volume, k, photons, coeff = layer
@@ -262,22 +281,34 @@ def transport(paths, opacity, emitted, background):
         path = (ds*mean).sum(1)
         return intensity, (path.sum(0), mu @ path, escape.sum(0), mu @ escape)
 
-    def sweep(reverse):
-        start, end = (cap[1:], cap[:-1]) if reverse else (cap[:-1], cap[1:])
-        initial = jnp.broadcast_to(sky[:, None], (len(mu), cap.shape[-1], sky.shape[-1]))
+    def sweep(reverse, initial):
+        ends, links = paths.twin if reverse and paths.twin is not None else (cap, paths.through)
+        start, end = (ends[1:], ends[:-1]) if reverse else (ends[:-1], ends[1:])
         beam, (path, flux, side, impulse) = jax.lax.scan(
-            cross, initial, (start, end, *layers), reverse=reverse)
+            cross, initial, (start, end, links, *layers), reverse=reverse)
         face = (beam*cap[0 if reverse else -1, ..., None]).sum(1)
-        return path, flux, face.sum(0), side.sum(0), mu @ face + impulse.sum(0)
+        return path, flux, face, side.sum(0), impulse.sum(0), beam
 
-    down, back, lower, left, minus = sweep(True)
-    up, forward, upper, right, plus = sweep(False)
+    initial = jnp.broadcast_to(sky[:, None], (len(mu), cap.shape[-1], sky.shape[-1]))
+    down, back, base, left, minus, beam = sweep(True, initial)
+    up, forward, top, right, plus, _ = sweep(False, initial if paths.twin is None else beam)
     flux = forward-back
     sides = left+right
-    boundary = jnp.stack((lower, upper, sides, plus-minus, (opacity*flux).sum(0)))
-    light = rays.Light(up+down, flux, lower+upper+sides, None, boundary)
     surface = ((cap[:-1]-paths.through)+(cap[1:]-paths.through)).sum(-1)+2*paths.wall
-    incoming = ((cap[0]+cap[-1]).sum(-1) + surface.sum(0)) @ sky
+    lower, upper = base.sum(0), top.sum(0)
+    exterior = (cap[0]+cap[-1]).sum(-1)
+    impulse = (mu @ top + plus) - (mu @ base + minus)
+    crossing = ()
+    if paths.twin is not None:
+        lower = jnp.zeros_like(lower)
+        exterior = cap[-1].sum(-1)
+        # The missing background at the base leaves a net downward input.
+        impulse = mu @ top + plus - minus + (mu*cap[0].sum(-1)) @ sky
+        # Equal numbers cross each way. Both contribute to axial pressure.
+        crossing = (-2*(mu @ base),)
+    boundary = jnp.stack((lower, upper, sides, impulse, (opacity*flux).sum(0), *crossing))
+    light = rays.Light(up+down, flux, lower+upper+sides, None, boundary)
+    incoming = (exterior + surface.sum(0)) @ sky
     return light, incoming
 
 

@@ -41,7 +41,8 @@ class CaptureTests(unittest.TestCase):
                 rh.SelectiveCapture(a, var)
         with self.assertRaisesRegex(ValueError, "velocity bins"):
             rh.Medium(selective_capture=self.rule)
-        for cfg in (dict(layers=2), dict(response=1./3.), dict(internal=rh.CloudTurbulence())):
+        for cfg in (dict(layers=2), dict(response=1./3.), dict(internal=rh.CloudTurbulence()),
+                    dict(capture_dust=True)):
             with self.assertRaisesRegex(ValueError, "one dilute layer"):
                 rh.Medium(clouds=self.model, selective_capture=self.rule, **cfg)
         with self.assertRaisesRegex(ValueError, "cooling path"):

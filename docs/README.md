@@ -4,6 +4,8 @@
 
 A narrow peak in density can contain both wind material and gas swept out of the halo. We can learn how it formed by following the two shocks, measuring where the gas radiates and repeating the calculation with the wind turned off.
 
+## Solve a wind and check the mesh
+
 | To answer this question | Start here |
 | --- | --- |
 | Can I reproduce the shell in the README? | [First calculation](getting-started.md) |
@@ -11,39 +13,60 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How do I specify a wind, restart it or run on a GPU? | [Running a wind](running.md) |
 | How does the sonic radius set the inflow? When does a shock shorten the cooling time? | [Physical model](physics.md) |
 | What if the wind fills a changing solid angle? | [Flow tube geometry](geometry.md) |
-| Can a flow tube reproduce the temperature of M82? | [X-ray comparison](m82.md) |
-| How much power goes into turbulent pressure and broad lines? | [Turbulent energy and wakes](cascade.md) and [wind tests](cascade-tests.md) |
-| What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
+| What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |
 | How do I track the inner edge of a cold shell as it forms? | [Follow a cooling layer](material-shell.md) or [follow two sharp interfaces](inner-contact.md) |
-| Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
-| How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
-| What happens when clouds break up or merge? | [Population dynamics](population.md) |
-| Can two winds with identical dynamics have different spectra? | [Launch classes](cloud-sizes.md) and [cloud size](cloud-scale.md) |
-| How much light falls inside an aperture? | [Hβ from ionized clouds](balmer.md) |
-| How do I predict spectra and infer outflow rates? | [Absorption](absorption.md), [emission](emission.md) and [rate estimates](inference.md) |
 | How can neighboring cells move and take different timesteps without losing mass? | [One timestep](numerics.md) |
 | What can I infer from an archive or a step history? | [Outputs and diagnostics](outputs.md) |
-| How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
-| What reaches the starburst when a wind encounters a cooling inflow? | [Halo accretion with radiation](halo-accretion.md) |
-| How much light escapes through the sides of a confined wind? | [Gas and light in a circular lobe](radhydro-tube.md) |
-| What if the lobe carries clouds, dust and turbulence? | [Evolve a cloudy, radiating wind](radiating-clouds.md) |
-| Can a bright mixing layer be destroying its cloud? | [Follow a reacting parcel](parcel-cooling.md) and [test how much cool material returns](partial-cooling.md) |
+| How do I know which measurements to trust? | [Validation and resolution](validation.md) |
+
+## Follow clouds and turbulent motions
+
+| To answer this question | Start here |
+| --- | --- |
+| What controls heat mixing at the wind contact? | [Turbulent transport](turbulence.md) and [alternative closures](turbulence-models.md) |
+| How much power goes into turbulent pressure and broad lines? | [Turbulent energy and wakes](cascade.md) and [wind tests](cascade-tests.md) |
+| Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
+| Can small clouds stir the wind around large ones? | [Interacting wakes](feedback.md) and [direction of stirring](wake-stress.md) |
+| How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
+| What happens when clouds break up or merge? | [Population dynamics](population.md), [collisions](pair-law.md) and [mass and velocity bins](velocity-bins.md) |
 | How much mass has an accelerating cloud retained since launch? | [Follow its surviving head and growing tail](cloud-growth.md) |
 | Can a growing cloud support itself? | [Cooling, pressure and gravity](cloud-survival.md) |
 | Can drag or inherited motions support a cloud? | [Internal cloud turbulence](cloud-internal.md) |
 | How much energy can a cloud merger supply? | [Collisions and internal motions](cloud-collisions.md) |
 | Can the gas a cloud captures show up at a different velocity? | [Composition and velocity after capture](selective-capture.md) |
 | Can a cloud adjust to the wind pressure before it cools? | [Finite cloud pressure response](cloud-response.md) |
-| Where does gas stripped from a cloud go? | [Follow the detached gas](stripped-gas.md) |
-| When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
 | What if clouds occupy a substantial part of the wind? | [Cloud volume and pressure](displacement.md) |
-| Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
-| Can I trust a bright Hα pulse from a thin shell? | [Heating and cooling of the same swept gas](first-shock.md) |
+| Where does gas stripped from a cloud go? | [Follow the detached gas](stripped-gas.md) |
+| Can a bright mixing layer be destroying its cloud? | [Follow a reacting parcel](parcel-cooling.md) and [test how much cool material returns](partial-cooling.md) |
+
+## Evolve the gas, light and grains
+
+| To answer this question | Start here |
+| --- | --- |
+| How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
+| What reaches the starburst when a wind encounters a cooling inflow? | [Halo accretion with radiation](halo-accretion.md) |
 | How closely do we recover the self-ionizing winds of Sarkar et al.? | [Wind temperatures and oxygen columns](sarkar.md) |
+| How much light escapes through the sides of a confined wind? | [Gas and light in a circular lobe](radhydro-tube.md) |
+| Can a disk illuminate both wind lobes? | [Launch from a disk](radhydro-tube.md#launch-from-a-disk) |
+| What if the lobe carries clouds, dust and turbulence? | [Evolve a cloudy, radiating wind](radiating-clouds.md) |
+| Which photons does a mixed parcel emit as it cools? | [Integrate its spectrum along the cooling path](parcel-cooling.md#which-photons-does-the-layer-emit) |
+| When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
+| Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
+| Will the grains survive and form molecules? | [Grain sizes and growth](dust-evolution.md), [electric charge](grain-charge.md) and [H₂ formation](molecular.md) |
+
+## Predict spectra and compare with observations
+
+| To answer this question | Start here |
+| --- | --- |
+| How do I predict spectra and infer outflow rates? | [Absorption](absorption.md), [emission](emission.md) and [rate estimates](inference.md) |
 | Which ions form in an existing simulation? | [Radiation and ionization in saved winds](radiation.md) |
 | How much absorbed light returns to the aperture? | [Resonant scattering and fluorescence](radiation-lines.md) |
-| What changes if I vary conduction, the cooling law or the wind power? | [Worked examples](examples.md) |
-| How do I know which measurements to trust? | [Validation and resolution](validation.md) |
+| Can two winds with identical dynamics have different spectra? | [Launch classes](cloud-sizes.md) and [cloud size](cloud-scale.md) |
+| Does the gas in a cloud move with the material it just acquired? | [Predict separate line centroids and widths](cloud-moments.md) |
+| How much light falls inside an aperture? | [Hβ from ionized clouds](balmer.md) |
+| Can I trust a bright Hα pulse from a thin shell? | [Heating and cooling of the same swept gas](first-shock.md) |
+| Can a flow tube reproduce the temperature of M82? | [X-ray comparison](m82.md) |
+| Can the hot wind confine the ionized gas in M82? | [Bounds from cloud pressure](m82-cloud-pressure.md) |
 
 ## Three ways to read the code
 

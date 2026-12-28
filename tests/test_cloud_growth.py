@@ -140,6 +140,16 @@ class CloudGrowth(unittest.TestCase):
                        mass=1.e19, power=1.e34, photons=1.e42, medium=medium,
                        geometry=Flared(R, 2.*R, 1.), tube=4)
         start = wind.initial(.2, 2.e6, 1.e7, clouds=rh.CloudSeed(1.e-26))
+        shaped = start._replace(medium=start.medium._replace(
+            retained_mass=start.medium.retained_mass/8., surface=2.*start.medium.surface))
+        f = wind.phases(shaped)
+        checks = rh.cloud_checks(wind, shaped)
+        np.testing.assert_allclose(f["cloud_head_radius"], .5*f["cloud_radius"])
+        np.testing.assert_allclose(f["cloud_tail_length"], 2.*f["cloud_radius"])
+        np.testing.assert_allclose(checks["tail_radius_ratio"],
+                                   f["cloud_tail_length"]/wind.profile(start)["radius"])
+        np.testing.assert_allclose(checks["tail_pressure_change"], 0., atol=1.e-13)
+        np.testing.assert_allclose(checks["tail_encounters"][0], 27./8.*f["filling"])
         first = wind.advance(start, 1.e9)
         with TemporaryDirectory() as folder:
             file = Path(folder)/"state.npz"

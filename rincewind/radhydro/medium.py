@@ -32,6 +32,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
+    capture_dust erodes solids in both donors of parcels that cool and
+    return along a CloudTail or deterministic MixingParcel path.
     interface_light="path" integrates prompt emission along that path.
     True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
@@ -64,6 +66,7 @@ class Medium:
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
     capture_lines: bool = field(default=False, kw_only=True)
     selective_capture: SelectiveCapture | None = field(default=None, kw_only=True)
+    capture_dust: bool = field(default=False, kw_only=True)
     response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
@@ -88,14 +91,15 @@ class Medium:
         if self.displacement is not None:
             if not isinstance(self.displacement, occupied.Displacement):
                 raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
-            if self.clouds is None or self.exchange_depth != 1.:
-                raise ValueError("Displacement requires whole clouds")
+            if self.clouds is None or self.clouds.population != "fixed":
+                raise ValueError("Displacement requires independent fixed cloud streams")
             if self.stress is not None:
                 raise ValueError("Displacement requires isotropic pressure support")
             if self.turbulence is not None and self.turbulence.flux_memory:
                 raise ValueError("Flux memory is unstable with displacement. Use diffusive mixing")
-            if self.clouds.population != "fixed" or self.clouds.law != "fb22":
-                raise ValueError("Displacement supports fixed streams with FB22 or StrippedGas")
+            law = self.clouds.law
+            if law != "fb22" and not isinstance(law, (CloudTail, MixingParcel)):
+                raise ValueError("Displacement supports FB22, CloudTail, MixingParcel or StrippedGas")
         if self.stripped is not None:
             self.stripped.check(self)
         if self.internal is not None:
@@ -143,7 +147,7 @@ class Medium:
                     self.clouds.mass.velocity_edges is None):
                 raise ValueError("Selective capture requires sectional mass and velocity bins")
             if (len(weights) != 1 or self.internal or self.response or self.stripped or
-                    self.displacement or self.source_fraction or getattr(self, "capture_dust", False)):
+                    self.displacement or self.source_fraction or self.capture_dust):
                 raise ValueError("Selective capture requires one dilute layer in thermal pressure "
                                  "balance without deferred heating or grain passage")
             if self.selective_capture.nodes and not capture.enabled(self.clouds.law):
@@ -167,6 +171,12 @@ class Medium:
             raise ValueError("interface_light='path' requires CloudTail or a MixingParcel cooling path")
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
+        if self.capture_dust:
+            if not (isinstance(law, CloudTail) or
+                    isinstance(law, MixingParcel) and capture.enabled(law) and law.deterministic):
+                raise ValueError("capture_dust requires CloudTail or a deterministic MixingParcel path")
+            if skin or self.stripped is not None:
+                raise ValueError("capture_dust requires whole cloud streams without a stripped carrier")
         if (not 0. <= self.slip_heat <= 1. or
                 (self.slip_heat and not capture.enabled(law))):
             raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")
@@ -261,6 +271,8 @@ def record(medium, **values):
 def setup(model, net, radius, g, curve):
     """Keep small options static and large physical tables on the device."""
     grains = model.dust
+    if model.capture_dust and grains is None:
+        raise ValueError("capture_dust needs a dust mixture")
     if model.scattering and grains is None:
         raise ValueError("Scattering needs a dust mixture")
     if grains is not None:
@@ -371,6 +383,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
     surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
     bands = len(net.photon)
     entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
+    if model.capture_dust:
+        entries += len(grain_budget.PASSAGE)
     J = jnp.zeros((n, 0 if model.turbulence is None else model.turbulence.flux_width))
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
@@ -433,8 +447,12 @@ def profile(p, model, g, s):
     if model.clouds is not None and model.clouds.stretching:
         spheres = sphere_measure(s.medium.cold)
         shape = jnp.maximum(1., s.medium.surface/jnp.where(spheres > 0., spheres, 1.))
+    lengths = {}
     if s.medium.retained_mass is not None and hasattr(model.clouds.law, "mixing_area"):
         fraction = retained_fraction(s.medium.cold, s.medium.retained_mass)
+        if isinstance(model.clouds.law, CloudTail):
+            lengths["cloud_head_radius"] = radius*jnp.cbrt(fraction)
+            lengths["cloud_tail_length"] = 2.*radius*(shape-1.)
         shape = model.clouds.law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
@@ -442,6 +460,7 @@ def profile(p, model, g, s):
                   cloud_radius=radius, interface_area=area*shape,
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
+    fields.update(lengths)
     if s.medium.retained_mass is not None:
         fields["cloud_retained_mass"] = s.medium.retained_mass
     if model.internal is not None:

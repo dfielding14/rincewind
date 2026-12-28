@@ -10,6 +10,7 @@ from ..geometry import Flared, Fluted, Tabulated
 from ..physics import GAMMA
 from ..riemann import primitive
 from . import occupied, stress
+from .disk import Disk
 
 
 class Grid(NamedTuple):
@@ -21,6 +22,7 @@ class Grid(NamedTuple):
     face_phi: np.ndarray
     source: np.ndarray
     moment: np.ndarray | None = None
+    midplane: float | None = None   # area of a finite symmetry plane
 
 
 class Reservoir(NamedTuple):
@@ -46,16 +48,11 @@ def grid(edges, radius, potential=None, *, geometry=None):
     if (x.ndim != 1 or len(x) < 3 or not np.isfinite(x).all()
             or not np.all(np.diff(x) > 0) or not 0 <= x[0] < radius <= x[-1]):
         raise ValueError("Need increasing shell radii [cm] bracketing the source")
-    moment = None
-    if geometry is None:
-        r = np.asarray(radial.centers(x))
-        a, v = 4*np.pi*x**2, np.asarray(radial.volumes(x))
-    else:
-        if not isinstance(geometry, (Flared, Fluted, Tabulated)) or geometry.R != radius:
-            raise ValueError("Use a Flared, Fluted or Tabulated geometry with R equal to radius")
-        a, v, r, moment = tube_cells(x, geometry, np)
-    # All supported tubes have A proportional to r² inside the source.
-    source = np.diff(np.minimum(x/radius, 1.)**3)
+    if geometry is not None:
+        if not isinstance(geometry, (Flared, Fluted, Tabulated, Disk)) or geometry.R != radius:
+            raise ValueError("Use a Flared, Fluted, Tabulated or Disk geometry with R equal to radius")
+        if isinstance(geometry, Disk) and x[0] != 0.:
+            raise ValueError("Start the Disk grid at the midplane z = 0")
 
     def phi(r):
         y = np.zeros_like(r) if potential is None else np.asarray(potential(r), float)
@@ -63,7 +60,23 @@ def grid(edges, radius, potential=None, *, geometry=None):
             raise ValueError("Need finite potential [erg/g] at the centers and faces")
         return y
 
-    return Grid(x, r, a, v, phi(r), phi(x), source/source.sum(), moment)
+    return cells(x, radius, geometry, phi, np)
+
+
+def cells(x, radius, geometry, phi, xp):
+    """Integrate the same source and wall force on fixed and moving grids."""
+    moment = midplane = None
+    if geometry is None:
+        a = 4*np.pi*x**2 if xp is np else 4*jnp.pi*x*x
+        v, r = xp.asarray(radial.volumes(x)), xp.asarray(radial.centers(x))
+    else:
+        a, v, r, moment = tube_cells(x, geometry, xp)
+    if isinstance(geometry, Disk):
+        midplane = a[0]
+        source = geometry.source_moments(x[:-1], x[1:], xp)[0]
+    else:
+        source = xp.diff(xp.minimum(x/radius, 1.)**3)
+    return Grid(x, r, a, v, phi(r), phi(x), source/source.sum(), moment, midplane)
 
 
 def primitive_gas(g, U):
@@ -132,10 +145,25 @@ def reconstruct(g, U, reservoir=None, H=None, tensor=None):
     return left, right, force, q[:, :4], dphi, balanced
 
 
+def face_fluxes(g, left, right, motion, reservoir):
+    F = radial.face_fluxes(left, right, g.area, motion, g.face_phi, reservoir)
+    if g.midplane is not None:
+        # Mirror states meet at rest. Only the normal pressure crosses
+        # the plane. Use the ideal-gas wave curves with the local index.
+        rho, u, p = left[0, :3]
+        gamma = left[0, 5] if left.shape[1] > 4 else GAMMA
+        mach = u/jnp.sqrt(gamma*p/rho)
+        rare = jnp.maximum(1.-.5*(gamma-1.)*mach, 0.)**(2*gamma/(gamma-1.))
+        x = -.25*(gamma+1.)*mach
+        shock = 1.-gamma*mach*(x+jnp.sqrt(1.+x*x))
+        pressure = p*jnp.where(mach > 0., rare, shock)
+        F = F.at[0].set(jnp.array([0., g.midplane*pressure, 0., 0.]))
+    return F
+
+
 def fluxes(g, U, reservoir=None, H=None, tensor=None):
     left, right, force, q, dphi, balanced = reconstruct(g, U, reservoir, H, tensor)
-    F = radial.face_fluxes(left, right, g.area, jnp.zeros_like(g.area),
-                           g.face_phi, reservoir)
+    F = face_fluxes(g, left, right, jnp.zeros_like(g.area), reservoir)
     gravity = -U[:, 0]*jnp.diff(g.face_phi)/jnp.diff(g.edge)
     # In a fast, cooling wind even a small gravity work error can consume
     # all the heat. Use the actual flux of potential energy where both
@@ -183,7 +211,7 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
     Ions hold shell mass times fraction within each element. The fifth
     budget entry tracks advected ionization potential energy. Inject mass
     at rest or comoving with the gas. 'power' specifies thermal injection.
-    With a reservoir, return separate signed exports at the inner and
+    With a reservoir or a disk, return separate signed exports at the inner and
     outer faces. By default return their sum. Optional carriers supply the
     flux and injection fractions of ions plus grains. Return the intermediate
     grid, gas and both mass fluxes when advecting additional invariants.
@@ -235,7 +263,7 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
         ni = len(net.weight)
         added = jnp.append(s.sum(axis=0), j[:, :ni].sum(axis=0) @ net.binding)
         exported = J[:, :ni]
-        if reservoir is None:
+        if reservoir is None and g.midplane is None:
             escaped = jnp.append(F[-1]-F[0], (exported[-1]-exported[0]) @ net.binding)
         else:
             escaped = jnp.stack((-jnp.append(F[0], exported[0] @ net.binding),

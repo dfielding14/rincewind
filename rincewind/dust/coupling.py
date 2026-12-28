@@ -2,7 +2,7 @@
 
 import jax.numpy as jnp
 
-from .change import _evolve
+from .change import _evolve, _shrink
 from .charging import capture
 from .model import grains
 from .infrared import equilibrate
@@ -41,6 +41,18 @@ def seed(model, net, ions, fraction=1.):
     mass = limit*model.seed_weight*jnp.clip(fraction, 0., 1.)[..., None]
     captured = _deplete(net, ions, gas, mass @ b)
     return ions-captured, grains(model, mass)
+
+
+def erode(model, net, ions, state, decrement):
+    """Lose a prescribed radius [cm] per size bin and release neutral atoms.
+
+    Use a thermal or drift-integrated decrement. The ion inventory is
+    extensive in gram equivalents. Erosion stores no ionization energy.
+    """
+    after, loss = _shrink(model, state, jnp.maximum(decrement, 0.))
+    returned = jnp.maximum(loss @ model.nuclei, 0.)/jnp.where(net.nuclei > 0., net.nuclei, 1.)
+    neutral = jnp.where(net.electrons == 0., returned[..., net.element], 0.)
+    return ions+neutral, after
 
 
 def react(model, net, ions, state, dt, nH, T, cold=0., *, flux=None):

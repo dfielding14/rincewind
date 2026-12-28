@@ -275,6 +275,12 @@ def _mixture(p, opt, s, hot_fraction=None):
     return T, supported, first, last, energy, loss/theta, electrons, loss, abundance
 
 
+def goal(law, first, last):
+    """Energy reached when the mixed gas meets the law's cooling criterion."""
+    fraction = getattr(law, "cooling_fraction", 1.)
+    return last if fraction == 1. else last+(1.-fraction)*(first-last)
+
+
 def fields(p, opt, s, *, hot_fraction=None):
     """Time to reach the cloud kinetic temperature and optional escaped heat."""
     clouds, grid = opt.medium.clouds, p.medium.capture
@@ -287,20 +293,20 @@ def fields(p, opt, s, *, hot_fraction=None):
     # time to remove the last infinitesimal excess. A cloud law may
     # specify how much of that excess sets its entrainment timescale.
     fraction = getattr(law, "cooling_fraction", 1.)
-    goal = last if fraction == 1. else last+(1.-fraction)*(first-last)
-    endpoint = goal
+    target = goal(law, first, last)
+    endpoint = target
     if p.curve is not None:
         # The cutoff is a knot. Its nonzero rate must not be interpolated
         # backward into the interval where the supplied loss vanishes.
         cutoff = p.curve[0][0]
         knot = jnp.minimum(jnp.searchsorted(grid.logT, cutoff), len(grid.logT)-1)
-        endpoint = jnp.maximum(goal, energy[..., knot])
+        endpoint = jnp.maximum(target, energy[..., knot])
     elapsed, release = path(energy, rate, first, endpoint, escape,
                             getattr(law, "deterministic", False))
     if p.curve is not None:
         stalled = jnp.log10(T) < cutoff-1.e-12
         if fraction < 1.:
-            stalled = goal < energy[..., knot]
+            stalled = target < energy[..., knot]
         elapsed = jnp.where(stalled, jnp.inf, elapsed)
         if release is not None:
             available = jnp.maximum(first-endpoint, 0.)

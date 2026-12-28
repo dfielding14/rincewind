@@ -34,6 +34,7 @@ In [`bubble`](running.md#set-the-wind-relative-to-the-inflow), `sonic` sets $S=R
 | --- | --- | --- |
 | How does collimation change the wind? | [Flow tube](geometry.md) with analytic or measured area | Inflow also depends on area. Compare `injection[2]` when holding absolute power fixed. |
 | How much heat crosses the resolved shell? | [Turbulent transport](turbulence.md), `shell_cells` and [moving budgets](outputs.md#follow-moving-boundaries) | Turbulence replaces constant diffusivity. Test the driving scale, shock guard, spacing and timestep. |
+| Can one cloud stir the gas around another? | [Eddy energy and length](cascade.md) with [cloud wakes](feedback.md) | Check where the kinetic power comes from. Independently vary the heat flux, the extent of the wake and the [direction of stirring](wake-stress.md). |
 | Does shell formation depend on mesh motion? | [Follow the cooling gas](material-shell.md) or [fit two contacts](inner-contact.md) | For spherical gas with turbulence. Compare from launch and check heat at each edge separately. |
 | How much cold gas survives? | [Cloud exchange](multiphase.md) and [launch classes](cloud-sizes.md) | Check filling, pressure balance, radiative losses and kinetic energy removed when clouds share a velocity. |
 | What can I see from Earth? | [Absorption and emission](projections.md) | A tube gives intrinsic emission and absorption along a central ray. Off-axis viewing needs a three-dimensional shape. |
@@ -46,6 +47,14 @@ In [`bubble`](running.md#set-the-wind-relative-to-the-inflow), `sonic` sets $S=R
 The [archive tools](radiation.md) predict ionization and spectra on a given flow. In the [radiation hydrodynamics solver](radhydro.md), photons also change the cooling, pressure and momentum. It has its own source history and initial gas profile.
 
 For clouds in the moving-mesh solver, consider where gas mixes. A pressure-confined cloud can exchange mass with the gas and radiate at its surface. The turbulent diffusivity models heat transport through the **resolved** gas. Decide which interfaces each model represents before using both in one calculation.
+
+## Build up to a radiating wind
+
+1. Start with the [cooling halo](halo-accretion.md) and leave the wind off. Compare equilibrium cooling with time-dependent ion populations. Add starlight and light from cooling gas separately. Record the inward mass flux and ion columns before launching the wind.
+2. For a collimated outflow, [specify a lobe](radhydro-tube.md). If the source has a finite width at the midplane, try a [starburst disk](radhydro-tube.md#launch-from-a-disk). Enter the rates for one lobe. Compare the same projected regions of model and data.
+3. Begin with the [cloud example](radiating-clouds.md) and the default Fielding & Bryan exchange law. Compare [growing tails](cloud-growth.md), [internal motions](cloud-internal.md) or [detached gas](stripped-gas.md) one change at a time. Check cloud filling, pressure adjustment and the kinetic energy lost when streams merge.
+4. For radiation from cloud interfaces try [integrating the emitted spectrum](parcel-cooling.md#which-photons-does-the-layer-emit). This option for prompt emission uses an equilibrium cooling path. Compare with a time-dependent calculation of [one mixed parcel](parcel-cooling.md#follow-evolving-charge-states). Keep track of which photons leave the system and which heat another part of the wind.
+5. With a network that includes metals, [add dust](dust.md). Check the grain inventory of each phase, the [light absorbed by grains](dust-infrared.md) and the [return of atoms to the gas](dust-evolution.md). Test [charging](grain-charge.md) and [molecule formation](molecular.md) where the gas is cold and shielded.
 
 ## Follow the moving mesh through the code
 

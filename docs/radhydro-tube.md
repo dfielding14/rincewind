@@ -42,6 +42,57 @@ For a cooling control with `mode="cie"`, supply just `geometry`. To use measured
 
 For gas supplied by a surrounding halo, choose between [steady accretion through the tube and a spherical inflow projected onto it](halo-accretion.md#choose-how-the-halo-feeds-a-lobe). The choice changes the wind-off evolution.
 
+## Launch from a disk
+
+A sightline across a starburst can miss both pointed lobes. To give the hot gas a finite width at the midplane, wrap the outer area law in [`Disk`](../rincewind/radhydro/disk.py). Start the grid at $z=0$. Supply the mass, power and stellar photons for **one** lobe. Here $R$ is the height of the source. Its radius at the midplane is $a_0$.
+
+$$
+A(z) = \pi a_0^2 + [A(R)-\pi a_0^2](z/R)^2, \qquad 0 \le z \le R.
+$$
+
+The wall has zero slope at the plane. Above $R$ the original area law is unchanged. Its slope can jump at $R$. Gas and stars are supplied uniformly per volume. Each lobe has source volume $R[2\pi a_0^2+A(R)]/3$. In this example $a_0=R$ and the inner and outer walls join smoothly, with $A(z)=\pi(R^2+z^2)$ throughout.
+
+```python
+import numpy as np
+from examples.ionizing_cluster import cluster, pc, Myr
+from rincewind.geometry import Flared
+from rincewind.radhydro import Disk, CircularLobe
+
+R = 50*pc
+outer = Flared(R, R, omega=2*np.pi)
+for shape in (outer, Disk(outer, R, mirror=False), Disk(outer, R)):
+    wind = cluster(geometry=shape, tube=16, tube_faces=[.5*R, .75*R])
+    end = wind.advance(wind.initial(1., 8000.), .1*Myr)
+    ds, _ = CircularLobe(80.).paths(wind.grid(end), [[.9*R, 0.]])
+    impulse = 0. if end.boundary is None else -end.boundary[0, 1]
+    escaped = end.photons[3].sum()/end.photons[:2].sum()
+    print(ds.sum()/pc, float(impulse), float(end.energy[2]), float(escaped))
+```
+
+| Source | Path through one lobe [pc] | Gas pressure impulse [g cm/s] | Light impulse on gas [g cm/s] | Fraction of photons escaping |
+|---|---:|---:|---:|---:|
+| Pointed | 0 | 0 | $6.04\times10^{39}$ | 0.484 |
+| Disk, open to light | 22.5 | $4.95\times10^{42}$ | $3.67\times10^{39}$ | 0.341 |
+| Disk, identical opposite lobe | 22.5 | $5.14\times10^{42}$ | $5.22\times10^{39}$ | 0.295 |
+
+For both disk runs the **gas sees a symmetry plane**. Its pressure there supplies axial momentum. The first row of `end.boundary` records the signed outward fluxes integrated over time. Only column 1, momentum, can be nonzero there. The second row records the outer boundary. Incident clouds reflect, adding their impulse to `end.source[1]`. No ions or grains pass through the plane. The fixed and moving grids use the same partial source volumes. Supply a finite potential $\Phi(z)$ if needed. The singular spherical logarithmic potential and the accreting inner boundary are unsuitable here. Only the radiation hydrodynamics solver accepts `Disk`.
+
+By default a **transparent midplane** connects identical lobes. Radiation from stars, cooling gas and scattering on the far side crosses into the modeled lobe. The sweep marks the plane and the same heights on both sides, keeping track of which disks each ray crosses. The exterior receives the sky background. Equal photon rates cross the plane in both directions, so neither crossing counts as escape. For two different lobes, evolving each with its own reflected twin approximates their illumination. Set `mirror=False` to let photons escape at the base and the sky enter there. Neither option simulates an absorbing galactic disk.
+
+As an [accuracy check](../tests/test_radhydro_disk.py), let a transparent cylinder of unit radius glow uniformly from $z=-1$ to 1, with one photon per second emitted in each half. Direct integration gives 0.10792 photons/s across the disk at $z=2$. With 32 angles per hemisphere, marking only the source ends and the plane overestimates the rate by 7.9%. Marking each quarter of the source height on both sides reduces the error to 0.54%.
+
+### Where does the thrust come from?
+
+Set $\pi a_0^2=A(R)$ for a cylindrical source. Consider a steady adiabatic flow with uniform mass injection at rest, no external forces and a sonic point at $R$. The straight wall exerts no axial force. The thrust $A(P+\rho u^2)$ therefore equals the midplane pressure force $A P(0)$ throughout the source. With $x=z/R$, the mass flux is $x\dot M$ and the specific energy is $\dot E/\dot M$. These two constraints give
+
+$$
+u_*^2=\frac{2(\gamma-1)}{\gamma+1}\frac{\dot E}{\dot M},
+\qquad \frac{u(z)}{u_*}=\frac{x}{1+\sqrt{1-x^2}},
+\qquad A P(0)=(1+1/\gamma)\dot M u_* ,
+$$
+
+where $u_*=u(R)$. For a pointed source $A(0)=0$ and the wall supplies the thrust through $\int_0^R P\,dA$. Opening a disk shifts part of this force to the midplane. The two forces can balance the momentum flux without injecting any mass at the plane.
+
 ## Look through the lobe
 
 An area law alone cannot specify a sightline. Supply an inclination and positions on the sky in cm. Positive $y$ follows the projected axis and $x$ runs across it. Measure inclination from the direction to the observer. Use `side=-1` to reflect the lobe through the origin.
@@ -61,13 +112,26 @@ Both `ds` [cm] and `mu` have shape `(sightlines, cells)`. The gas moves along th
 
 The [projection](../rincewind/radhydro/projection.py) joins the two circular faces of each cell with a straight wall. It scales both radii together to match the cell volume. This is exact for cones and cylinders. On a curved wall the radius can jump between cells. Observer rays can cross empty gaps and re-enter the same lobe. No second lobe or obscuring galactic disk is added. An integral of the snapshot spectrum can differ from the escape during evolution, which uses a different angular approximation.
 
+Two lobes can overlap on the sky, especially around a finite launch disk. Add their columns directly. For intensities, attenuate the far light through the near gas and count the sky only once. At $80^\circ$, side $+1$ is closer. Here both sides have the same state.
+
+```python
+near = intensity(wind, end, xy, view=CircularLobe(80., 1), transmission=True)
+far = intensity(wind, end, xy, view=CircularLobe(80., -1))
+T = near["transmission"]
+stars = near["stars"] + T*far["stars"]
+gas = near["wind"] + T*far["wind"]
+sky = T*far["background"]
+```
+
+If scattering is enabled, combine the `"scattered"` terms the same way as `"wind"`. For an exactly edge-on view, a ray along the common cap belongs to both grids. Use only one lobe for that ray.
+
 ## Gas volumes and photon paths
 
 For the gas, solve the [conservation laws in a stationary tube](geometry.md#what-changes-in-the-equations). The wall exerts the axial pressure force $\int P\,dA$ and does no work. Gas volume and its centroid use integrals of the supplied area. A [material face](radhydro.md#follow-the-edge-of-the-bubble) advances by the signed volume swept out. A bracketed Newton solve finds its new height. The ion inventory moves with the mass. A potential, if supplied, is a function of height.
 
 The [radiation sweep](../rincewind/radhydro/tube.py) makes the following approximations.
 
-1. Connect face circles with straight walls. At each angle $\theta$ to the axis, the projected areas of both ends and the wall determine where rays enter and leave. The isotropic background enters everywhere on the exterior. A ray that exits any surface is lost. No radiation comes back from the surrounding gas or another lobe.
+1. Connect face circles with straight walls. At each angle $\theta$ to the axis, the projected areas of both ends and the wall determine where rays enter and leave. The isotropic background enters everywhere on the exterior. Rays that exit through the exterior are lost. A disk with an identical twin has an interior midplane.
 2. Mark the source surface at $R$. For the directions reaching a given height, distinguish the rays that also pass through this disk. To resolve variations in illumination, mark additional heights in cm with `tube_faces`. The solver splits radiation cells at these heights without subdividing the gas. It groups rays by the first marked face they cross going up the lobe and uses the same groups in reverse. Rays in each group share a mean intensity.
 3. To work out visibility even through a constriction, project the disks onto a common transverse plane. Their centers shift by $\Delta z\tan\theta$. Rays that see a mark lie in the intersection of **all** the disks between that mark and the current face. The projected area normal to the ray is the area of the intersection times $|\cos\theta|$.
 4. In each cell, rays hitting both faces have length $\Delta z/|\cos\theta|$. All other rays share the mean length of chords with at least one end on the wall. Scale both lengths by the ratio of gas volume to straight-wall volume. Projected area times length then sums to the gas volume at every angle. Use the [exponential segment solution](radhydro.md#light-travel-time) for uniform absorption and isotropic emission. Each absorbed photon contributes $E_\gamma\cos\theta/c$ of axial momentum.
@@ -88,7 +152,9 @@ Rows 0 to 2 of `state.light_boundary` count photons escaping through the inner e
 
 Multiply rows 3 and 4 by `wind.inputs.plasma.photon / 2.99792458e10` to read signed axial momentum in g cm/s per group. Row 3 records what escapes. Row 4 records what the beams transfer to matter, **including any passive screen**. The screen's share does not accelerate the gas. For photons at the group energy the weight in either row is simply the signed axial direction cosine. If scattering shifts the photon energy, the weight also includes its ratio to the group energy.
 
-The incoming isotropic background and the isotropic sources each have zero net axial momentum. `wind.residuals(state)["light_momentum"]` checks the sum of the two signed impulses in each group. Check `"photons"` against all light entering and emitted into the modeled bands, and `"momentum"` and `"energy"` against the gas budgets. Closure alone says little about the accuracy of the illumination.
+For an open lobe the isotropic background and the internal sources each supply zero net axial momentum. **With a twin**, the sky enters only through the sides and top, so row 3 subtracts its incident momentum from the escaping momentum. An additional row 5 records the signed outward impulse through the plane in the same units. It is negative because a photon going out toward the twin and one coming in from it both increase this lobe's axial momentum. The two lobes receive opposite impulses in galactic coordinates.
+
+`wind.residuals(state)["light_momentum"]` checks the sum of the signed impulses in each group. Check `"photons"` against all light entering and emitted into the modeled bands, and `"momentum"` and `"energy"` against the gas budgets. Closure alone says little about the accuracy of the illumination.
 
 ## Check the illumination
 

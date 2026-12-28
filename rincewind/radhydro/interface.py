@@ -8,8 +8,8 @@ import jax.numpy as jnp
 from .. import cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import (buoyancy, capture, charge, coupling, events, gas, grain_budget, internal,
-               matter, medium, occupied, response, stress, stripped)
+from . import (buoyancy, capture, charge, coupling, events, gas, grain_budget,
+               grain_passage, internal, matter, medium, occupied, response, stress, stripped)
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -67,7 +67,7 @@ def _emit(p, opt, s, book):
     """Keep photons a surviving cloud can retain separate until the last substep."""
     full, escaped = book.radiation-book.partial, book.partial
     if opt.medium.skin_heat or book.stirring is not None:
-        donor = jnp.maximum(full-book.dropout, 0.)
+        donor = jnp.maximum(full-book.eddy_loss, 0.)
         stir = 0. if book.stirring is None else book.stirring
         reserve = stir + opt.medium.skin_heat*(donor-stir)
         full = jnp.stack((full-reserve, reserve))
@@ -152,6 +152,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     if model.interface_light == "path" or (selective and model.interface_light and p.curve is None):
         emit = partial(_emit, p, opt)
     stir = model.internal.incident if model.internal and model.internal.capture else None
+    erode = partial(grain_passage.erode, p, opt) if model.capture_dust and model.clouds.f_cool else None
     clouds, fields = model.clouds, partial(cooling_times, p, opt)
     transfer = 0.
     if model.stripped is not None:
@@ -195,9 +196,14 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
         cloud_density=density, volume_credit=gap, cell_volume=cell,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track,
-        retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False, selective=selective)
+        retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False,
+        erode=erode, selective=selective)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
+    if book.passage is not None:
+        processed, lost = book.passage
+        extra = grain_budget.record(extra, capture_processed=processed, capture_eroded=lost)
+        extra = grain_budget.record(extra, phase=1, eroded=lost.sum(0))
     if extra.axial is not None:
         removed = book.grow.sum(0)/(U[:, 0]+.5*book.loss.sum(0))
         source = book.wake_energy.sum(0)*(1.-.5*removed)
@@ -215,7 +221,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     if model.skin_heat:
         # Only a surviving stream can accept heat. Turbulent dropout and
         # partial cooling of escaping parcels remain prompt losses.
-        donor = jnp.maximum(book.radiation-book.dropout-book.partial, 0.)
+        donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
         retained = jnp.where(cold[..., 0] > 0., model.skin_heat*donor, 0.)
         book = book._replace(radiation=book.radiation-retained)
         # Phase 0 is diffuse. The last layer of each stream is its surface.
