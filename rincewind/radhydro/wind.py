@@ -7,7 +7,7 @@ from pathlib import Path
 import jax
 import numpy as np
 
-from .. import bands, cascade, checkpoint, flux_memory
+from .. import bands, cascade, checkpoint, cloud_registry, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
 from . import (charge, composition, entropy_mixing, gas, grain_budget, material, matter,
@@ -504,8 +504,18 @@ class Wind:
                 result["h2"] = pairing.residual(net, self.options.medium.layers, state)
         return jax.device_get(result)
 
-    @cached_property
+    @property
     def _signature(self):
+        """Recheck the user's sources and parameters at each save or restart."""
+        model = self.options.medium
+        clouds = None if model is None else model.clouds
+        if clouds and (cloud_registry.registered(clouds.law) or cloud_registry.registered(clouds.population)):
+            data = clouds.metadata(checkpoint=True)
+            return sha256((self._solver_digest + repr(data)).encode()).hexdigest()
+        return self._solver_digest
+
+    @cached_property
+    def _solver_digest(self):
         """Identify the exact source, plasma, geometry, solver and options."""
         model = self.options.medium
         if model is not None and model.clouds is not None:
@@ -525,6 +535,7 @@ class Wind:
 
     def save(self, state, path):
         """Atomically replace a checkpoint. Use one path per wind."""
+        signature = self._signature
         data = state._asdict()
         if data.pop("stored") is not None:
             data.update(zip(("inward", "outward", "cavity"), state.stored))
@@ -532,7 +543,7 @@ class Wind:
             data.update(("medium."+k, v) for k, v in state.medium._asdict().items())
         data = {k: v for k, v in data.items() if v is not None}
         with checkpoint.atomic(Path(path)) as out:
-            np.savez(out, signature=self._signature, **data)
+            np.savez(out, signature=signature, **data)
 
     def resume(self, path):
         """Read a checkpoint into an identically configured Wind."""
