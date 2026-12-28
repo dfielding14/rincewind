@@ -8,7 +8,7 @@ from .wind import AdvanceError, Wind
 from .observing import columns, intensity
 from .projection import CircularLobe, project_halo
 from .medium import CloudSeed, Medium, CloudTurbulence, SelectiveCapture
-from .support import cloud_checks, cloud_rates
+from .support import capture_times, cloud_checks, cloud_rates
 from .stripped import StrippedGas
 from .ratios import MixingRatios
 from .occupied import Displacement

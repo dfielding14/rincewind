@@ -6,10 +6,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import clouds
+from .. import clouds, cloud_ratios
+from ..cooling_bounds import cooling_times
 from ..cloud_laws import tail_encounters
 from ..physics import GAMMA
-from . import events, interface, matter, response
+from . import capture, events, interface, matter, response
 
 G = 6.6743e-8   # Newtonian constant of gravitation [cm³ g⁻¹ s⁻²]
 
@@ -40,6 +41,64 @@ def cloud_rates(wind, state):
     if cfg is None or cfg.clouds is None or cfg.stripped is not None:
         raise ValueError("Supply a cloudy wind without detached streams")
     return _rates(wind.inputs, wind.options, wind.grid(state), state)
+
+
+@partial(jax.jit, static_argnames="opt")
+def _cooling_curve(p, opt, s, stream, cell, path):
+    """Extract the actual captured donors and their equilibrium loss curve."""
+    cfg = opt.medium
+    blends = cloud_ratios.blends(s, cfg.clouds)
+    at = (stream, cell)
+    index = at if blends.hot.ndim == 2 else (path, *at)
+    blend = jax.tree.map(lambda x: x[index], blends)
+    # Select one parcel before allocating the temperature axis.
+    s = s._replace(pressure=s.pressure[cell], rho=s.rho[cell],
+                   present=s.present[at], active=s.active[at],
+                   slip=s.slip[at], temperature=s.temperature[at], sigma=s.sigma[at],
+                   passive_hot=s.passive_hot[cell], passive_cold=s.passive_cold[at])
+    _, ok, total, last, E, rate, _, _, abundance = capture._mixture(p, opt, s, blend)
+    upper = rate
+    if cfg.capture_lines:
+        upper = capture._mixture(p, opt, s, blend, ceiling=True)[5]
+    grid = p.medium.capture
+    binding = 0.
+    if opt.mode == "nei":
+        binding = grid.binding.sum(-1) if abundance is None else grid.binding@abundance
+    theta = (E-binding)/capture.CP
+    f, b, pressure = blend
+    stored = .5*cfg.slip_heat*f*(1.-f)*(b*s.slip)**2+f*capture.eddy_heat(cfg, s)
+    goal = capture.goal(cfg.clouds.law, total, last)
+    return ok, total-stored, total, goal, theta, E, pressure*rate, pressure*upper
+
+
+def capture_times(wind, state, cell, *, stream=0, path=0):
+    """Cooling times [s] and optimal shear plateau [erg/g] for one mixture.
+
+    Vary when shear and incoming eddies dissipate while holding pressure
+    and composition fixed. Use per-ion equilibrium capture tables, even
+    if ions evolve in the resolved gas. See docs/cooling-bounds.md.
+    """
+    opt, p = wind.options, wind.inputs
+    cfg = opt.medium
+    if (cfg is None or p.medium.capture is None or cfg.capture_nei or p.curve is not None):
+        raise ValueError("Use a per-ion equilibrium capture path")
+    s, _ = cloud_rates(wind, state)
+    n = getattr(cfg.clouds.law, "n_paths", 1)
+    if not (0 <= stream < s.M.shape[0] and 0 <= cell < s.M.shape[1] and 0 <= path < n):
+        raise IndexError("Cloud stream, cell or path is out of range")
+    curve = jax.device_get(_cooling_curve(p, opt, s, stream, cell, path))
+    ok, mixed, total, goal, theta, E, rate, upper = curve
+    if not ok:
+        raise ValueError("Select an active cloud inside the temperature table")
+    if goal >= total:
+        raise ValueError("No downward equilibrium cooling path to this cloud")
+    params = dict(mixed=mixed, total=total, goal=goal, theta=theta)
+    times = cooling_times(E, rate, **params)
+    if cfg.capture_lines and mixed < total:
+        # Collisional quenching weakens when motions support the gas.
+        limit = cooling_times(E, upper, **params)
+        times = times._replace(isotropic=limit.isotropic)
+    return times
 
 
 def _binding(mass, radius):

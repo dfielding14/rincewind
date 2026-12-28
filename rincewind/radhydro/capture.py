@@ -237,7 +237,7 @@ def eddy_heat(model, s):
     return .5*model.capture_eddy_heat*work*s.sigma**2
 
 
-def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None):
+def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceiling=False):
     """Energy, cooling power and abundances along the mixed donor's path.
 
     For sputtering, replace the final atomic abundances with nH/P,
@@ -291,7 +291,8 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None):
         colliders = abundance.at[..., :1].set(H)
     loss = sum_elements(grid.power)*electrons + H*sum_elements(grid.neutral)
     if grid.lines is not None:
-        loss += line_cooling.emission(grid.lines, blend.pressure, theta, electrons, colliders)
+        loss += line_cooling.emission(grid.lines, blend.pressure, theta, electrons, colliders,
+                                      ceiling=ceiling)
     if p.curve is not None:
         loss = net.nuclei[0]**2*jnp.interp(grid.logT, *p.curve, left=0.)
     # Specific radiated power is rho * loss = P * loss / theta.

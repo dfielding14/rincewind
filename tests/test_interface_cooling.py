@@ -32,6 +32,16 @@ def atom():
 
 
 class CoolingLines(unittest.TestCase):
+    def test_pressure_envelope_can_peak_at_intermediate_density(self):
+        # A single line with coefficient n/(1+n²) peaks at n=1.
+        coeff = np.zeros((10, 1, 1))
+        coeff[[2, 7]] = 1.
+        line = line_cooling.Lines(1., np.array([0]), coeff)
+        pressure = np.array([.5, 1., 10.])
+        y = np.ones((3, 1))
+        upper = line_cooling.emission(line, pressure, y, y, ceiling=True)
+        assert_allclose(upper[:, 0], [.4, .5, .5])
+
     def test_two_level_cooling_time(self):
         rates, power, levels = example()
         rates["impact"] = rates["impact"].copy()
