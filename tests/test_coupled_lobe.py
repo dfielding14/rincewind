@@ -55,7 +55,7 @@ def lobe(molecular=False):
                          grain_collisions=dust.Collisions(), slip_heat=1.,
                          cloud_advection="linear", capture_eddy_heat=1.,
                          turbulence=replace(eddies, flux_memory=False, ejecta_drag=1.),
-                         entropy_mixing=True)
+                         entropy_mixing="separate")
     boundary = np.array([2.e-24, -4.e7, 1.e-9])
     wind = rh.Wind(np.linspace(.2*R, 2.*R, 5), R, net, medium=medium,
                    reservoir=rh.Reservoir(boundary, boundary, bare),
