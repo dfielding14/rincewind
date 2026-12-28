@@ -8,6 +8,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from dust_inputs import plasma
 from rincewind import dust
+from rincewind.radiation.atoms import EV, K_B
 
 translate = jax.jit(dust.sizes.translate)
 react = jax.jit(dust.react)
@@ -141,6 +142,41 @@ class GrainArea(unittest.TestCase):
         for atoms, solids in ((x, grown), (y, eroded)):
             assert_allclose(atoms @ n.members+dust.solid(m, n, solids),
                             ions @ n.members, rtol=1.e-12)
+
+    def test_focusing_in_dark_neutral_gas(self):
+        # A trace ion feels the polarization of neutral grains. Its
+        # enhancement averaged over the area of the MRN law is analytic.
+        n = self.net
+        m = dust.mixture(n, sizes=8, mixing=True, track_area=True)
+        m = dust.charged(m, n, neutral=.01, ion=.01)
+        x, g = dust.seed(m, n, (n.electrons == 0.).astype(float))
+        loss = jax.jit(dust.impacts)
+        neutral, ion = loss(m, n, x, g, 1.e4, 80., 0.)
+        mean = .5*(1/np.sqrt(5.e-7) + 1/np.sqrt(2.5e-5))
+        exact = 1.+np.sqrt(.5*np.pi*14.4e-8*EV/(K_B*80.))*mean
+        assert_allclose(ion.sum()/neutral.sum(), exact, rtol=.0002)
+        # With light and no supply of electrons the model blocks ions.
+        assert_array_equal(loss(m, n, x, g, 1.e4, 80., 1.e7)[1], 0.)
+
+    def test_impact_rates_at_shared_edges(self):
+        n = self.net
+        m = dust.charged(self.m, n, neutral=.01, ion=.01)
+        ions = (n.electrons == 0.).astype(float)
+        ions[2:4] = .5
+        x, fresh = dust.seed(m, n, ions)
+        outer = m.size == m.size.max()
+        resident = dust.grains(m, fresh.mass, np.where(outer, 4., .6)*m.size)
+        edge = dust.grains(m, fresh.mass*(~outer))
+        loss = jax.jit(dust.impacts)
+
+        def rates(shift):
+            grains = jax.tree.map(lambda u, v: u+np.roll(v, shift), resident, edge)
+            return np.asarray(loss(m, n, x, grains, 1.e4, 80., 1.e7)).sum(-1)
+
+        # Put identical edge grains on either side of each boundary.
+        # The other grains, including oversized grains, stay in place.
+        self.assertTrue(np.all(rates(0) > 0.))
+        assert_allclose(rates(0), rates(1), rtol=1.e-12)
 
     def test_small_ion_selective_deposit(self):
         n = self.net
