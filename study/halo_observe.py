@@ -11,16 +11,19 @@ import jax
 import numpy as np
 
 from rincewind import radial
-from rincewind.radhydro import charge, coupling, observing, rays
+from rincewind.radhydro import charge, coupling, exchange, observing, rays
 
 
 @jax.jit
 def _emission(plasma, number, temperature, ne, volume):
     at = charge.interval(plasma.logT, temperature)
     pairs = number * (volume * ne)[:, None]
-    photons = charge.spectrum(plasma, at, pairs)
+    photons = coupling.emission(plasma, at, pairs, number, volume)
     power = (pairs * charge.linear(plasma.power, at)).sum(axis=1)
     power += volume * coupling.neutral_loss(plasma, at, number, ne)
+    if plasma.exchange is not None:
+        _, _, prompt = exchange.reactions(plasma.exchange, number, at)
+        power += volume * prompt
     return photons, power
 
 
@@ -31,7 +34,8 @@ def observe(edge, number, temperature, ne, plasma, background, impact_cm, *,
     edge contains shell faces. number[shell, ion] is the actual ion
     density, e.g. rho[:, None] * fractions * plasma.weight. Supply T
     and n_e per shell and the incident photon intensity per group per
-    steradian. The plasma must specify the full cooling spectrum.
+    steradian. Use the same cooling spectrum and thermal charge exchange
+    rates and yields as in the evolution.
 
     column[b, ion] crosses both halves of the halo. For ion i the
     contributions from individual shells are length_cm * number[:, i].

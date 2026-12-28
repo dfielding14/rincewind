@@ -38,6 +38,23 @@ class HaloObservation(unittest.TestCase):
         assert_allclose(data["ion_Z"], [1, 1])
         assert_allclose(data["ion_charge"], [0, 1])
 
+    def test_thermal_exchange_power(self):
+        from rincewind.radhydro import plasma
+        from rincewind.radiation.atoms import EV
+        from test_cx_light import inputs
+
+        net = plasma(inputs(), np.zeros((2, 5, 2)))
+        n = np.array([[1., 0., 0., 0., .1]] * 3)
+        data = observe(self.edge, n, self.T, 2*n[:, 4], net, 0., self.b)
+        events = 1.e-9 * n[:, 0] * n[:, 4] * (4*np.pi/3) * np.diff(self.edge**3)
+        # Of 31.5 eV radiated per capture, one 15 eV photon enters the rays.
+        assert_allclose(data["intrinsic_bolometric_erg_s"], events*31.5*EV)
+        assert_allclose(data["emitted_erg_s"][:, 0], events*15.*EV)
+        assert_allclose(data["ungrouped_erg_s"], events*16.5*EV)
+        absorbed = data["absorbed_gas_erg_s"].sum()
+        self.assertGreater(absorbed, 0.)
+        assert_allclose(data["net_bolometric_erg_s"] + absorbed, events.sum()*31.5*EV)
+
     def test_power_and_reciprocity(self):
         annuli = np.linspace(0., self.edge[-1], 10)
         data = self.sample(annuli=annuli)

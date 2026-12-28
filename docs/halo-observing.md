@@ -96,3 +96,9 @@ At an isotropic boundary intensity $I_g$ the incident power in group $g$ is $4\p
 One transport solve with a unit isotropic sky gives the fraction of external light surviving at each shell. Reverse every path. The same fraction of isotropically emitted photons escapes from that shell. A second solve with gas sources gives the absorption of gas light. [Tests](../tests/test_halo_observe.py) compare the escaping power to a separate solve for each emitting shell. The arrays `flux_gas` and `flux_background` from `observe` are scalar photon fluxes per shell and group in cm⁻² s⁻¹. They need no further factor of $4\pi$.
 
 When gas light is disabled, `escaping` equals `emitted` by assumption. To estimate attenuation without evolving the gas again, call `observe` with `self_light=True` and omit `annuli` to use all shell tangencies. In the adiabatic control all radiative powers are set to zero except `plasma_bolometric_erg_s`, the hypothetical loss from the assigned ions. A group power does not specify the brightness or profile of an individual spectral line.
+
+The isolated halo driver disables charge exchange to match its dark
+equilibrium initializer. When analyzing other atomic halos with `observe`,
+pass the same plasma that supplied the reactions. It counts the entire
+prompt [thermal charge exchange loss](thermal-capture.md) once and
+transports just the energy assigned to photon groups.
