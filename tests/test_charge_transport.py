@@ -10,6 +10,31 @@ from rincewind import charge_transport as transport, shear
 
 
 class ChargeTransport(unittest.TestCase):
+    def test_optimal_variance_agrees_with_direct_search(self):
+        from scipy.optimize import minimize_scalar
+
+        rng = np.random.default_rng(153)
+        for b, r, u in 10.**rng.uniform(-3., 3., size=(50, 3)):
+            # Unit pressure and thermal P/rho. Search over normal variance.
+            def incoming(x):
+                shear = .2*np.sqrt(b-3.*x)/u
+                return np.sqrt(x)/(1.+x)*min(shear, 1./r)
+
+            optimum = minimize_scalar(lambda x: -incoming(x), method="bounded",
+                                      bounds=(0., b/3.), options={"xatol": 1.e-12*b})
+            rate = transport.flux_limit(1., 1., r, random_enthalpy=b/2.,
+                                        slip=-u, correlation=.2)
+            assert_allclose(rate, -optimum.fun, rtol=1.e-6)
+
+    def test_pressure_alone_bounds_the_ion_flux(self):
+        limit = transport.flux_limit
+        assert_allclose(limit(2., 4., [2., 5.]), [.25, .1])
+        assert_allclose(limit(2., 4., 2., random_enthalpy=100.), .25)
+        self.assertEqual(limit(2., 4., 0., random_enthalpy=0., slip=-1.), 0.)
+        self.assertTrue(np.isinf(limit(2., 4., 0., random_enthalpy=0.)))
+        with self.assertRaises(ValueError):
+            limit(2., 4., 1., random_enthalpy=-1.)
+
     def test_opposite_demands(self):
         p, m = [.1, .9], np.array([.13, -.13])
         self.assertAlmostEqual(transport.minimum_variance([(p, m)]), .13**2/.09)

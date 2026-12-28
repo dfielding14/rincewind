@@ -115,3 +115,39 @@ def layer_rms(y, abundances, speed):
     if not groups:
         raise ValueError("Supply at least one element")
     return mid, np.sqrt([minimum_variance(node) for node in zip(*groups)])
+
+
+def flux_limit(pressure, theta, demand, *, random_enthalpy=None, slip=0., correlation=1.):
+    """Upper bound on inward mass flux per area through a steady layer.
+
+    Supply total normal pressure, thermal P/rho and the dimensionless
+    rms from layer_rms(..., speed=1.). Optionally limit the random
+    specific enthalpy. Then slip is the remaining tangential speed
+    difference from the wind. Allow arbitrary directional variances.
+    See docs/layer-reactions.md for what is held fixed.
+    """
+    p, t, r, u = (np.asarray(x, float) for x in (pressure, theta, demand, slip))
+    if (not all(np.isfinite(x).all() for x in (p, t, r, u)) or
+            np.any(p <= 0.) or np.any(t <= 0.) or np.any(r < 0.) or
+            not 0. < correlation <= 1.):
+        raise ValueError("Check pressure, thermal pressure per mass, demand and shear")
+    scale = p/np.sqrt(t)
+    if random_enthalpy is None:
+        return np.where(r > 0., .5*scale/np.where(r > 0., r, 1.), np.inf)
+
+    energy = np.asarray(random_enthalpy, float)
+    if not np.isfinite(energy).all() or np.any(energy < 0.):
+        raise ValueError("Supply a nonnegative random enthalpy per mass")
+    b = 2.*energy/t
+    w = np.abs(u)/(correlation*np.sqrt(t))
+
+    # x is normal velocity variance in units of thermal P/rho.
+    # The shear-only maximum is at peak, the ionic maximum at x=1.
+    peak = b/(6.+b)
+    safe = np.where(r > 0., r, 1.)
+    across = (b-np.minimum(w/safe, np.sqrt(b))**2)/3.
+    x = np.maximum(peak, np.minimum(1., across))
+    ions = np.sqrt(x)/(1.+x)/safe
+    shear = b/(2.*np.sqrt(3.+b))/np.where(w > 0., w, 1.)
+    rate = np.where((r > 0.) & (across >= peak), ions, shear)
+    return np.where((r == 0.) & (w == 0.), np.inf, scale*rate)

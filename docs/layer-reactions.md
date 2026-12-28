@@ -123,3 +123,58 @@ This common law can realize the specified marginals. To verify existence, assign
 The bound concerns simultaneous local fluxes. Labels may change by reactions along any trajectory. The construction leaves spatial coherence, pressure, energy dissipation and reaction kinetics to be checked separately. Molecular diffusion and ion drift can carry flux without requiring this bulk velocity.
 
 [Velocity calculation](../rincewind/charge_transport.py) · [Independent coupling tests](../tests/test_charge_transport.py)
+
+### Could stronger stirring solve the problem?
+
+At total normal pressure $P$, stirring reduces the density.
+Write $\theta=P_{\rm gas}/\rho$ and let $R$ be the required rms from
+`layer_rms` with unit inward speed. For a mass flux $j$, the layer
+needs $\sigma_n\ge Rj/\rho$. Since
+$\rho=P/(\theta+\sigma_n^2)$, even unlimited stirring gives
+
+$$
+j\le\frac{P}{2R\sqrt{\theta}}.
+$$
+
+The maximum occurs at $\sigma_n^2=\theta$. Larger variance
+reduces the allowed flux. This result holds at **fixed temperature,
+composition, ionic gradients and total pressure**. Take the smallest
+local limit along the profile.
+
+~~~python
+from rincewind import charge_transport as transport
+
+y = [.4, .6]
+charge = [[.7, .3], [.3, .7]]  # one element with two charges
+mid, R = transport.layer_rms(y, [charge], speed=1.)
+print(R, transport.flux_limit(pressure=2., theta=4., demand=R))
+~~~
+
+In consistent units the required rms speed is twice the mean and
+the mass flux per area cannot exceed 0.25. As in the
+[steady shear layer](shear-pressure.md), $P$ excludes the momentum
+of the mean normal flow. If instead the known quantity is the full
+momentum flux $P+j^2/\rho$, replace $P$ by that flux and $R$ by
+$\sqrt{1+R^2}$ in the pressure-only bound.
+
+If the gas only has random specific enthalpy $Q$, supply
+`random_enthalpy=Q`, the remaining tangential `slip=abs(w)*(1.-mid)`
+and a maximum velocity `correlation` $\alpha$. Allow **unequal**
+directional variances. Kinetic energy plus normal pressure work
+gives $2Q\ge3\sigma_n^2+\sigma_t^2$. Grant all the transverse energy
+to the direction of the slip. Set $x=\sigma_n^2/\theta$,
+$b=2Q/\theta$ and $u=|w|(1-y)/(\alpha\sqrt\theta)$. The ion and
+stress limits together give
+
+$$
+\frac{j\sqrt\theta}{P}\le\frac{\sqrt{x}}{1+x}
+\min\left(\frac1R,\frac{\sqrt{b-3x}}{u}\right),\qquad
+0\le x\le b/3.
+$$
+
+The first expression peaks at $x=1$, the second at $b/(6+b)$.
+Their intersection is at $(b-u^2/R^2)/3$. Clip the intersection to
+the interval $[b/(6+b),1]$ to find the maximum. Omit a limit when
+its denominator is zero. `flux_limit` does this calculation at every
+point. This is a necessary test. A flow that changes its pressure
+or charge state in response to the motion needs a new profile.
