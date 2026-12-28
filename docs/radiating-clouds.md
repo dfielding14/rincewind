@@ -83,6 +83,9 @@ Compare across shell count, cloud layers, angular rays, time steps and grain bin
 
 For a closer look at the material moving between phases, [follow a mixed parcel](parcel-cooling.md). [Cold fine-structure emission](cold-lines.md) can be sensitive to collisional de-excitation, shielding and the supply of electrons. The [H₂ bounds](h2-bounds.md) flag circumstances where an atomic network may be inadequate.
 
+To let molecules alter the evolving pressure, light and chemistry, use the
+[molecular wind model](molecular-wind.md).
+
 ## Could these clouds maintain pressure balance?
 
 ```python

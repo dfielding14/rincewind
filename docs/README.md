@@ -54,7 +54,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
 | Can a passing oxygen ion light up a neutral cloud? | [Charge exchange in the cloud skin](interface-cx.md) |
 | Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
-| Will the grains survive and form molecules? | [Grain sizes and growth](dust-evolution.md), [electric charge](grain-charge.md) and [H₂ formation](molecular.md) |
+| Will the grains survive and form molecules? | [Grain sizes and growth](dust-evolution.md), [electric charge](grain-charge.md), [closed reacting cloud](molecular.md) and [H₂ in the wind](molecular-wind.md) |
 | Can growth destroy grains in the original cloud? | [Passage of grains through a cooling layer](grain-passage.md) |
 | How does shielding change the interpretation of [C II]? | [Follow carbon and hydrogen chemistry in a parcel](carbon.md) |
 

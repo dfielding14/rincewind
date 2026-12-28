@@ -5,6 +5,9 @@ formation time is short, a small molecular fraction can change the
 temperature even before the composition changes appreciably. Follow one
 uniform sphere to test that possibility. This experiment is independent
 of the wind solver.
+For exchange with the diffuse gas and feedback on the flow, use the
+[molecular wind model](molecular-wind.md). It omits the rotational
+energy storage included in this closed-cloud calculation.
 
 ~~~python
 from rincewind.radhydro import molecular as m
