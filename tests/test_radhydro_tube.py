@@ -183,9 +183,11 @@ class OpenLobe(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "geometry"):
             Wind(*args, tube=16)
         for options in ({}, dict(tube=2), dict(tube=2.5), dict(tube=8, annuli=8),
-                        dict(tube=8, light_travel=True), dict(tube=8, tube_faces=[4.])):
+                        dict(tube=8, tube_faces=[4.])):
             with self.assertRaises(ValueError):
                 Wind(*args, geometry=law, **options)
+        with self.assertRaisesRegex(ValueError, "fixed grid"):
+            Wind(*args, geometry=law, tube=8, light_travel=True, material_face=1)
         dark = Wind(*args, geometry=law, mode="cie")
         self.assertIsNone(dark.inputs.chords)
 

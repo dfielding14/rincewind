@@ -31,7 +31,7 @@ class Field(NamedTuple):
 def transport(grid, chords, opacity, stars, wind, background, stored=None, dt=None):
     """Sweep all emitting and absorbing carriers. Return light and incident rates."""
     if isinstance(chords, tube.Paths):
-        return tube.stellar_transport(chords, opacity, stars, wind, background)
+        return tube.stellar_transport(chords, opacity, stars, wind, background, stored, dt)
     if isinstance(chords, rays.Chords):
         sources = grid.source[:, None]*stars + wind
         light = rays.transport(chords, opacity, sources, background, stored, dt)

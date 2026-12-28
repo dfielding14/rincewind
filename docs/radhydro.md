@@ -253,7 +253,7 @@ This weights all hydrogen recombinations. To check a line, include its emission 
 
 ### Light travel time
 
-By default the light adjusts within each gas step. Check that the light-crossing time is short compared with the variability of the sources. `light_travel=True` in NEI evolves an inward and an outward photon count on each segment and follows photons across an empty central cavity. The initial field is the unattenuated background. This option costs storage proportional to shells × annuli × groups.
+By default the light adjusts within each gas step. Check that the light-crossing time is short compared with the variability of the sources. `light_travel=True` in NEI evolves an inward and an outward photon count on each segment. The initial field is the unattenuated background. In a sphere the solver follows photons across an empty central cavity and uses storage proportional to shells × annuli × groups. For a fixed lobe see [light travel time through the tube](radhydro-tube.md#light-travel-time).
 
 For length $\ell$, optical depth $\tau$, incident rate $I$ and rate of uniform emission $S$, define $p=\exp(-\tau)$ and $e=(1-p)/\tau$. The stationary outgoing rate is $pI+eS$. The time-dependent sweep relaxes the stored count toward the stationary inventory over $\ell/c$. It subtracts $(p/e)\,\Delta N/\Delta t$ from the outgoing rate and accounts for the rest of the inventory change in absorption. The code evaluates both rates as sums of nonnegative contributions. On a fixed grid with constant opacity the outgoing corrections sum to zero over a flash that starts and ends with empty rays.
 
@@ -287,7 +287,7 @@ Use `wind.residuals(state)` to check mass, radial momentum, wind mass, energy an
 | `floor_heat` | Heat supplied by the optional temperature floor [erg], recorded separately from the stars and photons |
 | `photons` per group | Incident plus stellar, wind photons transported, absorbed in wind gas, escaping |
 | `shielded` per group | Photons absorbed in the passive screen. Their energy and momentum leave the modeled gas and light |
-| `stored` | Photon counts on the inward and outward rays and in the cavity, or `None` |
+| `stored` | Inward and outward photon counts, plus cavity counts in a sphere. `None` for instantaneous transfer |
 
 A closed energy budget checks consistent transfers. It cannot establish that a particular cooling, line emission or ionization model is accurate.
 

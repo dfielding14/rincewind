@@ -15,7 +15,7 @@ from . import (charge, composition, electrons, entropy_mixing, gas, grain_budget
                interface_cx, medium as components, occupied, pairing, pores, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
-from .tube import paths as tube_paths
+from . import tube as lobe
 
 
 def fractions(net, value, n):
@@ -96,6 +96,8 @@ class Wind:
     species in inputs.plasma. All original atomic and group indices survive.
     For a variable area, give a geometry and set tube to the number of
     polar angles per hemisphere for an open circular lobe.
+    In NEI, light_travel=True approximates delays in a fixed lobe or
+    spherical shells. Check arrival times by refining cells and max_step.
     With individually tracked material_cells, material_substeps > 1 allows
     several hydrodynamic steps per radiation and chemistry update.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
@@ -145,8 +147,10 @@ class Wind:
                 annuli = rays.source_annuli(g.edge[0], radius, g.edge[-1], annuli)
             chords = rays.chords(g.edge, annuli)
         else:
-            if annuli is not None or light_travel:
-                raise ValueError("annuli and light_travel require spherical shells")
+            if annuli is not None:
+                raise ValueError("annuli require spherical shells")
+            if light_travel and material_face is not None:
+                raise ValueError("light_travel requires a fixed grid in a lobe")
             if tube is None and mode != "cie":
                 raise ValueError("Set tube=16 to choose transport in an open circular lobe")
             if tube is not None and (not isinstance(tube, (int, np.integer)) or tube < 3):
@@ -158,7 +162,7 @@ class Wind:
                 faces = np.unique(faces[faces != radius])
                 tube_faces = faces if faces.size else None
             annuli = []
-            chords = None if mode == "cie" else tube_paths(g, geometry, int(tube), tube_faces)
+            chords = None if mode == "cie" else lobe.paths(g, geometry, int(tube), tube_faces)
         mesh = None
         if material_face is not None:
             if screen is not None:
@@ -254,6 +258,8 @@ class Wind:
         sky = self.inputs.background
         if self.options.medium is not None and self.options.medium.scattering:
             sky = np.tile(sky, 2)
+        if self.geometry is not None:
+            return lobe.isotropic(paths, sky)
         return rays.isotropic(paths, sky)
 
     def initial(self, nH, temperature, velocity=0., *, ions=None, time=0.,
@@ -523,7 +529,11 @@ class Wind:
         external, emitted, intercepted, escaped = state.photons
         change = 0.
         if state.stored is not None:
-            change = rays.inventory(state.stored)-rays.inventory(self._background_light())
+            if self.geometry is None:
+                change = rays.inventory(state.stored)-rays.inventory(self._background_light())
+            else:
+                delta = tuple(a-b for a, b in zip(state.stored, self._background_light()))
+                change = lobe.inventory(delta)
         paired = self.options.medium is not None and self.options.medium.scattering
         stored_energy = 0.
         if paired and state.stored is not None:
@@ -539,7 +549,11 @@ class Wind:
             result["light_energy"] = (stored_energy + absorbed + losses["escaped_light"]
                                       + losses["shielded_light"] - (external+emitted) @ net.photon)
         if state.light_boundary is not None:
-            result["light_momentum"] = state.light_boundary[3:].sum(0)*(net.photon/rays.C)
+            impulse = state.light_boundary[3:].sum(0)
+            if state.stored is not None:
+                # For scattering the last groups carry the shifted energy.
+                impulse += lobe.momentum(self.inputs.chords, delta)[-len(net.photon):]
+            result["light_momentum"] = impulse*(net.photon/rays.C)
         if state.medium is not None:
             gain = sum(losses[k] for k in ("initial_K", "stellar_K", "eddy_work", "wake"))
             sink = sum(losses[k] for k in ("eddy_export", "eddy_limited", "dissipated", "dropout"))
@@ -614,7 +628,12 @@ class Wind:
                 raise ValueError("Checkpoint lacks the radiation boundary budget")
             values = {k: data[k] for k in State._fields if k in data}
             if self.options.light_travel:
-                values["stored"] = tuple(data[k] for k in ("inward", "outward", "cavity"))
+                names = ("inward", "outward")
+                if self.geometry is None:
+                    names += ("cavity",)
+                if any(k not in data for k in names):
+                    raise ValueError("Checkpoint lacks stored photon counts")
+                values["stored"] = tuple(data[k] for k in names)
             if self.options.medium is not None:
                 model = self.options.medium
                 optional = dict(cloud_K=model.internal, stripped=model.stripped,

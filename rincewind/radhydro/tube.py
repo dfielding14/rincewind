@@ -1,4 +1,4 @@
-"""Stationary absorption and isotropic emission in an open circular lobe.
+"""Absorption and isotropic emission in an open circular lobe.
 
 At each inclination, keep rays that see the source disk separate from
 the rest. The adjacent faces share through rays. All other rays have
@@ -240,14 +240,59 @@ def paths(grid, model, n, faces=None):
     return p._replace(source=source)
 
 
+def _faces(paths, reverse):
+    ends, links = paths.twin if reverse and paths.twin is not None else (paths.cap, paths.through)
+    start, end = (ends[1:], ends[:-1]) if reverse else (ends[:-1], ends[1:])
+    return start, end, links
+
+
+def _segments(through, to_face, to_wall):
+    """Keep through rays by mark and the shorter rays by destination."""
+    area = jnp.concatenate((through, to_face[..., None], to_wall[..., None]), axis=-1)
+    chord = np.array([0]*through.shape[-1] + [1, 1])
+    return area, chord
+
+
+def isotropic(paths, background):
+    """Inward and outward photon counts for an unattenuated isotropic sky.
+
+    Each array has axes (radiation cell, angle, path, photon group).
+    The last two paths go from the wall to a face and out to the wall.
+    """
+    sky = 4*jnp.pi*paths.weight[:, None]*background
+
+    def counts(reverse):
+        start, end, through = _faces(paths, reverse)
+        area, chord = _segments(through, (end-through).sum(-1),
+                                (start-through).sum(-1)+paths.wall)
+        volume = area*paths.length[..., chord]
+        return volume[..., None]*(sky[:, None]/rays.C)
+
+    return counts(True), counts(False)
+
+
+def inventory(stored):
+    """Total photons in flight per group in one lobe."""
+    down, up = stored
+    return (up+down).sum(axis=(0, 1, 2))
+
+
+def momentum(paths, stored):
+    """Signed axial count per group. Multiply by photon energy / c for momentum."""
+    down, up = stored
+    return paths.mu @ (up-down).sum(axis=(0, 2))
+
+
 @jax.jit
-def transport(paths, opacity, emitted, background):
+def transport(paths, opacity, emitted, background, stored=None, dt=None):
     """Return scalar and axial photon paths, boundary rates and incident light.
 
     opacity [cm^-1] and emitted [photons/s] include all carriers per
     cell and group. The same isotropic background [cm^-2 s^-1 sr^-1]
     enters all exterior surfaces. At a symmetry plane, the outgoing
     beam supplies the incoming intensity from a twin lobe.
+    For a fixed grid, pass stored counts and dt [s] to include travel
+    time. See docs/radhydro-tube.md for the pulse broadening error.
     """
     mu, weight = paths.mu, paths.weight
     sky = 4*jnp.pi*weight[:, None]*background
@@ -259,13 +304,29 @@ def transport(paths, opacity, emitted, background):
     layers = paths.wall, paths.length, paths.volume, opacity, emitted, coeff
 
     def cross(beam, layer):
-        start, end, through, wall, length, volume, k, photons, coeff = layer
+        start, end, through, wall, length, volume, k, photons, coeff, previous = layer
         leave, enter = start-through, end-through
         a, b = leave.sum(-1), enter.sum(-1)
         # Angular photon rates per projected area, for through and side paths.
         ds = length[..., None]
         born = ds*(weight[:, None, None]*photons/jnp.where(volume > 0., volume, 1.))
         p, e, local = rays.weights(ds*k) if coeff is None else coeff
+        if previous is not None:
+            area, chord = _segments(through, b, a+wall)
+            spill = (leave[..., None]*beam).sum(1)
+            side = jnp.stack((b[:, None]*sky, spill+wall[:, None]*sky), axis=1)
+            inlet = jnp.concatenate((through[..., None]*beam, side), axis=1)
+            out, mean, count = rays.segment(
+                ds[:, chord], k, inlet, born[:, chord]*area[..., None], previous, dt,
+                tuple(x[:, chord] for x in (p, e, local)))
+            # Only the wall-to-face beam is shared across marked apertures.
+            share = enter/jnp.where(b > 0., b, 1.)[:, None]
+            outgoing = out[:, :-2]+share[..., None]*out[:, -2:-1]
+            intensity = outgoing/jnp.where(end > 0., end, 1.)[..., None]
+            escape = out[:, -1]
+            path = (ds[:, chord]*mean).sum(1)
+            return intensity, (path.sum(0), mu @ path, escape.sum(0), mu @ escape, count)
+
         glow = e*born
         along = p[:, :1]*beam + glow[:, :1]
         oblique = p[:, 1]*sky + glow[:, 1]
@@ -279,19 +340,19 @@ def transport(paths, opacity, emitted, background):
         surface = jnp.stack((through.sum(-1), a+b+wall), axis=1)
         mean = e*inlet + local*born*surface[..., None]
         path = (ds*mean).sum(1)
-        return intensity, (path.sum(0), mu @ path, escape.sum(0), mu @ escape)
+        return intensity, (path.sum(0), mu @ path, escape.sum(0), mu @ escape, None)
 
-    def sweep(reverse, initial):
-        ends, links = paths.twin if reverse and paths.twin is not None else (cap, paths.through)
-        start, end = (ends[1:], ends[:-1]) if reverse else (ends[:-1], ends[1:])
-        beam, (path, flux, side, impulse) = jax.lax.scan(
-            cross, initial, (start, end, links, *layers), reverse=reverse)
+    def sweep(reverse, initial, previous):
+        beam, (path, flux, side, impulse, count) = jax.lax.scan(
+            cross, initial, (*_faces(paths, reverse), *layers, previous), reverse=reverse)
         face = (beam*cap[0 if reverse else -1, ..., None]).sum(1)
-        return path, flux, face, side.sum(0), impulse.sum(0), beam
+        return path, flux, face, side.sum(0), impulse.sum(0), beam, count
 
     initial = jnp.broadcast_to(sky[:, None], (len(mu), cap.shape[-1], sky.shape[-1]))
-    down, back, base, left, minus, beam = sweep(True, initial)
-    up, forward, top, right, plus, _ = sweep(False, initial if paths.twin is None else beam)
+    inward, outward = (None, None) if stored is None else stored
+    down, back, base, left, minus, beam, inward = sweep(True, initial, inward)
+    up, forward, top, right, plus, _, outward = sweep(
+        False, initial if paths.twin is None else beam, outward)
     flux = forward-back
     sides = left+right
     surface = ((cap[:-1]-paths.through)+(cap[1:]-paths.through)).sum(-1)+2*paths.wall
@@ -307,15 +368,16 @@ def transport(paths, opacity, emitted, background):
         # Equal numbers cross each way. Both contribute to axial pressure.
         crossing = (-2*(mu @ base),)
     boundary = jnp.stack((lower, upper, sides, impulse, (opacity*flux).sum(0), *crossing))
-    light = rays.Light(up+down, flux, lower+upper+sides, None, boundary)
+    counts = None if stored is None else (inward, outward)
+    light = rays.Light(up+down, flux, lower+upper+sides, counts, boundary)
     incoming = (exterior + surface.sum(0)) @ sky
     return light, incoming
 
 
-def stellar_transport(paths, opacity, stars, wind, background):
+def stellar_transport(paths, opacity, stars, wind, background, stored=None, dt=None):
     g = paths.source
     emitted = g.stars[:, None]*stars + g.fraction[:, None]*wind[g.parent]
-    light, incoming = transport(paths, opacity[g.parent], emitted, background)
+    light, incoming = transport(paths, opacity[g.parent], emitted, background, stored, dt)
     def join(x):
         return jnp.zeros_like(opacity).at[g.parent].add(x)
     return light._replace(path=join(light.path), radial=join(light.radial)), incoming
