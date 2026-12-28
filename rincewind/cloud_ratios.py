@@ -154,7 +154,39 @@ def _gauss(x, mass, n, ratios):
 
 
 @dataclass(frozen=True)
-class MixingRatios:
+class _Streams:
+    """Ordering and birth rates of detached streams, including older gas."""
+
+    cold: tuple
+    hot: tuple
+
+    def parents(self, streams):
+        n, rest = divmod(streams, 1+len(self.cold))
+        if rest or n == 0:
+            raise ValueError("Each parent needs one unforced stream per mixture")
+        return n
+
+    def repeat(self, x):
+        """Match parent values to their detached streams, group first."""
+        return x if len(self.cold) == 1 else jnp.concatenate([x]*len(self.cold))
+
+    def share(self, x, *, hot=False):
+        """Divide a parent inventory or rate among mixtures."""
+        if len(self.cold) == 1:
+            return x
+        fractions = self.hot if hot else self.cold
+        w = jnp.asarray(fractions).reshape((-1,) + (1,)*x.ndim)
+        return (w*x).reshape((-1, *x.shape[1:]))
+
+    def collect(self, x):
+        """Sum detached inventories or rates for each parent."""
+        if len(self.cold) == 1:
+            return x
+        return x.reshape((len(self.cold), -1, *x.shape[1:])).sum(0)
+
+
+@dataclass(frozen=True)
+class MixingRatios(_Streams):
     """Fractions of resident and entrained mass in each mixture.
 
     Each donor's fractions must sum to one. For example, cold=(.5, .5)
@@ -251,26 +283,9 @@ class MixingRatios:
             h, c = c[::-1], h[::-1]
         return MixingRatios(c/(1.-hot_fraction), h/hot_fraction)
 
-    def parents(self, streams):
-        n, rest = divmod(streams, 1+len(self.cold))
-        if rest or n == 0:
-            raise ValueError("Each parent needs one unforced stream per mixture")
-        return n
-
-    def repeat(self, x):
-        """Match parent values to their detached streams, group first."""
-        return x if len(self.cold) == 1 else jnp.concatenate([x]*len(self.cold))
-
-    def share(self, x, *, hot=False):
-        """Divide a parent inventory or rate among mixtures."""
-        if len(self.cold) == 1:
-            return x
-        fractions = self.hot if hot else self.cold
-        w = jnp.asarray(fractions).reshape((-1,) + (1,)*x.ndim)
-        return (w*x).reshape((-1, *x.shape[1:]))
-
-    def collect(self, x):
-        """Sum detached inventories or rates for each parent."""
-        if len(self.cold) == 1:
-            return x
-        return x.reshape((len(self.cold), -1, *x.shape[1:])).sum(0)
+    def _streams(self, older):
+        if not older:
+            return self
+        # Only the youngest streams receive newly mixed material.
+        inactive = (0.,)*(older*len(self.hot))
+        return _Streams(self.cold + inactive, self.hot + inactive)

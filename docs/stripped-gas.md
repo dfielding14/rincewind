@@ -209,6 +209,59 @@ A Gaussian rule underestimates the integral of the positive reciprocal
 of a linear denominator. Multiplying that error by the nonpositive
 remainder gives the same bound as before.
 
+## Does freshly mixed gas cool into a stream of its own?
+
+At a fixed birth speed, newly heated gas can share a radial cell with
+material stripped a cooling time ago. When both go into the same stream,
+a single temperature and set of charge populations determine the radiation
+loss. Separate the ages if you need to see how long a line stays bright.
+This example uses one parent, one birth speed and three age classes.
+
+~~~python
+year = 3.15576e7
+rule = rh.StrippedGas(residence=(10*year, 10*year))
+size = Sizes((1.e30,) + (3.e29,)*3, (1., 0., 0., 0.))
+clouds = Clouds(0., 0., size, 8.e10, f_mix=.6, f_cool=.45)
+gas = rh.Medium(clouds=clouds, implicit=True, stripped=rule)
+wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(), medium=gas)
+seed = rh.CloudSeed([[1.e-25], [0.], [0.], [0.]], velocity=5.e6, temperature=1.e3)
+start = wind.initial(.1, 1.e6, 2.e7, ions=[0., 1.], clouds=seed)
+end = wind.advance(start, 30*year)
+print("Mass in each stream [g]", end.medium.cold[:, :, 0].sum(axis=1))
+print("Advancing to the next age [g/s]", rh.stripped_rates(wind, end)["aging"].sum(axis=1))
+~~~
+
+The array order is all parents first, then all mixtures at age zero, then
+the same mixtures in each later stage. Within each mixture, parent index
+varies fastest. Use zero launch weight for each detached stream.
+For $p$ parents, $q$ mixtures and $k$ entries in `residence` there are
+$p[1+q(k+1)]$ classes in total. With no entries, material of every age
+joins the same stream of each composition.
+
+The approximation here is advection along a new coordinate, time since
+stripping. Bin $i$ of width $\tau_i$ passes mass to the next bin at rate
+$M_i/\tau_i$. This gives each parcel an exponential residence time of
+mean $\tau_i$, so ages overlap. No material leaves the oldest bin due to
+its age. It can still disperse or rejoin its parent. To sharpen the
+transition at a fixed total age $a$, use $k$ bins of width $a/k$.
+With constant rates the rms spread of the time to reach the last bin
+is $a/\sqrt{k}$.
+
+Each transfer carries the same fraction of mass, momentum, energy,
+grain inventories, charges and number of objects. When gas from two
+ages meets, the energy in their relative motion becomes heat. In a cell
+with a common pressure, a merger can contract the diffuse volume even at
+fixed wind mass. Each increment of new heat receives only the compression
+from the time it is deposited. With independent stream pressures, the
+volumes simply add and the heat raises the pressure of the receiving gas.
+[Tests](../tests/test_mixture_ages.py) use two opposing velocities, an
+impulse of known age and a restart with both ages populated.
+Splitting and recombining classes can also change the area exposed to
+photons and drag. Compare total losses and covering fractions together.
+Use the per-class birth, return and dispersal ledgers for exchanges with
+the two donors. The internal transfer from one age to the next cancels
+only **after** summing those classes.
+
 ## Will the gas come back?
 
 Use subscript $s$ for stripped gas. The proposed return law tolerates some excess enthalpy and velocity offset. Define $e = [h_s + (u_s-u_c)^2/2]/h_c$. Take $a=1$ for $e\le 1$, falling linearly to zero at `contrast`. In a cell without parents, $a=0$. Material can

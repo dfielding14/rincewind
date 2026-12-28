@@ -377,10 +377,18 @@ def floor(heat, K, delta, minimum):
     return jax.lax.cond(jnp.any(cost(lo) > 0.), solve, lambda: jnp.zeros_like(heat))
 
 
-def merge_work(g, U, C, heat):
+def common_energy(g, U, C):
+    """Energy setting the common pressure, P V / (gamma - 1)."""
+    return _thermal(g, U)+enthalpy(g, C).sum(0)
+
+
+def merge_work(g, U, C, heat, initial=None):
     """Share pressure work during an abrupt inelastic merger."""
-    thermal = _thermal(g, U)+enthalpy(g, C).sum(0)
+    thermal = common_energy(g, U, C)
     z, mean = factors(1.+heat.sum(0)/thermal)
     # The following common-pressure update multiplies all H by z.
     # Heat produced during the event takes the mean expansion factor.
+    # With successive mergers, undo compression before this event too.
+    if initial is not None:
+        z = z*(thermal/initial)**BETA
     return (1.-mean/z)*heat
