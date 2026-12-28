@@ -321,7 +321,7 @@ def integrate(p, opt, start, stop, limit):
     def shift(s):
         g = p.grid if p.mesh is None else material.grid(
             p.mesh, s.contact_radius, s.layer_edges, geometry=opt.geometry)
-        return cohorts.shift(g, opt.medium, s)
+        return cohorts.shift(g, opt.medium, s, p.plasma)
 
     def step(current):
         s, retries = current

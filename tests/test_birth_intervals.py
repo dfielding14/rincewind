@@ -74,14 +74,22 @@ class BirthTests(unittest.TestCase):
                 assert_allclose(new.cloud_K[-1], old.cloud_K[2:].sum(0)*(h/end_h)**(2./3.))
 
     def test_restart_at_a_transfer(self):
+        self.check_restart(2)
+
+    def test_restart_with_entropy_selection(self):
+        self.check_restart(3, entropy_after=1)
+
+    def check_restart(self, count, **options):
         width = 5.e6
+        detached = 2*(count+1)
+        stop = (count+1.1)*width
         ratios = rh.MixingRatios.lognormal(1., 2)
-        law = rh.StrippedGas(cohorts=rh.BirthIntervals(2, width),
+        law = rh.StrippedGas(cohorts=rh.BirthIntervals(count, width, **options),
                              ratios=ratios, sampling=rh.EnthalpySampling(1., 1.e14))
-        sizes = Sizes([1.e29]+[1.e28]*6, [1.]+[0.]*6)
+        sizes = Sizes([1.e29]+[1.e28]*detached, [1.]+[0.]*detached)
         model = rh.Medium(clouds=Clouds(0., 0., sizes, 8.e11), stripped=law, response=.3)
         wind = rh.Wind(np.linspace(0., 2.*R, 4), R, rh.hydrogen(), medium=model)
-        seed = rh.CloudSeed([[1.e-25]]+[[0.]]*6, velocity=1.e6, temperature=1.e3)
+        seed = rh.CloudSeed([[1.e-25]]+[[0.]]*detached, velocity=1.e6, temperature=1.e3)
         start = wind.initial(.1, 1.e6, 5.e7, ions=[0., 1.], clouds=seed)
         first = wind.advance(start, width)
         assert_array_equal(first.medium.cold[1:3], 0.)
@@ -90,9 +98,9 @@ class BirthTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             file = Path(folder)/"stage.npz"
             wind.save(first, file)
-            end = wind.advance(wind.resume(file), 3.1*width)
+            end = wind.advance(wind.resume(file), stop)
         self.assertTrue(np.all(end.medium.cold[..., 0] > 0.))
-        direct = wind.advance(start, 3.1*width)
+        direct = wind.advance(start, stop)
         for a, b in zip(jax.tree.leaves(end), jax.tree.leaves(direct)):
             assert_array_equal(a, b)
         for i, name in enumerate(("mass", "momentum", "energy")):

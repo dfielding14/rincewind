@@ -1,6 +1,6 @@
 """Follow groups of material stripped during successive time intervals."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from numbers import Integral
 
@@ -13,16 +13,21 @@ from . import buoyancy, matter, occupied
 
 @dataclass(frozen=True)
 class BirthIntervals:
-    """Keep the last 'count' intervals separate, then pool older material.
+    """Keep 'count' intervals plus one group for older material.
 
     The intervals have duration 'width' in seconds. Boundaries are at
     origin + k*width, for every integer k. A state at a boundary has
     already moved to the new interval.
+
+    By default the two oldest groups meet at each boundary. Set
+    entropy_after=k to protect the k newest groups and choose the
+    adjacent pair that produces the least entropy among the rest.
     """
 
     count: int
     width: float
     origin: float = 0.
+    entropy_after: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.count, Integral) or self.count < 1:
@@ -32,6 +37,11 @@ class BirthIntervals:
         object.__setattr__(self, "count", int(self.count))
         object.__setattr__(self, "width", float(self.width))
         object.__setattr__(self, "origin", float(self.origin))
+        k = self.entropy_after
+        if k is not None:
+            if not isinstance(k, Integral) or not 0 <= k < self.count:
+                raise ValueError("Use an integer from zero to count-1 for entropy_after")
+            object.__setattr__(self, "entropy_after", int(k))
 
     def _roundoff(self, t):
         return 8.*jnp.finfo(float).eps*jnp.maximum(abs(t), abs(self.origin))
@@ -45,8 +55,8 @@ class BirthIntervals:
         return jnp.where(event < stop-self._roundoff(stop), event, stop)
 
 
-def shift(g, model, state):
-    """Move whole cohorts. Only the final two exchange heat or momentum."""
+def shift(g, model, state, plasma=None):
+    """Make room for fresh gas. Only one adjacent pair per stream combines."""
     from . import medium, multifluid, stripped
 
     old = state.medium
@@ -54,6 +64,16 @@ def shift(g, model, state):
     n = law.groups.parents(len(old.cold))
     w = n*len(law.ratios.hot)
     young, left, right = slice(n, n+w), slice(-2*w, -w), slice(-w, None)
+    by_entropy = law.cohorts.entropy_after is not None
+    if by_entropy:
+        from . import cohort_entropy
+
+        pair = cohort_entropy.choose(model, old, plasma, n, w)
+        left = n + w*pair + jnp.arange(w)
+        right = left + w
+        # Shift younger groups while preserving chronological order.
+        slots = jnp.arange(n+w, len(old.cold)).reshape(-1, w)
+        source = jnp.where(slots <= right, slots-w, slots).ravel()
 
     def move(x, *, incident=False):
         if x is None:
@@ -66,6 +86,9 @@ def shift(g, model, state):
             first, last = x[young], f*x[left]+(1.-f)*x[right]
         else:
             first, last = jnp.zeros_like(x[young]), x[left]+x[right]
+        if by_entropy:
+            moved = jnp.concatenate((x[:n], first, x[source]))
+            return moved.at[right].set(last)
         return jnp.concatenate((x[:n], first, x[n:-2*w], last))
 
     flux = move(matter.streams(old.flux, layers), incident=True)

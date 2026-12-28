@@ -32,7 +32,7 @@ class StrippedGas:
     residence gives mean times [s] for passing from one age bin
     to the next. The last bin can hold gas of any older age.
     sampling can align the birth enthalpies of a lognormal mixture.
-    cohorts keeps birth intervals separate until the last group.
+    cohorts keeps successive birth intervals in separate streams.
     Use this or the mean residence times.
     """
 
@@ -90,6 +90,8 @@ class StrippedGas:
         if any(w[n:]):
             raise ValueError("Detached streams must have zero launch weights")
         if self.cohorts:
+            if self.cohorts.entropy_after is not None and model.displacement:
+                raise ValueError("Choosing cohorts by entropy requires a dilute cloud population")
             sizes = tuple(clouds.mass.masses[n:])
             if sizes != sizes[:n*len(self.ratios.hot)]*(self.older+1):
                 raise ValueError("Repeat each mixture's birth mass in every cohort")
