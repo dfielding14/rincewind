@@ -64,6 +64,7 @@ The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and ad
 |---|---|
 | Independent cloud streams | Use [layers](cloud-skin.md) to resolve how far starlight penetrates. Try [charge exchange](interface-cx.md) with implicit ionization and a measured table of cross sections and photon yields. |
 | Capture along a long wake | Try [`CloudTail(capsule=True)`](cloud-growth.md#how-much-of-a-stretched-tail-can-the-cloud-fill) to limit the length by the volume of newly acquired material. Check pressure changes and obstruction along the active surface. |
+| `stripped=StrippedGas(...)` | Follow [moving mixtures](stripped-gas.md) and limit their supply by the stress at the cloud surface. Test the [number of birth speeds](birth-enthalpy.md) and the [period during which fresh gas enters each group](stripped-gas.md#keep-successive-generations-apart) independently. |
 | [Cloud collisions](cloud-collisions.md) or [capture into velocity bins](selective-capture.md) | Use a sectional population. The selective model has one layer and can track [grain erosion during capture](grain-passage.md). Surface charge exchange requires independent streams. |
 | `cascade_delay=True` | Compare [heating with a delay](cascade-delay.md) to heating at a single eddy scale. Keep the integral length fixed between runs. |
 | `entropy_mixing=True` | [Transport enthalpy](entropy-mixing.md) by displacing gas adiabatically. Test whether heat still reaches the inflow ahead of the shock. |
@@ -75,6 +76,8 @@ The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and ad
 | `shear_drive` | Use a thin atomic front with motions in both phases. Compare [support created by shear](shear-drive.md) with [support carried in by the wind](layer-entropy.md#use-in-a-wind). Try [`EntropyDrive(inventory=True)`](layer-budget.md) to limit the material required. Check [how long the layer takes to form](forming-layer.md). |
 
 Each line counts a different part of the flow. For instance, charge exchange can generate an oxygen photon while the oxygen nucleus stays in the hot wind. Condensation can move that nucleus into a cloud. A larger line luminosity by itself does not measure a larger mass transfer. Check both `wind.transfers(state)` and `wind.residuals(state)`.
+
+To calculate many optically thin lines from saved samples, keep the [temperatures and speeds of the emitting ions](emission-moments.md) together. A single mean temperature or velocity can give a good estimate of the total gas energy while misplacing nearly all the light in a line.
 
 ## Follow the moving mesh through the code
 

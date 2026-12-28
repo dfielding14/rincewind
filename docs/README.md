@@ -41,6 +41,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Can a cloud adjust to the wind pressure before it cools? | [Finite cloud pressure response](cloud-response.md) |
 | What if clouds occupy a substantial part of the wind? | [Cloud volume and pressure](displacement.md) |
 | Where does gas stripped from a cloud go? | [Follow the detached gas](stripped-gas.md) |
+| How many speeds and ages must I follow to predict a line? | [Choose mixtures for the light](mixture-spectra.md), [group new gas by enthalpy](birth-enthalpy.md) and [follow separate birth intervals](stripped-gas.md#keep-successive-generations-apart) |
 | Can a bright mixing layer be destroying its cloud? | [Follow a reacting parcel](parcel-cooling.md) and [test how much cool material returns](partial-cooling.md) |
 | Can a steady radiating layer fit around each cloud? | [Shear heating, layer thickness and required mass](shear-layers.md) |
 | Can a heated cloud keep a steady surface? | [Thermal modes of a radiating shear layer](layer-stability.md) |
@@ -77,6 +78,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | How much absorbed light returns to the aperture? | [Resonant scattering and fluorescence](radiation-lines.md) |
 | Can two winds with identical dynamics have different spectra? | [Launch classes](cloud-sizes.md) and [cloud size](cloud-scale.md) |
 | Does the gas in a cloud move with the material it just acquired? | [Predict separate line centroids and widths](cloud-moments.md) |
+| Can I use a small archive to test different optically thin lines? | [Keep the joint temperature and speed distribution for each ion](emission-moments.md) |
 | How much light falls inside an aperture? | [Hβ from ionized clouds](balmer.md) |
 | Can I trust a bright Hα pulse from a thin shell? | [Heating and cooling of the same swept gas](first-shock.md) |
 | Can a flow tube reproduce the temperature of M82? | [X-ray comparison](m82.md) |
