@@ -93,7 +93,8 @@ def sources(p, opt, g, a, extra, fixed, y, ne, at):
             line_dust = deposit.reshape(a.mass.shape)
     emitted = jnp.zeros_like(grain)
     if opt.self_light:
-        emitted = charge.spectrum(net, at, pairs).reshape(grain.shape)
+        emitted = coupling.emission(net, at, pairs, number, (a.mass/a.density).ravel())
+        emitted = emitted.reshape(grain.shape)
         if extra.cx_rate is not None:
             prompt = interface_cx.spectrum(p.medium.interface_cx, extra.cx_rate)
             emitted = emitted.at[:, 0].add(prompt)

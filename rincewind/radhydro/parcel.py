@@ -74,6 +74,13 @@ def spectrum(net, history, survival=1., *, by_ion=False):
     np.add.at(counts, i, (1.-w)*pairs)
     np.add.at(counts, i+1, w*pairs)
     light = np.einsum("ti,tig->ig", counts, net.bands)
+    pair = net.exchange
+    if pair is not None and (pair.bands_up is not None or pair.bands_down is not None):
+        rho = np.asarray(history["density"])
+        n = rho[:, None]*(x*net.weight)
+        exposure = time/np.where(rho > 0., rho, 1.)
+        for ion, events, photons in exchange.channels(pair, n, (i, w[:, 0])):
+            np.add.at(light, ion, (exposure @ events)[:, None]*photons)
     return light if by_ion else light.sum(0)
 
 

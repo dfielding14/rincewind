@@ -74,10 +74,10 @@ The two collisional controls are much colder. The Gnat & Sternberg loss table gi
 
 Gas and ions evolve in time in NEI. For the comparison above, light adjusts immediately to changes in opacity and emission. In a separate 246-shell pair, [allowing time for photons to travel](radhydro.md) changes the O VIII column at 2 kpc by only 0.003%. A sudden change in source luminosity or an opaque shell can make the delay important.
 
-### Two differences to investigate
+### Two differences and how to test them
 
 - Our PIE-SR O VIII column is 1.43 times the published value. At 491 shells, allowing two-electron ejection multiplies this column by 3.11 in PIE-SR and by 1.01 in NEI-SR. Compare identical atomic rates before interpreting the effects of reaction times.
-- The published NEI-SR radiation above 739 eV at 200 pc is about twice as intense as in our wind. The two intensities are similar at 10 kpc. The difference near the source persists when varying the angular and spectral resolution. The gas ratios alone cannot validate the source spectrum.
+- The published NEI-SR light above 739 eV in the spectrum labeled 200 pc is about twice as intense as in our wind. The intensities agree at 10 kpc. [Move the observer through the same emitting gas](hard-radiation.md) to reproduce the difference. The stellar bands and a sudden jump in the published spectra favor a change in the sampled radius for some photon groups. The original recording routine remains unverified.
 
 We tested the first discrepancy by rerunning both irradiated winds with frequency-group averages of the cross sections from the authors' public code. We restricted each channel to transitions energetically possible at the group energy. At 491 shells the equilibrium O VIII column drops from $3.40\times10^{13}$ to $3.03\times10^{13}$ cm⁻², still 27% high. The NEI column changes by only +0.74%. Solving the oxygen balance on each set of profiles suggests that most of the remaining equilibrium difference arises from the spectrum. Its shape between the two radii shown in the paper has to be inferred.
 

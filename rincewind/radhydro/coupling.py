@@ -51,6 +51,19 @@ def neutral_loss(net, at, number, ne=None):
     return delta+jnp.sum(pairs*charge.linear(table, at), axis=1)
 
 
+def emission(net, at, pairs, number, volume=1.):
+    """Electron and charge exchange photons/s, per cm³ for unit volume.
+
+    pairs integrates electron times ion density over the volume. number
+    holds ion densities [cm⁻³]. The chemistry step already deducts the
+    whole prompt energy loss, including these photons.
+    """
+    light = charge.spectrum(net, at, pairs)
+    for _, events, photons in exchange.channels(net.exchange, number, at):
+        light += jnp.expand_dims(volume, -1)*(events @ photons)
+    return light
+
+
 def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
               stored=None, dt=None, screen=None):
     """Find the field of the current gas. Each absorbed photon gives E and E mu/c."""
@@ -59,7 +72,7 @@ def radiation(grid, net, chords, rho, x, ne, at, stars, background, self_light,
     pairs = number*(grid.volume*ne)[:, None]
     loss = jnp.sum(pairs*charge.linear(net.power, at), axis=1)
     loss += grid.volume*neutral_loss(net, at, number, ne)
-    wind = charge.spectrum(net, at, pairs) if self_light else jnp.zeros_like(k)
+    wind = emission(net, at, pairs, number, grid.volume) if self_light else jnp.zeros_like(k)
     opacity = k if screen is None else k+screen
     light, outer = transport(grid, chords, opacity, stars, wind, background, stored, dt)
     shielded = 0. if screen is None else (screen*light.path).sum(axis=0)
