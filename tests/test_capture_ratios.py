@@ -1,6 +1,8 @@
 """Donor fractions, postshock enthalpy and shared inventories during capture."""
 
 from dataclasses import replace
+from math import erfc, sqrt
+from statistics import NormalDist
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,6 +20,32 @@ import test_grain_passage as passage
 
 
 class CaptureRatios(unittest.TestCase):
+    def test_stretched_mass_ratios(self):
+        n, sigma = 16, 1.3
+        model = rh.MixingRatios.lognormal
+        default = model(sigma, n)
+        self.assertEqual(default, model(sigma, n, stretch=1.))
+        for stretch in (.5, 1.5, 12.):
+            bins = model(sigma, n, stretch=stretch)
+            h, c = np.array(bins.hot), np.array(bins.cold)
+            assert_allclose(h, c[::-1], rtol=1.e-13)
+            assert_allclose([c.sum(), c @ (h/c)], [1., 1.], rtol=1.e-14)
+            z = stretch*NormalDist().inv_cdf(1.-1./n)
+            assert_allclose(c[-1], .5*erfc((z+.5*sigma)/sqrt(2.)), rtol=1.e-14)
+            self.assertTrue(np.all(np.diff(h/c) > 0.))
+            if stretch > 1.:
+                self.assertGreater(h[-1]/c[-1], default.hot[-1]/default.cold[-1])
+        for stretch in (0., -1., np.inf, np.nan, 100.):
+            with self.assertRaisesRegex(ValueError, "stretch"):
+                model(sigma, n, stretch=stretch)
+
+        # The wind-weighted mean is sensitive to the rare high ratios.
+        def moment(bins):
+            return np.sum(np.square(bins.hot)/bins.cold)
+        expected = np.exp(sigma**2)
+        estimated = moment(model(sigma, n, stretch=1.5))
+        self.assertLess(abs(estimated-expected), abs(moment(default)-expected))
+
     def setUp(self):
         self.q = np.tile([1., 0., 100., 1.], (3, 1))
         self.q[:, 1] = np.array([.5, 6., -6.])*np.sqrt(GAMMA*100.)

@@ -1,7 +1,7 @@
 """How much hot and cold material each trial mixture or stream receives."""
 
 from dataclasses import dataclass
-from math import isfinite, isclose
+from math import erfc, inf, isfinite, isclose, sqrt
 from statistics import NormalDist
 from typing import NamedTuple
 
@@ -105,21 +105,39 @@ class MixingRatios:
             raise ValueError("Each mixture needs fractions for both donors and a nonzero supply")
 
     @classmethod
-    def lognormal(cls, sigma, groups):
+    def lognormal(cls, sigma, groups, *, stretch=1.):
         """Bin a lognormal hot/stripped mass ratio at fixed mean supply.
 
         Sigma is the standard deviation of the natural log of the ratio,
         weighted by stripped mass. Both donor integrals are exact in each
-        bin. The boundaries favor ratios supplied by both donors.
+        bin. Stretch > 1 spreads the boundaries further apart in log
+        ratio to better sample rare, wind-rich or cloud-rich mixtures.
         """
         if not isfinite(sigma) or sigma < 0. or not isfinite(groups) or int(groups) != groups or groups < 1:
             raise ValueError("Choose a nonnegative width and a positive integer group count")
+        if not isfinite(stretch) or stretch <= 0.:
+            raise ValueError("Choose a positive, finite stretch")
         normal = NormalDist()
-        z = [normal.inv_cdf(i/groups) for i in range(1, int(groups))]
+        z = [stretch*normal.inv_cdf(i/groups) for i in range(1, int(groups))]
+
+        def interval(a, b):
+            # Reflect the right tail to avoid subtracting probabilities near one.
+            if a >= 0.:
+                a, b = -b, -a
+            return .5*(erfc(-b/sqrt(2.))-erfc(-a/sqrt(2.)))
 
         def masses(shift):
-            cut = [0., *(normal.cdf(x+shift) for x in z), 1.]
-            return tuple(b-a for a, b in zip(cut, cut[1:]))
+            edges = [-inf, *(x+shift for x in z), inf]
+            if stretch == 1.:
+                # Preserve the original weights and restart signatures.
+                cut = [normal.cdf(x) for x in edges]
+                w = tuple(b-a for a, b in zip(cut, cut[1:]))
+                if min(w) > 0.:
+                    return w
+            w = tuple(interval(a, b) for a, b in zip(edges, edges[1:]))
+            if min(w) < np.finfo(float).tiny:
+                raise ValueError("Donor fractions too small to resolve. Change stretch, groups or sigma.")
+            return w
 
         return cls(masses(.5*sigma), masses(-.5*sigma))
 
