@@ -1,5 +1,6 @@
 """Conservation across the hot gas, cloud skins and a radiating open lobe."""
 
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -15,11 +16,14 @@ from rincewind.cloud_laws import MixingParcel
 from rincewind.clouds import Clouds
 from rincewind.feedback import Wake
 from rincewind.geometry import Flared
+from rincewind.radiation.atoms import EV
 
 
-def lobe():
-    """Synthetic H/C/O/Mg/Si/Fe gas with bright oxygen capture lines."""
-    net = plasma()
+def lobe(molecular=False):
+    """Synthetic H/C/O/Mg/Si/Fe gas with oxygen lines or molecular clouds."""
+    net = plasma(EV*np.array([12.4, 20., 100., 800.])) if molecular else plasma()
+    if molecular:
+        net.binding[1] = net.weight[1]*13.6*EV
     net = net._replace(impact=net.impact.copy(), alpha=net.alpha.copy())
     net.impact[:, 0] = 1.e-12
     net.alpha[:, 1] = 1.e-12
@@ -43,6 +47,10 @@ def lobe():
         cascade_delay=True, dust=dust.mixture(net, sizes=2, mixing=True),
         capture_dust=True, ambient_dust=.2, implicit=True,
         interface_light="path", interface_cx=lines)
+    if molecular:
+        medium = replace(medium, interface_cx=None, molecular=rh.Molecular(fraction=.4),
+                         cloud_advection="linear", capture_eddy_heat=1., stress=None,
+                         turbulence=replace(eddies, flux_memory=False), entropy_mixing=True)
     boundary = np.array([2.e-24, -4.e7, 1.e-9])
     wind = rh.Wind(np.linspace(.2*R, 2.*R, 5), R, net, medium=medium,
                    reservoir=rh.Reservoir(boundary, boundary, bare),
@@ -55,6 +63,16 @@ def lobe():
 
 
 class CoupledLobe(unittest.TestCase):
+    def test_molecular_skins_with_entropy_transport(self):
+        w, start = lobe(molecular=True)
+        end = w.advance(w.advance(start, 1.e6), 2.e6)
+        b = w.transfers(end)
+        for key in ("growth", "shedding", "dust_capture_eroded", "h2_lw", "h2_formed"):
+            self.assertGreater(np.sum(b[key]), 0., key)
+        self.assertGreater(abs(b["entropy_work"]), 0.)
+        r = self.check_budgets(w, start, end)
+        assert_allclose(r["h2"]/b["h2_initial"].sum(), 0., atol=2.e-13)
+
     def test_capture_and_return_share_the_oxygen_budget(self):
         w, start = lobe()
         mid = w.advance(start, 1.e9)
@@ -73,6 +91,9 @@ class CoupledLobe(unittest.TestCase):
             self.assertGreater(np.sum(b[k]), 0., k)
         self.assertGreater(end.light_boundary[2].sum(), 0.)
 
+        self.check_budgets(w, start, end)
+
+    def check_budgets(self, w, start, end):
         r = w.residuals(end)
         for key in ("energy", "turbulent_energy", "internal_energy"):
             assert_allclose(r[key]/start.initial[2], 0., atol=2.e-12)
@@ -80,3 +101,4 @@ class CoupledLobe(unittest.TestCase):
             assert_allclose(r[key]/start.initial[0], 0., atol=2.e-13)
         assert_allclose(r["momentum"]/start.initial[1], 0., atol=2.e-12)
         assert_allclose(r["photons"]/(1.+end.photons.sum(0)), 0., atol=2.e-12)
+        return r
