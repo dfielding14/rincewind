@@ -271,6 +271,20 @@ def share_wind(grow, inverse_time, mass, policy):
     return grow*(mass/jnp.where(mass > 0., mass+waiting, 1.))
 
 
+def _layer_fraction(grow, demand, paths):
+    """Fit the radiating layers into each cloud stream and the shared wind."""
+    needed = grow[..., None]*demand
+    if paths > 1:
+        needed = needed.sum(0)
+    # Preserve the relative uptake of patches in each stream. Then fit
+    # the remaining demand into the shared wind mass and open volume.
+    cloud = 1./jnp.maximum(1., needed[..., 0])
+    wind = cloud[..., None]*needed[..., 1:]
+    if cloud.ndim > 1:
+        wind = wind.sum(0)
+    return cloud/jnp.maximum(1., wind.max(axis=-1))
+
+
 @dataclass(frozen=True)
 class CloudTail:
     """Pressure on the surviving head and entrainment along a radiative tail.
@@ -431,6 +445,11 @@ class CloudTail:
         if self.n_paths > 1:
             hot, cold = cloud_ratios.weights(s, self)
             speed, escaped = hot*speed, cold*escaped
+        if getattr(s, "layer_demand", None) is not None:
+            if self.supply != "unlimited":
+                raise ValueError("Layer inventories exclude the parcel supply models")
+            grow = self._growth(s, speed, cool, s.f_cool)
+            speed *= _layer_fraction(jnp.where(s.active, grow, 0.), s.layer_demand, self.n_paths)
         return speed, escaped
 
     def shares(self, s):

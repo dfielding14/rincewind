@@ -1,0 +1,81 @@
+[Supported cooling layer](layer-entropy.md) · [Depth bound](layer-depth.md) · [Windward shocks](windward-cloud.md)
+
+# Can the wind supply all its radiating layers?
+
+A thin, compressed surface can contain a lot of mass. If several clouds draw on the same wind, their steady radiating layers together could require more material than exists locally. Try `rh.EntropyDrive(inventory=True)` in the [supported layer example](layer-entropy.md#use-in-a-wind). This option is off by default. Use it independently of the [cloud shape](cloud-growth.md#how-much-of-a-stretched-tail-can-the-cloud-fill).
+
+At a given uptake the wind calculates **upper bounds** on the mass from each donor and the volume of the entire steady layer. It reduces uptake as needed to satisfy two conditions.
+
+1. Within each cloud stream, the patches can together use at most `exchange_depth` times the stream mass. This is the participating skin, or the whole cloud when `exchange_depth=1`.
+2. Within each shell, the streams can together use at most the diffuse mass and the volume open to the wind. With [displacement](displacement.md), the open volume excludes the clouds. Charging the whole layer to that volume is conservative.
+
+Both reductions multiply all patch rates on a stream by the same factor. Uptake through a shocked face still pays its share of the pressure impulse. The same uptake supplies the energy for stirring and emission. Stripping keeps its original law. The timestep still limits transfers by the remaining donor masses. Use `CloudTail` or `StirredTail` with `thin_front=1.`. The [parcel supply prescriptions](cloud-growth.md) and custom laws evaluated independently for each size are incompatible with this budget.
+
+## Check a wind
+
+For a state of a wind with the option enabled, compare the proposed and accepted rates.
+
+~~~python
+from rincewind import radhydro as rh
+
+cfg = wind.options.medium.clouds
+s, rates = rh.cloud_rates(wind, state)
+free = s._replace(layer_demand=None)
+proposed = cfg.law(free, cfg, None).grow
+print(proposed.sum(), rates.grow.sum())  # g/s
+
+uptake = rates.grow * cfg.law.shares(s)
+used = uptake[..., None] * s.layer_demand
+if cfg.law.n_paths > 1:
+    used = used.sum(0)                   # sum angular patches
+print(used[..., 0].max())                # largest participating cloud fraction
+print(used[..., 1:].sum(0).max(axis=0))  # largest wind and open volume fractions
+~~~
+
+Each printed fraction should be at most one within roundoff. `proposed` still excludes any path outside the tabulated range. In `rh.windward_bounds`, the hypothetical ambient and maximum rates omit the joint inventory restriction because changing the face can redistribute demand. The [two-shell test](../tests/test_layer_budget.py) checks the shares, heat and conservation with a long wake.
+
+This test assumes locally steady plane layers with constant pressure, equal diffusivities proportional to inverse density and nonnegative radiative loss. It checks instantaneous capacity. There is no new reservoir of mass or energy. It cannot establish that a layer forms in the available time, that the cloud has enough energy, or that the pressure holds along its wake. Material can still be scarce on an individual patch. Check the [lower bounds](layer-inventory.md), resolve individual profiles with `rh.driven_layer` and test the [formation time](forming-layer.md). A calculation with a refined pressure or loss curve can give different bounds.
+
+## How to bound both donor masses
+
+Use the [depth calculation](layer-depth.md) on the same pressure curve. Let $G$ be the uptake in g/s and $C$ the capacity in g/cm³/s. The layer occupies at most $G/C$ cm³. From cloud to wind the normalized shear coordinate $y$ runs from zero to one. A fraction $2(1-y)\,dy$ of the volume lies in $dy$. The mass fraction of incoming gas is $m+(1-m)y$, where $m$ is the donor mixture's wind fraction at the cloud edge.
+
+Suppose $\bar\rho(y)$ bounds the density everywhere. Then the required masses are at most $G t_c$ from the cloud and $G t_h$ from the wind, where
+
+$$
+\begin{split}
+ t_c &= \frac1C\int_0^1 2(1-m)(1-y)^2\bar\rho(y)\,dy,\\
+ t_h &= \frac1C\int_0^1 2(1-y)[m+(1-m)y]\bar\rho(y)\,dy .
+\end{split}
+$$
+
+Using the maximum density everywhere can overestimate the masses by orders of magnitude. Instead, find how far toward the wind each high-density part of the table could extend.
+
+Let $h_c$ and $h_h$ be the two edge enthalpies, $w$ the slip, $A=h_h-h_c+w^2/2$ and $k=w^2/(2A)$. The excess enthalpy $x=(h-h_c)/A$ runs from zero to $H=1-k$ and may overshoot. We require $x\ge0$. Convexity of $x+ky^2$ gives $x\le y-ky^2$. For $k>1/2$ the table must extend up to $h_c+A/(4k)$. An unsupported table gets zero uptake.
+
+As in the depth calculation, let $J(x)$ be the integral of the volumetric loss from zero to $x$, normalized to $J(H)=1$. The squared gradient is
+
+$$
+ D(x) = [x'(y)]^2 = \eta J(x) + \beta^2-4kx ,
+$$
+
+where $\beta$ is the fraction of incident power reaching the cloud. The depth calculation gives an upper bound on $\eta$. Convexity at the wind gives $x'(1)+2k\ge1$. Substitution in $D(H)$ gives a lower bound
+
+$$ \eta \ge \max\left(0,\,4kH-\beta^2+\max(1-2k,0)^2\right). $$
+
+For each knot $x_i$ between zero and $H$, bound the largest $y$ where $x(y)<x_i$.
+
+- From the wind edge use the upper bound on $\eta$. A bin of width $\Delta x$ takes at least $\Delta x/\sqrt{\langle D\rangle}$ to cross in $y$, by convexity of $1/\sqrt D$. Subtract the sum to $H$ from one. This allows for repeated crossings.
+- From the cloud edge use the lower bound on $\eta$. With loss linear in enthalpy, $D$ is quadratic in each bin. Bound it below by its chord when concave and by its two end tangents when convex. A linear segment with nonnegative end values $d_1,d_2$ takes at most $2\Delta x/(\sqrt{d_1}+\sqrt{d_2})$. Sum from zero. If a denominator vanishes or the lower bound goes negative, discard this estimate from there on.
+
+The second estimate assumes one crossing on the way up. A turning point inside $(0,H)$ would also halt the first ascent. A return through the cold edge would give negative $x$ if $\beta>0$. For an insulated cloud ($\beta=0$), the profile could reach a peak $X\ge H$, revisit zero and rise to $H$ again. Since $D(X)=0$ and $J$ cannot decrease, $D(x)\le4k(X-x)$. For $k>0$ the three crossings take at least
+
+$$
+\frac{3\sqrt X-\sqrt{X-H}}{\sqrt k} \ge \sqrt{8H/k}
+$$
+
+in $y$. The minimum occurs at $X=9H/8$. Thus a return needs $k\ge8/9$. With zero slip the enthalpy is convex and cannot return. Use only the first estimate when a return is possible.
+
+Call the tighter estimate $y_i$. Take the maximum density at and above $H$ as a base. For each density drop from $x_{i-1}$ to $x_i$ add that drop for $0\le y\le y_i$. Ignoring rises overestimates the density on irregular tables. With density linear in enthalpy, this staircase bounds every allowed profile. The code integrates both polynomials in $y$ exactly against the staircase.
+
+The standalone [inventory function](../rincewind/layer_depth.py) returns $C,t_c,t_h$. When $C=0$ there is no certified rate and both returned times are placeholders. For a quick check, set density to a constant $\rho$. With $m=0$ the estimated masses are then $2G\rho/(3C)$ and $G\rho/(3C)$.

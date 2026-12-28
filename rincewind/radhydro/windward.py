@@ -84,6 +84,8 @@ def windward_bounds(wind, state, *, intervals=128):
     Each wind ray may hit the face only once. All other gas sees ambient
     conditions. Double intervals to tighten the bounds. Use EntropyDrive
     with shock_pressure and at least two annuli. See docs/windward-cloud.md.
+    Alternative shapes can redistribute the donor masses. The ambient
+    and maximum rates omit the restriction on the combined layer inventory.
     """
     cfg = wind.options.medium
     if (cfg is None or not isinstance(cfg.shear_drive, entropy_drive.EntropyDrive)
@@ -101,7 +103,11 @@ def windward_bounds(wind, state, *, intervals=128):
     area *= np.asarray(law.exposed(s))
     unshocked = area*np.asarray(cloud_ratios.weights(s, law)[0][0])
     mass = np.asarray(rates.grow*law.shares(s))
-    flux = np.divide(mass[0], unshocked, out=np.zeros_like(area), where=unshocked > 0.)
+    ambient = mass[0]
+    if s.layer_demand is not None:
+        free = s._replace(layer_demand=None)
+        ambient = np.asarray(law(free, cfg.clouds, None).grow*law.shares(free)[0])
+    flux = np.divide(ambient, unshocked, out=np.zeros_like(area), where=unshocked > 0.)
     base = area*flux
     upper = base.copy()
     if cfg.clouds.f_cool > 0.:

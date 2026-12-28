@@ -1,6 +1,6 @@
 """Carry the energy of wind eddies through a radiating cloud surface."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import NamedTuple
 
@@ -20,12 +20,15 @@ class EntropyDrive:
     Match both edge dispersions. Limit the shear correlation, estimated
     depth in head radii and normal ram pressure change relative to pressure.
     iterations controls the approximation to the supported isobar.
+    inventory also limits how much resident and wind material and open
+    volume the steady layers can use together. See docs/layer-budget.md.
     """
 
     correlation: float = .15
     width: float = .5
     ram: float = .03
     iterations: int = 3
+    inventory: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if not 0. < self.correlation <= 1. or not 0. < self.ram <= 1.:
@@ -34,6 +37,8 @@ class EntropyDrive:
             raise ValueError("The maximum layer width must be positive")
         if not isinstance(self.iterations, int) or self.iterations < 1:
             raise ValueError("Use at least one iteration for the pressure curve")
+        if not isinstance(self.inventory, bool):
+            raise ValueError("inventory must be True or False")
 
 
 class Path(NamedTuple):

@@ -32,10 +32,13 @@ def _rates(p, opt, g, state):
 def cloud_rates(wind, state):
     """Instantaneous local conditions and gross exchange rates in cgs units.
 
-    Return clouds.Local and clouds.Rates, before donor limits, collisions
-    and remnant destruction. Rates have axes (stream, radial cell). The
+    Return clouds.Local and clouds.Rates before timestep donor limits,
+    collisions and remnant destruction. Rates have axes (stream, radial cell). The
     inverse cooling times in Local.inv_capture, limits in capture_limit
     and turbulent shares in layer_drive can have a leading path axis.
+    With EntropyDrive(inventory=True), multiply layer_demand by the rate
+    on each path for upper bounds on the fractions of available cloud
+    mass, wind mass and open volume, in that order on the last axis.
     For amounts transferred over time use wind.transfers(state).
     """
     cfg = wind.options.medium

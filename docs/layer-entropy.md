@@ -194,6 +194,11 @@ to recover the defaults. The last constraint bounds $j^2
 |\Theta-\Theta_h|/P^2$ using $d\Theta/db\le 2/5$ even if shear heats
 the layer above the incident enthalpy.
 
+Try [`inventory=True`](layer-budget.md) to restrict the combined uptake
+of all the supported layers by the participating cloud mass, diffuse
+wind mass and open volume. Dense layers can require substantial mass
+even when their depth is small.
+
 ### Where does the energy go?
 
 The energy actually lost by the wind sets the budget. Preserve up to
