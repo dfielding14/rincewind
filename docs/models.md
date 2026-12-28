@@ -63,6 +63,7 @@ The [open-lobe test](../tests/test_coupled_lobe.py) starts with an inflow and ad
 | Your choice in `radhydro.Medium` | What to vary or check |
 |---|---|
 | Independent cloud streams | Use [layers](cloud-skin.md) to resolve how far starlight penetrates. Try [charge exchange](interface-cx.md) with implicit ionization and a measured table of cross sections and photon yields. |
+| Capture along a long wake | Try [`CloudTail(capsule=True)`](cloud-growth.md#how-much-of-a-stretched-tail-can-the-cloud-fill) to limit the length by the volume of newly acquired material. Check pressure changes and obstruction along the active surface. |
 | [Cloud collisions](cloud-collisions.md) or [capture into velocity bins](selective-capture.md) | Use a sectional population. The selective model has one layer and can track [grain erosion during capture](grain-passage.md). Surface charge exchange requires independent streams. |
 | `cascade_delay=True` | Compare [heating with a delay](cascade-delay.md) to heating at a single eddy scale. Keep the integral length fixed between runs. |
 | `entropy_mixing=True` | [Transport enthalpy](entropy-mixing.md) by displacing gas adiabatically. Test whether heat still reaches the inflow ahead of the shock. |

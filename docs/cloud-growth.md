@@ -31,7 +31,7 @@ The transported [surface inventory](cloud-area.md) $B$ specifies $L/(2R)=B/(N m^
 
 $$ S=4\pi N R_h^2 + 2\pi N R_h L.$$
 
-The law uses $A=\pi N R_h^2$ for the pressure force and $4A$ for stripping. `wind.phases(state)["interface_area"]` in the radiating solver gives $S$. In a moving-grid archive the array `cloud_surface` is the raw inventory $B$. Multiply the spherical area by `model.law.mixing_area(Z, B / sphere_measure(C))` in populated cells to get $S$. The projected area used for radiation is still $\pi N R^2$. These effective cross sections need not describe one physical surface.
+The law uses $A=\pi N R_h^2$ for the pressure force and $4A$ for stripping. `wind.phases(state)["interface_area"]` in the radiating solver gives $S$. In a moving-grid archive the array `cloud_surface` is the raw inventory $B$. In populated cells take `shape = model.law.active_shape(Z, B / sphere_measure(C))`, then multiply the spherical area by `model.law.mixing_area(Z, shape)` to get $S$. The [capsule option](#how-much-of-a-stretched-tail-can-the-cloud-fill) limits the active length. The projected area used for radiation is still $\pi N R^2$. These effective cross sections need not describe one physical surface.
 
 ## What sets the rates?
 
@@ -76,6 +76,32 @@ The complete cooling time diverges if the loss rate approaches zero linearly at 
 For a user law, set `retained_mass=True` to obtain the instantaneous fraction `s.retained`. In the [local kernel](cloud-api.md), initialize `retained_mass=C[..., 0]` and pass `ledger.retained_mass` to the next exchange. Uniform stripping is an assumption about the surviving label, even when the model strips an irradiated skin. Wind and chemical tracers continue to follow the selected layers.
 
 The [sectional model](cloud-bins.md) splits this surviving material with the parent mass. Mergers conserve the sum of the surviving masses. [Sorting by velocity and mass](velocity-bins.md) can pool several histories. A pooled bin has the mass-weighted mean $Z$, which approximates a distribution of head radii by a single head. The raw area moment has at least the value for the new spherical inventory. Vary the bin count before interpreting any enhancement of growth. [Radiating clouds](cloud-collisions.md) can also carry internal turbulence and independent layer volumes through these events.
+
+## How much of a stretched tail can the cloud fill?
+
+The regular law treats the tail as an effective mixing surface. It can assign a large area even when very little of the cloud mass came from condensation. Try `CloudTail(capsule=True)` to test a solid shape with the same width as the head. Think of two hemispherical ends joined by a cylinder. Together the ends have the same volume and area as the spherical head. If original and acquired material have the **same average density**, the available volume for the cylinder on one cloud is $V_t=(1-Z)4\pi R^3/3$. The active length is then
+
+$$
+ L_{\rm active}=\min\left(L,\frac{V_t}{\pi R_h^2}\right).
+$$
+
+With no surviving head or no acquired mass there is no lateral area. Shortening acts before [obstruction](#can-a-long-tail-keep-capturing-gas) and bow shielding. Stripping and the projected head area stay the same. The [windward shock](windward-cloud.md) still sees only the incident face. A change in uptake can change the momentum carried in by the wind or the allowance for it in the drag law.
+
+For example, when $Z=0.8$, the unsheltered lateral area can increase the head area by at most $2(1-Z)/(3Z)=1/6$, even at a large imposed stretch.
+
+~~~python
+from rincewind.cloud_laws import CloudTail
+
+law = CloudTail(capsule=True)
+z = .8
+shape = law.active_shape(z, 50.)
+area = law.mixing_area(z, shape)
+print(float(area / z**(2./3.)))  # 1.166667, relative to the whole head
+~~~
+
+In `wind.phases(state)`, compare `cloud_stretch_length` from the transported inventory to `cloud_tail_length`, the active length. The inventory still evolves under stretching, dilution and dispersal. `interface_area` uses the active length. If you select bow shielding or obstruction, `capture_area` includes its effect. For a planar [radiating layer](layer-depth.md) with depth at most $\epsilon R_h$ on each patch, the implied layer volume on one cloud is at most $\epsilon(3ZV+2V_t)$, where $V=4\pi R^3/3$. Test the available mass [separately](layer-inventory.md).
+
+The launch label alone does not determine the density of the head or tail. It also cannot track disconnected or folded surfaces. When the cylinder uses less than $V_t$, some acquired material has no assigned mixing surface. Splitting a cloud into $n$ similar fragments at fixed density preserves $Z$ and the fractional reduction in active length. Both unsheltered areas increase by $n^{1/3}$. Neighbors can change the exposure. The assumption of common density and the same local pressure along the active surface deserves a check in an expanding wind.
 
 ## Does the interface still fit in the local flow?
 
