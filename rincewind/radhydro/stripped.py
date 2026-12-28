@@ -11,6 +11,7 @@ from .. import cascade, cold_flow
 from ..clouds import Exchange, Sizes, TEMPERATURE_RTOL
 from ..physics import GAMMA
 from . import buoyancy, matter, occupied
+from .birth_enthalpy import EnthalpySampling
 from .ratios import MixingRatios
 from .surface_feed import SurfaceFeed
 
@@ -29,6 +30,7 @@ class StrippedGas:
     to limit their formation by the available turbulent stress.
     residence gives mean times [s] for passing from one age bin
     to the next. The last bin can hold gas of any older age.
+    sampling can align the birth enthalpies of a lognormal mixture.
     """
 
     dispersal: float = .3
@@ -41,6 +43,7 @@ class StrippedGas:
     ratios: MixingRatios = MixingRatios()
     surface: SurfaceFeed | None = None
     residence: tuple = ()
+    sampling: EnthalpySampling | None = None
 
     def __post_init__(self):
         times = tuple(float(v) for v in self.residence)
@@ -49,6 +52,10 @@ class StrippedGas:
         object.__setattr__(self, "residence", times)
         if not isinstance(self.ratios, MixingRatios):
             raise ValueError("Supply ratios as a MixingRatios instance")
+        if self.sampling is not None:
+            if not isinstance(self.sampling, EnthalpySampling):
+                raise ValueError("Use EnthalpySampling with lognormal donor ratios")
+            self.sampling._tilt(self.ratios)
         if not all(isfinite(v) and v >= 0. for v in (self.dispersal, self.recovery)):
             raise ValueError("Dispersal and recovery rates must be finite and nonnegative")
         if not (isfinite(self.contrast) and self.contrast > 1.):
@@ -181,8 +188,34 @@ def _rates(g, model, state, hh, *, details=False, axial=None):
         area_rho = jnp.where(active, 3.*m[:n]/(chi[:n]*_safe(radius[:n])), 0.)
         peel = area_rho*offer.cloud
         feed = area_rho*offer.wind
-    strip = groups.share(peel)
-    hot = groups.share(feed, hot=True)
+    sampling, shift = groups, None
+    if law.sampling is not None:
+        # Thermal enthalpy gained per wind fraction of a nearly pure
+        # piece of cloud. Wind eddies thermalize if the receiving
+        # material cannot carry random motions.
+        dh = hh - internal[:n]
+        if state.cloud_K is not None:
+            dh += GAMMA*state.cloud_K[:n].sum(-1)/_safe(m[:n])
+            if model.turbulence is not None:
+                dh -= GAMMA*cascade.energy(KL)/U[:, 0]
+        tangent = offer.tangential if offer is not None else 1.
+        heat = 1. - (law.support+law.stirring)*tangent
+        if state.cloud_V is not None:
+            # At fixed volume recoil raises internal energy. The
+            # change in specific enthalpy is gamma times larger.
+            heat *= GAMMA
+        slip = U[:, 1]/U[:, 0]-v[:n]
+        scale = (feed/_safe(peel))*(dh + .5*heat*slip**2)
+        sampling, shift = law.sampling._weights(
+            law.ratios, jnp.where(peel > 0., scale, 0.), len(law.residence))
+        if offer is not None:
+            # The new velocities change the thrust needed at each angle.
+            offer = law.surface.offer(clouds, sampling, chi[:n], sound,
+                                      slip, wind, cold, radius[:n]*mix[:n])
+            peel = area_rho*offer.cloud
+            feed = area_rho*offer.wind
+    strip = sampling.share(peel)
+    hot = sampling.share(feed, hot=True)
 
     # A cooled stream can still be too fast to rejoin its parent gently.
     excess = hc[n:] + .5*(v[n:]-groups.repeat(v[:n]))**2
@@ -198,7 +231,7 @@ def _rates(g, model, state, hh, *, details=False, axial=None):
     recover = law.recovery*close*groups.repeat(acoustic)*available
     escape = law.dispersal*(1.-close)*m[n:]*shear[n:]/jnp.sqrt(chi[n:])
     rates = strip, hot, recover, escape, groups.repeat(radius[:n])
-    return (rates, offer) if details else rates
+    return (rates, offer, shift) if details else rates
 
 
 def _joined(a, b):
@@ -229,7 +262,7 @@ def _stage(g, model, state, dt, track, pressure=None, axial=None):
     mechanical = g.phi + .5*v*v
     diffuse, donor = occupied.intrinsic(g, U, C, model.displacement)
     hh = GAMMA*(donor[:, 2]/M - mechanical)
-    rates, offer = _rates(diffuse, model, state, hh, details=True, axial=axial)
+    rates, offer, _ = _rates(diffuse, model, state, hh, details=True, axial=axial)
     strip, hot, back, escape, radius = rates
     # The solver retries when peak exceeds step_fraction. Keep the trial
     # states positive so even a rejected step can pass through chemistry.
@@ -471,7 +504,8 @@ def transfer(g, model, state, dt, track=None, *, wake_source=False, axial=None):
 def stripped_rates(wind, state):
     """Instantaneous flows through detached streams before timestep limits.
 
-    Each array has axes (detached stream, shell). Mass rates are in g/s.
+    Rates have axes (detached stream, shell). The optional birth_shift
+    has axes (parent, shell) and is dimensionless. Mass rates are in g/s.
     Slip energy dissipated inside the new mixtures, shear energy eligible
     for stirring and drift energy between the mixtures are rates in erg/s.
     These exclude any losses from joining older gas in the same stream.
@@ -486,7 +520,7 @@ def stripped_rates(wind, state):
     region, gas = occupied.intrinsic(g, state.U, x.cold, cfg.displacement)
     v = gas[:, 1]/gas[:, 0]
     hh = GAMMA*(gas[:, 2]/gas[:, 0]-g.phi-.5*v**2)
-    rates, offer = _rates(region, cfg, left, hh, details=True, axial=x.axial)
+    rates, offer, shift = _rates(region, cfg, left, hh, details=True, axial=x.axial)
     peel, feed, back, lost, _ = rates
     total = peel+feed
     f = feed/_safe(total)
@@ -496,6 +530,8 @@ def stripped_rates(wind, state):
     drift = .5*total*((f-groups.repeat(mean))*u)**2
     values = dict(stripped=peel, entrained=feed, returned=back, dispersed=lost,
                   hot_fraction=f, slip_energy=heat, shear_energy=heat, drift_energy=drift)
+    if shift is not None:
+        values["birth_shift"] = shift
     if cfg.stripped.residence:
         width = n*len(cfg.stripped.ratios.hot)
         rates = [1./t for t in cfg.stripped.residence] + [0.]

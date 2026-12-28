@@ -6,7 +6,7 @@ from scipy.optimize import linprog
 from .cloud_ratios import MixingRatios
 
 
-def _moments(ratios, f, emission):
+def _moments(ratios, f, emission, tilt):
     # m is the mixture mass, x its speed in units of the slip,
     # measured from the cold donor.
     hot = np.asarray(ratios.hot)
@@ -24,16 +24,25 @@ def _moments(ratios, f, emission):
     drift = m[:, j]*dx**2
     energy = np.where(heat.sum(0) < drift.sum(0), heat, drift)
     energy = energy[:, energy.sum(0) > 0.]
-    exact = np.column_stack((cold, hot, energy))
-    exact /= exact.sum(0)
+    mechanics = np.column_stack((cold, hot, energy))
 
     # Each yield can have different units. Give a centroid shift of
     # 1% of the slip the same weight as a 10% error in the luminosity.
-    light = m*emission
-    total = light.sum(0)
-    light /= np.where(total > 0., total, 1.)
-    centroid = (light*x).sum(0)
-    target = np.column_stack((light, 10.*light*(x-centroid)))
+    # Include both endpoints of a moving distribution when requested.
+    factors = [1.]
+    if tilt is not None:
+        factors += [np.exp(a-a.max())[:, None] for a in (-tilt, tilt)]
+    constraints, spectra = [], []
+    for w in factors:
+        exact = w*mechanics
+        constraints.append(exact/exact.sum(0))
+        light = (m*emission)*w
+        total = light.sum(0)
+        light /= np.where(total > 0., total, 1.)
+        centroid = (light*x).sum(0)
+        spectra.extend((light, 10.*light*(x-centroid)))
+    exact = np.column_stack(constraints)
+    target = np.column_stack(spectra)
     reference = np.median(f[j])
     root = np.sqrt((1.-reference)*cold + reference*hot)
     # A tiny population can carry nearly all the light. Keep its
@@ -74,7 +83,7 @@ def _select(exact, light, root, groups):
     return i, w
 
 
-def sample(ratios, groups, hot_fraction, emission):
+def sample(ratios, groups, hot_fraction, emission, *, tilt=None):
     """See MixingRatios.compress_for_lines."""
     n = len(ratios.hot)
     if not isinstance(groups, (int, np.integer)) or not 1 <= groups <= n:
@@ -90,7 +99,7 @@ def sample(ratios, groups, hot_fraction, emission):
         raise ValueError("Use one hot fraction in (0, 1) or one per emission column")
     if groups == n:
         return ratios, np.arange(n)
-    i, w = _select(*_moments(ratios, f, L), groups)
+    i, w = _select(*_moments(ratios, f, L, tilt), groups)
     h = w*np.asarray(ratios.hot)[i]
     c = w*np.asarray(ratios.cold)[i]
     return MixingRatios(c/c.sum(), h/h.sum()), i

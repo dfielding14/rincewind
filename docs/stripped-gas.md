@@ -286,6 +286,13 @@ Use the per-class birth, return and dispersal ledgers for exchanges with
 the two donors. The internal transfer from one age to the next cancels
 only **after** summing those classes.
 
+## Does each speed represent the same gas everywhere?
+
+The wind-to-cloud supply ratio can change greatly along the wind. For a
+lognormal distribution, try [grouping new mixtures by their birth
+enthalpy](birth-enthalpy.md). This option changes how much each stream
+receives while preserving the histories of previously stripped gas.
+
 ## Will the gas come back?
 
 Use subscript $s$ for stripped gas. The proposed return law tolerates some excess enthalpy and velocity offset. Define $e = [h_s + (u_s-u_c)^2/2]/h_c$. Take $a=1$ for $e\le 1$, falling linearly to zero at `contrast`. In a cell without parents, $a=0$. Material can

@@ -39,6 +39,23 @@ class StrippedResponseTests(unittest.TestCase):
                         energy.sum(-1)+pressure*new.cloud_V.sum(-1), rtol=2.e-13)
         self.assertTrue(np.all(energy >= new.cloud_K))
 
+    def test_label_new_gas_by_its_thermal_energy(self):
+        # The parents mix at fixed total volume. Their thermal energies
+        # exclude 30 (wind) and 0.15 (cloud) in random motions.
+        law = replace(self.model.stripped, sampling=rh.EnthalpySampling(1., 20.))
+        model = replace(self.model, stripped=law)
+        def requested(state, medium):
+            _, _, d = stripped._rates(
+                self.g, medium, state, jnp.array([150.*GAMMA]), details=True)
+            return 20.*np.exp(d)
+        # H/C = 0.1. Half the loss of bulk kinetic energy becomes heat.
+        assert_allclose(requested(self.state, model), .1*GAMMA*(120.-.35+25.))
+        # With no random motions in the recipients, the wind's eddies
+        # become heat too. Only the 10% sent to the wind wake is retained.
+        model = replace(model, internal=None, stripped=replace(law, support=0.))
+        assert_allclose(requested(self.state._replace(cloud_K=None), model),
+                        .1*GAMMA*(150.-.5+45.))
+
     def test_birth_heats_at_fixed_volume(self):
         s = self.state
         s = s._replace(cold=s.cold.at[1].set(0.), cloud_V=s.cloud_V.at[1].set(0.),
