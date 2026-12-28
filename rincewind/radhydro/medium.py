@@ -109,8 +109,6 @@ class Medium:
         if self.molecular is not None:
             if not isinstance(self.molecular, pairing.Molecular) or not self.implicit or self.clouds is None:
                 raise ValueError("Choose Molecular with cloud streams and implicit NEI")
-            if self.interface_cx is not None or self.scattering:
-                raise ValueError("Molecular chemistry excludes InterfaceCX and dust scattering")
         if self.cloud_advection not in ("upwind", "linear"):
             raise ValueError("Choose cloud_advection='upwind' or 'linear'")
         if self.cloud_advection == "linear" and (self.clouds is None or self.displacement is not None):

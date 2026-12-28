@@ -106,12 +106,13 @@ def geometry(table, net, layers, a, extra, y, T):
     speed = mean_speed(a.velocity[:, :1]-a.velocity[:, L::L], variance[:, None])
     incident = a.density[:, :1]*speed*area/4.
     flux = jnp.maximum(0., incident-extra.cx_growth)
-    H = y.reshape(*a.mass.shape, -1)[:, L::L, :2]
+    skin = y.reshape(*a.mass.shape, -1)[:, L::L]
+    H = skin @ net.members[:, 0]  # all gas-phase H nuclei, including both in H₂
     # The inventory per exposed surface limits the effective path. A
     # larger area at fixed mass therefore thins the available skin.
     inventory = net.weight[0]*a.mass[:, L::L]/jnp.where(area > 0., area, jnp.inf)
-    depth = jnp.minimum(inventory, table.column/jnp.where(H.sum(-1) > 0., H.sum(-1), 1.))
-    return speed, depth*H[..., 0], flux
+    depth = jnp.minimum(inventory, table.column/jnp.where(H > 0., H, 1.))
+    return speed, depth*skin[..., 0], flux
 
 
 # The last rates and cumulative inventory share a final quantity axis.
@@ -188,13 +189,44 @@ def source(p, layers, a, extra, dt, x0, y, ne, T, at, other, survive, light):
                  jnp.stack((speed, column, flux), axis=-1), rates, active)
 
 
-def finish(p, opt, mass, dt, step, y, z, photo, survive, weight):
-    """Apply the *same* electron count to the implicit H balance.
+def _donors(dt, count, up, down, survive, pair, x0, y, z, tol):
+    """Response of the implicit H balance to captures per reference H nucleus."""
+    s0, s1 = (1., 1.) if survive is None else (survive[:, 0], survive[:, 1])
+    denominator = 1.+dt*(up*s0+down*s1)
+    if pair is not None:
+        # H-free grains imply s0 = s1 = 1. Eliminate the paired
+        # fraction using x₂(end) = keep*x₂(start) + a*x_HI(end).
+        form, breakup = pair
+        keep = 1./(1.+dt*breakup)
+        a = dt*form*keep
+        denominator += a*(1.+dt*down)
+    shift = count/denominator
+    base, trial = z[:, 0], y[:, 0]
+    neutral = base-shift*s0
+    # Near exhaustion, a relative test on base - shift*s0 can ask for
+    # more precision than the operands have. Retain the trial neutral
+    # fraction whenever it closes that equation to roundoff.
+    close = (shift > 0.) & (abs(neutral-trial) <= 4.*jnp.finfo(z.dtype).eps*base)
+    neutral = jnp.where(close, trial, neutral)
+    # In a strongly depleted skin, the map H I -> captures -> H I
+    # can oscillate. Freeze captures *per donor* for a positive next
+    # guess. Accept only the unmodified common O/H event count.
+    predict = (shift*s0 > .5*trial) & (abs(neutral-trial) > tol*trial)
+    predict |= neutral < 0.
+    scale = base/jnp.maximum(trial+shift*s0, 1.e-100)
+    neutral = jnp.where(predict, trial*scale, neutral)
+    shift = jnp.where(predict, shift*scale, shift)
+    if pair is not None:
+        # Use the positive H₂ equation even when donors are nearly exhausted.
+        paired = keep*x0[:, -1]+a*neutral
+        z = z.at[:, -1].set(jnp.where(count > 0., paired, z[:, -1]))
+        shift *= 1.+a
+    z = z.at[:, 0].set(neutral).at[:, 1].add(shift*s1)
+    return z, predict, scale
 
-    At fixed rates the H system is linear. The response to one extra
-    ionization follows from its 2×2 inverse. If the trial overdraws
-    H I, predict a smaller column and forbid accepting this sweep.
-    """
+
+def finish(p, opt, mass, dt, step, x0, y, z, photo, survive, weight, pair):
+    """Apply the same event count to oxygen and skin H. Reject overdrawn donors."""
     idx, layers = p.medium.interface_cx.oxygen, opt.medium.layers
     n = mass.shape[1]
     active = jnp.any(step.active, axis=1)
@@ -213,26 +245,11 @@ def finish(p, opt, mass, dt, step, y, z, photo, survive, weight):
 
     moved = electrons(layers, mass, step.rates).ravel()
     nuclei = jnp.where(mass.ravel() > 0., mass.ravel(), 1.)*p.plasma.weight[0]
-    s0, s1 = (1., 1.) if survive is None else (survive[:, 0], survive[:, 1])
+    count = dt*jnp.maximum(moved, 0.)/nuclei
     up, down = step.hydrogen
-    shift = dt*jnp.maximum(moved, 0.)/nuclei/(1.+dt*((up+photo[0][:, 0])*s0+down*s1))
-    base, trial = z[:, 0], y[:, 0]
-    neutral = base-shift*s0
-    # Near exhaustion, a relative test on base - shift*s0 can ask for
-    # more precision than the operands have. Retain the trial neutral
-    # fraction whenever it closes that equation to roundoff.
-    close = (shift > 0.) & (abs(neutral-trial) <= 4.*jnp.finfo(z.dtype).eps*base)
-    neutral = jnp.where(close, trial, neutral)
-    # In a strongly depleted skin, the map H I -> captures -> H I
-    # can oscillate. Freeze captures *per donor* for a positive next
-    # guess. Accept only the unmodified common O/H event count.
-    predict = (shift*s0 > .5*trial) & (abs(neutral-trial) > opt.field_tol*trial)
-    predict |= neutral < 0.
-    scale = base/jnp.maximum(trial+shift*s0, 1.e-100)
-    neutral = jnp.where(predict, trial*scale, neutral)
-    shift = jnp.where(predict, shift*scale, shift)
+    z, predict, scale = _donors(dt, count, up+photo[0][:, 0], down, survive, pair,
+                                x0, y, z, opt.field_tol)
     moved = jnp.where(predict, moved*scale, moved)
-    z = z.at[:, 0].set(neutral).at[:, 1].add(shift*s1)
 
     # Trace H I can control an optically thick column. Resolve its
     # relative change even when the usual ion fraction tolerance passes.

@@ -46,11 +46,12 @@ The solver subtracts **gross** growth into this stream during the same step. Con
 
 The mean speed is that of an isotropic Gaussian shifted by the bulk slip. Its one-dimensional variance is $k_BT_h/m_{\rm O}+2k_h/3$, where $k_h$ is diffuse turbulent energy per unit mass. All encounters use this single speed. The model averages neither the cross sections nor the yields over the velocity distribution. It ignores cloud internal velocities, directional stresses and magnetic exclusion. The area multiplier is independent of any wrinkling or stretching used in the mixing law.
 
-For gas-phase H counts $N_0,N_+$ in the skin, the effective neutral column is
+Take $N_0,N_+,N_2$ to be the numbers of H I atoms, protons and H₂ molecules in the skin. The effective **atomic donor** column is
 
 $$
-C = \frac{N_0}{N_0+N_+}
-    \min\left(\mathrm{column},\frac{N_0+N_+}{A}\right).
+N_{\rm H}=N_0+N_++2N_2,\qquad
+C = \frac{N_0}{N_{\rm H}}
+    \min\left(\mathrm{column},\frac{N_{\rm H}}{A}\right).
 $$
 
 At fixed mass, increasing area can thin the column. The prescription replaces a distribution of paths through the skin by one path. Hold the outer layer mass fraction fixed when refining the interior. With integer `layers=L` and default `exchange_depth=1`, the outer fraction is $1/L^2$. A single layer uses the mean neutral fraction of the entire cloud.
@@ -76,11 +77,34 @@ for depth in (.01, 1., 100.):
 
 Each stream adds $(F/M_h)(P-I)$ to the diffuse oxygen rate matrix. A positive backward Euler solve includes impact, photoionization, Auger jumps, recombination and other enabled rates. Its endpoint populations set the event counts. The skin H balance uses those same counts and its ordinary ionization and recombination rates. The nonlinear iteration checks the incident light, the neutral column and thermal balance. Overdrawn donors cannot pass the step. Reduce `change` or `max_step` to check time resolution.
 
+## Molecules in the skin
+
+Add `molecular=Molecular(...)` to `Medium` to [follow H₂](molecular-wind.md). Breakup supplies donors in the same step. Each H I atom used for exchange can also reduce the formation of H₂ on grains. The solver evaluates both molecular event counts and heat **after** updating the donors.
+
+To see the coupling, write $x_0,x_+,x_2$ for the fractions of skin H nuclei in H I, H II and H₂. Let $k_f$ be the pairing rate per H I and $k_b$ the breakup rate per molecule in s⁻¹. Forming one molecule consumes two atoms, so $k_f=2 R n_{\rm H}$ for the [grain formation coefficient](h2-bounds.md) $R$. Let $u,d$ be the ordinary ionization and recombination rates per H I and H II. At fixed rates the final molecular fraction is
+
+$$
+x_2'=\frac{x_2}{1+\Delta t\,k_b}+a x_0',\qquad
+a=\frac{\Delta t\,k_f}{1+\Delta t\,k_b}.
+$$
+
+Compared with the implicit solution without surface exchange, $c$ captures per H nucleus change $(x_0',x_+',x_2')$ by
+
+$$
+\frac{c\,(-1,\,1+a,\,-a)}{1+\Delta t(u+d)+a(1+\Delta t\,d)}.
+$$
+
+The changes sum to zero. Use the positive expression for $x_2'$ even near donor exhaustion. [Tests](../tests/test_molecular_cx.py) compare this response with a three-state matrix solve, then illuminate an initially fully paired cloud.
+
+**Oxygen takes no electrons directly from H₂ in this model.** Laboratory cross sections for net single capture on H₂ are $(4.24, 4.5, 5.3)\times10^{-15}$ cm² per molecule at total oxygen energies $7q$ keV for $q=6,7,8$ ([Machacek et al., Table III](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=916032#page=4)). An accessible column of $2\times10^{14}$ H₂ molecules per cm² can therefore matter. H₂ and H I would compete for the same ions. H₂ can also donate two electrons. An atomic capture table alone cannot predict the spectrum of a molecular target. A resolved, mostly atomic skin can screen a more molecular interior.
+
 ## Energy and observables
 
 Local neutrality assumes a compensating free-electron current from diffuse gas to skin with negligible mass and work. The cloud receives the H ionization potential as binding energy. For a capture at $q$ the diffuse heat is $I_{q-1}-I_{\rm H}-E_{\rm cascade}$. A negative value cools the diffuse gas. The total radiated loss is $E_{\rm cascade}$.
 
 Line photons enter the diffuse field isotropically, without an additional absorption step inside the parent cloud. Linear splitting between group centers preserves energy and photon number. Place centers on important lines, especially near ionization edges. A group across an edge can create spurious ionizations. Photons outside the range of centers and the rest of the cascade escape without feedback. Resonant trapping and immediate occultation by the parent cloud are omitted.
+
+Photons placed in a Lyman–Werner band start with the same distribution of H₂ opacities as continuum photons. The [H₂ transitions near the O VI doublet](https://arxiv.org/pdf/astro-ph/0110515#page=28) can overlap either line depending on relative velocities and rotational populations. Use `cx_photons` for intrinsic line emission. Band transfer cannot predict the absorption of an individual O VI line.
 
 `wind.phases(state)` reports rates from the last accepted step with leading axes **shell, stream**. `wind.transfers(state)` integrates the first five entries over time and the domain.
 
@@ -91,7 +115,7 @@ Line photons enter the diffuse field isotropically, without an additional absorp
 | `cx_radiated` | bolometric power in erg/s | erg |
 | `cx_unresolved` | power outside the group representation in erg/s | erg |
 | `cx_heat` | signed diffuse heating rate in erg/s | erg |
-| `cx_speed`, `cx_column` | collision speed in cm/s and neutral column in cm⁻² | |
+| `cx_speed`, `cx_column` | collision speed in cm/s and H I donor column in cm⁻² | |
 | `cx_flux`, `cx_growth` | returning and condensing mass rates in g/s | |
 
 These quantities start at zero. The spectral and bolometric entries describe the **same** emitted energy. The bolometric loss is already in `state.energy`. With `self_light=True`, the resolved lines enter `state.photons` once. With feedback off they still appear in `radhydro.intensity(...)["wind"]`. `Medium.interface_light` and `state.medium.interface` refer only to mixing emission. Ionic columns always follow the updated populations.

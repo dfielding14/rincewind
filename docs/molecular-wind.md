@@ -12,7 +12,13 @@ heating and acceleration.
 
 The default remains atomic. This reduced chemistry requires implicit
 NEI, cloud streams and instantaneous radiation transfer. It excludes
-dust scattering, `InterfaceCX` and radiative cloud sticking.
+radiative cloud sticking and `capture_nei`.
+Add `dust=grains, scattering=True` for [dust scattering](dust-scattering.md)
+within each molecular opacity group. With `interface_cx=table`,
+[oxygen captures electrons](interface-cx.md#molecules-in-the-skin)
+from H I in the outer layer. Dissociation can supply these donors.
+Direct capture from H₂ is omitted. Both options can run together,
+as in the [flared wind test](../tests/test_molecular_cx.py).
 
 ## Illuminate a molecular cloud
 

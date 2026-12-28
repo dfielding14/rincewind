@@ -82,15 +82,17 @@ def _ensemble(wind, g, state, stars):
 
 
 @partial(jax.jit, static_argnames=("reverse",))
-def _intensity(distance, k, stars, wind, sky, reverse=None):
+def _intensity(distance, k, stars, wind, sky, reverse=None, diffuse=None):
     """Integrate dI/ds = -k I + j through one lobe or both halves of a sphere."""
-    z = jnp.zeros((distance.shape[1], len(sky)))
-    incident = jnp.stack((z, z, z+sky))
-    layers = distance, k, stars, wind
+    sources = (stars, wind, jnp.zeros_like(wind))
+    if diffuse is not None:
+        sources += (diffuse,)
+    incident = jnp.zeros((len(sources), distance.shape[1], len(sky))).at[2].set(sky)
+    layers = distance, k, sources
 
     def cross(beam, shell):
-        ds, opacity, source, light = shell
-        emission = jnp.stack((source, light, jnp.zeros_like(light)))/(4*jnp.pi)
+        ds, opacity, source = shell
+        emission = jnp.stack(source)/(4*jnp.pi)
         transmit, extent, _ = rays.weights(ds[:, None]*opacity)
         new = transmit*beam + extent*ds[:, None]*emission[:, None, :]
         return new, None
@@ -130,6 +132,10 @@ def intensity(wind, state, impact, *, view=None, transmission=False, subgroups=F
     if p.screen is not None:
         opacity = opacity + p.screen
     _, _, stars = forcing(p.history, state.time)
+    groups = None if p.medium is None else p.medium.molecular
+    sky = p.background
+    if groups is not None:
+        stars, sky = groups.split(stars), groups.split(sky)
     at = charge.interval(net.logT, q["temperature"])
     emitted = charge.spectrum(net, at, n*q["ne"][:, None])
     diffuse = None
@@ -150,17 +156,11 @@ def intensity(wind, state, impact, *, view=None, transmission=False, subgroups=F
         ds = lengths(sub, impact)
     else:
         ds, source = lengths(g, impact), g.source/g.volume
-    groups = None if p.medium is None else p.medium.molecular
-    sky = p.background
-    if groups is not None:
-        stars, sky = groups.split(stars), groups.split(sky)
-    result = _intensity(ds, opacity, source[:, None]*stars, emitted, sky, reverse=reverse)
+    result = _intensity(ds, opacity, source[:, None]*stars, emitted, sky, reverse=reverse,
+                        diffuse=None if diffuse is None else diffuse[parent])
     if groups is not None and not subgroups:
         result = groups.join(result, len(net.photon))
-    result = dict(zip(("stars", "wind", "background"), np.asarray(result)))
-    if diffuse is not None:
-        beam = _intensity(ds, opacity, diffuse[parent], emitted, p.background, reverse=reverse)
-        result["scattered"] = np.asarray(beam[0])
+    result = dict(zip(("stars", "wind", "background", "scattered"), np.asarray(result)))
     if transmission:
         depth = np.asarray(ds).T @ np.asarray(opacity)
         transmitted = np.exp(-depth if view is not None else -2*depth)

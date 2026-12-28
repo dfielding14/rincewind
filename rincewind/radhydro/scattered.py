@@ -143,10 +143,21 @@ def response(source, fixed, weights):
 
 
 def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
-    """Scatter in the wind after accounting for all local scatterings."""
+    """Scatter each transfer group in the wind and inside every cloud.
+
+    Stars and intrinsic emission are on the transfer grid. The previous
+    band flux seeds only a trial spatial profile in each independent group.
+    """
     from .reactions import _midpoint
 
-    photon = p.plasma.photon
+    photon, sky, screen = p.plasma.photon, p.background, p.screen
+    groups = p.medium.molecular
+    if groups is not None:
+        photon, sky = photon[groups.parent], groups.split(sky)
+        if screen is not None:
+            screen = screen[..., groups.parent]
+        if incident is not None:
+            incident = groups.split(incident)
     weights = opt.medium.layers
     k = len(photon)
     area, eta = fixed[-1], source.eta
@@ -162,7 +173,7 @@ def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
         factor = 1./g.volume[:, None, None]
         return factor*light.path[:, None], factor*light.radial[:, None], light, outer
 
-    first = sweep(pair(stars), pair(wind), pair(p.background), stored)
+    first = sweep(pair(stars), pair(wind), pair(sky), stored)
     empty = jax.tree.map(jnp.zeros_like, stored)
     dark = jnp.zeros(2*k)
 
@@ -185,7 +196,7 @@ def solve(p, opt, g, chords, a, fixed, source, dt, stars, stored, incident):
     energy = b*flux[..., k:]+y - beta*(b-eta)*radial[..., k:]
     radial = eta*radial[..., k:]
     work = (area*radial*beta) @ photon
-    screened = 0. if p.screen is None else (p.screen*light.path[:, k:]).sum(0) @ photon
+    screened = 0. if screen is None else (screen*light.path[:, k:]).sum(0) @ photon
     budget = Budget(error, work, light.escaped[k:] @ photon, screened)
     boundary = light.boundary
     if boundary is not None:
