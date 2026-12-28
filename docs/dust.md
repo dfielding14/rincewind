@@ -105,3 +105,4 @@ The initial stopping times are 67 and 115 kyr for graphite and silicate. Followi
 - [Scattering, radiation pressure and tests for M82](dust-scattering.md)
 - [Photoelectric heating and collisional cooling](dust-thermal.md)
 - [Infrared colors, energy balance and escape limits](dust-infrared.md)
+- [Temperature fluctuations and infrared emission from small grains](small-grains.md)
