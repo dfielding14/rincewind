@@ -43,6 +43,9 @@ def surface(model, grains):
     if model.edges is None:
         a = radius(model, grains)
         return a, jnp.pi*grains.number*a**2
+    # A trace cohort can retain a tiny count after its mass underflows.
+    # Treat it as empty before dividing mass by projected area.
+    grains = grains._replace(number=jnp.where(grains.mass > 0., grains.number, 0.))
     _, square, mean = moments(model, grains)
     return mean/jnp.where(square > 0., square, 1.), jnp.pi*grains.number*square
 
