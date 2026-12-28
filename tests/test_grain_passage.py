@@ -47,6 +47,8 @@ class Passages(unittest.TestCase):
         assert_allclose(light, q)
         self.assertTrue(np.all(delta > 0.))
         assert_allclose(x, delta, rtol=2.e-13)
+        _, _, both = call(None, T, 1./T, T, T, T[-1], T[0])
+        assert_allclose(delta, both[m.material], rtol=2.e-13)
 
     def test_stalled_cooling_and_invalid_path(self):
         m = dust.mixture(plasma(), sizes=2)

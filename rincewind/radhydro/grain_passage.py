@@ -58,6 +58,7 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
     this grid. Start and finish are specific energies, and limit is
     an optional finite residence time [s]. An unsupported or stalled
     complete path gives infinite time and zero release and erosion.
+    Use model=None for graphite and silicate without a size distribution.
     """
     weights, released = time_weights(energy, power, start, finish, limit)
     length = (weights*nH) @ dust.sputtering(model, 1., temperature)
