@@ -185,7 +185,8 @@ def table(enthalpy, theta, cooling, *, cold, hot, pressure, cold_variance,
     refine inserts this many extra knots per gas interval for the steady
     loss interpolation. The state inversion is exact within each linear
     segment of theta(enthalpy). The table starts at cold and extends
-    through hot to the end of the supplied thermal curve.
+    through hot to the end of the supplied thermal curve. The supplied
+    donors replace thermal knots within 1.e-12 in relative enthalpy.
     """
     h, t = np.asarray(enthalpy, float), np.asarray(theta, float)
     if (h.ndim != 1 or len(h) < 2 or t.shape != h.shape
@@ -200,7 +201,10 @@ def table(enthalpy, theta, cooling, *, cold, hot, pressure, cold_variance,
     if not callable(cooling):
         raise ValueError("Supply a function of gas enthalpy and density for the losses")
 
-    gas = np.unique(np.r_[cold, h[h > cold], hot])
+    # Keep the supplied donors. Almost coincident knots can map to
+    # identical excess enthalpies after adding the random contribution.
+    keep = (h-cold > 1.e-12*abs(cold)) & (abs(h-hot) > 1.e-12*abs(hot))
+    gas = np.sort(np.r_[cold, h[keep], hot])
     if refine:
         parts = np.linspace(gas[:-1], gas[1:], refine+2, axis=1)
         gas = np.unique(parts)
@@ -208,7 +212,10 @@ def table(enthalpy, theta, cooling, *, cold, hot, pressure, cold_variance,
         if np.shape(logT) != h.shape or not np.isfinite(logT).all():
             raise ValueError("Supply log10 temperature on the gas enthalpy table")
         logT = np.interp(gas, h, logT)
-    i = np.searchsorted(h, gas[:-1], side="right")-1
+    # A donor can lie just below an omitted knot. Use the slope of
+    # the bin containing the midpoint of each retained interval.
+    middle = gas[:-1]+.5*np.diff(gas)
+    i = np.searchsorted(h, middle, side="right").clip(1, len(h)-1)-1
     slopes = (np.diff(t)/np.diff(h))[i]
     theta = np.interp(gas, h, t)
     if theta[0] <= 0. or np.any(slopes <= 0.) or np.any(slopes > .4*(1.+1.e-10)):

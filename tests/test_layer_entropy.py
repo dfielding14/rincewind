@@ -125,6 +125,26 @@ class LayerEntropy(unittest.TestCase):
         fraction = gas.variance*gas.density/p.pressure
         self.assertLessEqual(fraction[0], fraction.min())
 
+    def test_donors_near_thermal_knots(self):
+        theta = np.geomspace(.6, 300., 81)
+        h = 2.5*theta + 14./(1.+(2./theta)**12)
+        for i, j in [(24, 62), (10, 17)]:
+            args = dict(pressure=1., cold_variance=.001, hot_variance=.001)
+            ref = layer_entropy.table(h, theta, cooling, cold=h[i], hot=h[j], **args)
+            for left, right in [(0, -1), (-4, 4), (4, -4)]:
+                cold, hot = h[[i, j]] + np.spacing(h[[i, j]])*[left, right]
+                with self.subTest(cold=cold, hot=hot):
+                    p = layer_entropy.table(h, theta, cooling, cold=cold, hot=hot, **args)
+                    self.assertEqual(p.gas_enthalpy[0], cold)
+                    self.assertEqual(p.gas_enthalpy[j-i], hot)
+                    self.assertTrue(np.all(np.diff(p.enthalpy) > 0.))
+                    assert_allclose(p.density, ref.density, rtol=1.e-12)
+                    # Include the segment immediately above each omitted knot.
+                    b = p.enthalpy[:-1]+.25*np.diff(p.enthalpy)
+                    state = p.state(b)
+                    expected = np.interp(state.gas_enthalpy, h, theta)
+                    assert_allclose(1./state.density-state.variance, expected, rtol=1.e-12)
+
     def test_invalid_donors(self):
         args = dict(enthalpy=[1., 2., 5.], theta=[.4, .8, 2.], cooling=cooling,
                     cold=1., hot=2., pressure=1., cold_variance=.1, hot_variance=.2)
