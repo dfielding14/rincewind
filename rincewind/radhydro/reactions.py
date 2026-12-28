@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, charge, composition, grain_budget, internal, irradiance, matter, medium
+from . import buoyancy, charge, composition, grain_budget, grain_pairs, internal, irradiance, matter, medium
 from . import interface_cx, multifluid, occupied, pairing, response
 
 
@@ -119,6 +119,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     initial = extra if finite else None
     previous = buoyancy.pressure(g, occupied.full(g, U, extra.cold, finite))
     a = matter.phases(g, U, ions, extra, weights, finite)
+    if opt.medium.grain_collisions is not None:
+        a, extra, grain_change = grain_pairs.apply(p, opt, a, extra, dt)
     original = a.material
     incident = None
     if p.medium.grains is not None and p.medium.grains.charging is not None:
@@ -244,4 +246,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     valid &= (peak < 1.) & jnp.all(extra.KL >= 0.) & jnp.all(jnp.isfinite(extra.cold))
     valid &= jnp.all(material >= 0.) & jnp.all(jnp.isfinite(material))
     field = field._replace(flux=light[:, 0])
-    return U, ions, extra, field, change.max(), budget, cost.sum(), error, count, valid
+    peak_change = change.max()
+    if opt.medium.grain_collisions is not None:
+        peak_change = jnp.maximum(peak_change, grain_change)
+    return U, ions, extra, field, peak_change, budget, cost.sum(), error, count, valid

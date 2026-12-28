@@ -13,6 +13,7 @@ from ..cloud_internal import CloudTurbulence
 from ..cloud_packets import SelectiveCapture
 from ..cloud_laws import CloudTail, MixingParcel
 from ..clouds import Clouds, retained_fraction, sphere_measure
+from ..dust import Collisions
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
@@ -61,6 +62,7 @@ class Medium:
     sequential capture, reionization and radiation in the implicit solve.
     molecular evolves H₂ with implicit atomic charges and thermal energy.
     Dust factors scale the initial depletion separately in each source.
+    grain_collisions evolves sticking and breakup within each cloud layer.
     cloud_advection="linear" reconstructs cloud mass per radial length
     to reduce spreading of dilute streams.
     """
@@ -85,6 +87,7 @@ class Medium:
     capture_lines: bool = field(default=False, kw_only=True)
     selective_capture: SelectiveCapture | None = field(default=None, kw_only=True)
     capture_dust: bool = field(default=False, kw_only=True)
+    grain_collisions: Collisions | None = field(default=None, kw_only=True)
     response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
@@ -354,6 +357,11 @@ def record(medium, **values):
 def setup(model, net, radius, g, curve):
     """Keep small options static and large physical tables on the device."""
     grains = model.dust
+    if model.grain_collisions is not None:
+        if not isinstance(model.grain_collisions, Collisions) or model.clouds is None:
+            raise ValueError("Use dust.Collisions with cloud streams")
+        if grains is None or grains.edges is None:
+            raise ValueError("Grain collisions require dust.mixture(..., mixing=True)")
     surface = None if model.interface_cx is None else cx.setup(model.interface_cx, net)
     if model.capture_dust and grains is None:
         raise ValueError("capture_dust needs a dust mixture")
@@ -467,8 +475,10 @@ def initial(p, model, U, populations, T, cloud, eddies):
     surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
     bands = len(net.photon)
     entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
-    if model.capture_dust:
+    if model.capture_dust or model.grain_collisions is not None:
         entries += len(grain_budget.PASSAGE)
+    if model.grain_collisions is not None:
+        entries += len(grain_budget.PAIRS)
     width = 0 if model.turbulence is None else model.turbulence.flux_width
     J = jnp.zeros((n, 1 if model.entropy_mixing else width))
     totals = jnp.zeros(len(accounts(Kcloud, model.entropy_mixing)))
