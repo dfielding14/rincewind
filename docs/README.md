@@ -40,6 +40,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | What if clouds occupy a substantial part of the wind? | [Cloud volume and pressure](displacement.md) |
 | Where does gas stripped from a cloud go? | [Follow the detached gas](stripped-gas.md) |
 | Can a bright mixing layer be destroying its cloud? | [Follow a reacting parcel](parcel-cooling.md) and [test how much cool material returns](partial-cooling.md) |
+| Can a steady radiating layer fit around each cloud? | [Shear heating, layer thickness and required mass](shear-layers.md) |
 
 ## Evolve the gas, light and grains
 
