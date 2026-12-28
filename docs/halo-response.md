@@ -70,3 +70,40 @@ This signed integral allows an ionizing region to cancel a recombining
 region. If the gas is changing with time, use the local identity with
 $D/Dt=\partial_t+v\partial_r$. A spatial gradient alone no longer
 measures the lag.
+
+## Can the gas reach 50% neutral before it reaches the sink?
+
+Follow a parcel that has just cooled to $20\,000$ K. Let $X<1/2$
+be its neutral fraction there. Count the recombinations a proton
+could experience in a fully ionized hydrogen gas along the rest of
+the trajectory,
+
+$$
+\mathcal A = \int \alpha(T)\,n_{\rm H}\,dt .
+$$
+
+Use the total coefficient for recombination of H II. In a steady
+inflow $dt=|dr|/|v|$. For pure hydrogen with no further ionizations,
+$dx/dt=\alpha n_{\rm H}(1-x)^2$. Hence
+$x/(1-x)=X/(1-X)+\mathcal A$. One unit of $\mathcal A$ takes gas
+from fully ionized to half neutral.
+
+Other elements supply extra electrons. Let $y$ be their total
+number of electrons, bound and free, per H nucleus. Then
+$n_e/n_{\rm H}\le 1-x+y$. Even with all those electrons free
+and no new ionizations, reaching $x=1/2$ requires
+
+$$
+\mathcal A \ \ge\ \int_X^{1/2}
+\frac{dx}{(1-x)(1-x+y)}
+=\frac{\ln(1+2y)-\ln(1+y/(1-X))}{y}.
+$$
+
+Use the pure-hydrogen limit $2-1/(1-X)$ at $y=0$. If the
+parcel fails this test, removing photoionizations alone cannot
+make it half neutral **along this trajectory**. Changing the
+light can also change the temperature, density and travel time.
+Passing the test leaves the outcome open. For instance, photons
+emitted by recombining gas can ionize nearby atoms. The bound
+assumes electron capture is the only source of H I. It does
+not include charge exchange or grain reactions.
