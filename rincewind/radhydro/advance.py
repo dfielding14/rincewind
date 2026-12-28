@@ -50,6 +50,7 @@ class State(NamedTuple):
     boundary: jax.Array | None = None
     light_boundary: jax.Array | None = None
     medium: tuple | None = None
+    element_out: jax.Array | None = None  # net export [inner, outer] by element, g
 
 
 class Inputs(NamedTuple):
@@ -64,6 +65,7 @@ class Inputs(NamedTuple):
     mesh: material.Mesh | None = None
     reservoir: gas.Reservoir | None = None
     medium: tuple | None = None
+    enrichment: jax.Array | None = None  # ejecta/reference nuclei per gram by element
 
 
 def clouds_full(state):
@@ -91,12 +93,18 @@ def trial(p, opt, s, dt):
         move = partial(material.stage, p.mesh, initial_mass=s.U[:, 0], injection=mass,
                        reservoir=p.reservoir, geometry=opt.geometry)
     extra = s.medium
+    enriched = p.enrichment is not None
     if extra is None:
-        g, good, U, ions, added, out, boost = gas.step(
-            g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir)
+        carriers, tally = multifluid.transport(p, None)
+        g, good, U, ions, added, out, boost, *budget = gas.step(
+            g, net, s.U, s.ions, dt, mass, power, p.injected, opt.comoving, move, p.reservoir,
+            carriers=carriers, tally=tally)
+        element_out = budget[0][0] if enriched else None
     else:
-        g, good, U, ions, added, out, boost, extra, lost, peak, heating = multifluid.hydro(
+        g, good, U, ions, added, out, boost, extra, lost, peak, heating, element_out = multifluid.hydro(
             p, opt, s, dt, mass, power, move)
+    if enriched:
+        element_out += s.element_out
     boundary = s.boundary
     if boundary is not None:
         boundary = boundary + out
@@ -125,14 +133,17 @@ def trial(p, opt, s, dt):
     floor_heat = s.floor_heat
     if extra is None:
         if opt.mode == "cie":
-            y, field, error, count = coupling.dark(g, net, rho, pressure, x, p.curve)
+            y, field, error, count = coupling.dark(g, net, rho, pressure, x, p.curve,
+                                                   depleted=enriched)
         else:
             y, field, error, count = coupling.illuminated(
                 g, net, chords, opt, rho, pressure, x, s.flux, dt, stars,
-                p.background, stored, p.screen)
-        U, ions, change, budget = coupling.update(g, net, U, ions, y, dt, field, opt.mode == "nei")
+                p.background, stored, p.screen, depleted=enriched)
+        U, ions, change, budget = coupling.update(
+            g, net, U, ions, y, dt, field, opt.mode == "nei", enriched=enriched)
         if opt.temperature_floor > 0.:
-            U, heat = coupling.minimum_temperature(g, net, U, ions, opt.temperature_floor)
+            U, heat = coupling.minimum_temperature(
+                g, net, U, ions, opt.temperature_floor, enriched=enriched)
             floor_heat += heat.sum()
     else:
         U, ions, extra, field, change, budget, heat, error, count, ok = reactions.apply(
@@ -158,7 +169,7 @@ def trial(p, opt, s, dt):
     if light_boundary is not None:
         light_boundary += dt*field.light_boundary
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
-                     light_boundary=light_boundary, medium=extra,
+                     light_boundary=light_boundary, medium=extra, element_out=element_out,
                      contact_radius=radius, layer_edges=layer,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost, boundary=boundary,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,

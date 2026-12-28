@@ -47,7 +47,9 @@ R = h2.formation(q["temperature"][phase], 14., area[phase])
 The area uses the surviving grain populations, including the spread of
 sizes in mixed cohorts. Zero area gives zero formation. To use `bounds`,
 choose a duration and limits valid throughout it. In a fixed, purely
-recombining cloud, `q["fractions"][phase][:, 1]` supplies `ion_max`.
+recombining cloud, take `h = q["fractions"][phase][:, :2]`.
+Then `h[:, 1]/h.sum(axis=-1)` supplies `ion_max` even after mixing
+with a wind of different composition.
 Use the **external scalar** Lyman–Werner photon flux (11.2–13.6 eV) in
 photons cm⁻² s⁻¹. For a model with adequate spectral coverage, sum
 those groups of `q["flux"][cell, 0]` to estimate the current exterior

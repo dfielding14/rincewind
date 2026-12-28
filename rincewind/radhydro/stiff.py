@@ -7,7 +7,7 @@ from .. import cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, exchange, internal, irradiance, matter, occupied, reactions, response
+from . import charge, composition, exchange, internal, irradiance, matter, occupied, reactions, response
 
 
 def weights(mass, model):
@@ -67,7 +67,8 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
     x0 = matter.fractions(net, a)
     T0 = matter.thermal(net, a, x0)[1].ravel()
     x0 = x0.reshape(len(m), -1)
-    total = x0 @ net.members if grains is not None else 1.
+    variable = composition.variable(p)
+    total = x0 @ net.members if variable else 1.
     particles = net.weight+net.electrons
     cold = jnp.broadcast_to(jnp.arange(a.mass.shape[1]) > 0, a.mass.shape).ravel()
     cv = K_B/(GAMMA-1.)*jnp.where(cold, GAMMA, 1.)
@@ -137,7 +138,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             other = (0., down) if other is None else (other[0], other[1]+down)
         rates = charge.photo(net, field.flux)
         z = charge.advance(net, x0, ne, at, rates, dt, other,
-                           depleted=grains is not None, survive=survive)
+                           depleted=variable, survive=survive)
         impulse = dt*field.force.reshape(a.mass.shape)
         v = reactions._midpoint(model.layers, a.mass, a.velocity, impulse)
         radiant = dt*(field.absorbed-field.lost-field.force*v.ravel())
@@ -149,7 +150,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             radiant -= ir.ravel()
             solids = matter.unpack(net, a.material)[1]
             power = collisions(grains, solids, ne.reshape(a.mass.shape),
-                               b.density*net.nuclei[0], T.reshape(a.mass.shape))
+                               composition.hydrogen(p, b.density, states), T.reshape(a.mass.shape))
             slope += jnp.minimum(dt*power, (4.+grains.ir_beta)*ir).ravel()/safe
 
         heat = (a.heat.ravel()+radiant)/safe - (z-x0) @ net.binding
@@ -223,7 +224,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
     guess = charge.advance(net, x0, ne, charge.interval(net.logT, T0),
                            charge.photo(net, incident), dt,
                            None if down is None else (0., down),
-                           depleted=grains is not None, survive=survive)
+                           depleted=variable, survive=survive)
     guess = jnp.where(jnp.any(incident > 0., axis=1, keepdims=True), guess, x0)
     u = jnp.column_stack((guess*scale, jnp.zeros_like(m)))
     z, field, error, b, r = trial(u, incident)

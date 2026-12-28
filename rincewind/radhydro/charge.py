@@ -139,6 +139,11 @@ def at_pressure(net, density, pressure, x, light, extra=None, *, depleted=False)
     first = density*(x @ net.electrons)
     zero = jnp.zeros_like(n)
     maximum = density*net.electrons.sum()
+    if depleted:
+        # Even an enriched gram has at most Z free electrons per nucleus.
+        Z = net.members.sum(0)-1.
+        bare = density*(x @ (net.weight*Z[net.element]))
+        maximum = jnp.maximum(maximum, bare)
 
     def repeat(y):
         i, lo, hi, ne, _, _ = y
