@@ -727,8 +727,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     if cell_volume is not None:
         if cloud_density is not None or volume_credit is not None:
             raise ValueError("Volume displacement requires instantaneous pressure balance")
-        if model.sectional or temperature is None:
-            raise ValueError("Volume displacement requires independent thermal streams")
+        if binary or temperature is None:
+            raise ValueError("Displacement requires thermal streams and separate binary event steps")
         if KL is not None and not confinement:
             raise ValueError("Volume displacement requires total pressure confinement")
         geom["cell_volume"] = cell_volume

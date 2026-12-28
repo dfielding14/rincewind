@@ -109,8 +109,8 @@ class Medium:
         if self.displacement is not None:
             if not isinstance(self.displacement, occupied.Displacement):
                 raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
-            if self.clouds is None or self.clouds.population != "fixed":
-                raise ValueError("Displacement requires independent fixed cloud streams")
+            if self.clouds is None or not (self.clouds.population == "fixed" or self.clouds.sectional):
+                raise ValueError("Displacement requires fixed streams or sectional bins")
             if self.stress is not None:
                 raise ValueError("Displacement requires isotropic pressure support")
             if self.turbulence is not None and self.turbulence.flux_memory:
