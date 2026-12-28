@@ -141,11 +141,99 @@ Integrate the heating rate over the whole wind. With delayed heating, the eddies
 
 In the delayed sphere, the mean absolute fractional error in thermal energy over $1.1<r/R<7$ falls from 54% to 22%, 9.25%, 3.99%, 1.77% and 0.80% at 8, 16, 32, 64, 128 and 256 cells per $R$. In the slowly expanding tube the error falls from 3.75% to 0.08%. All twelve runs close the total and turbulent energy budgets within $8\times10^{-15}$ of injected energy. **Conservation alone says little about temperature accuracy.**
 
+## Does a narrower line mean the eddies heated the gas?
+
+![Kinetic energy, recoverable compression and iron line widths after two impulses](figures/cascade-iron.png)
+
+**Compression can temporarily store most of the missing kinetic energy.** In two adiabatic periodic cubes with $128^3$ cells we gave uniform gas the same rms speed $U_0=1.4c_{s,0}$ and spectrum. Fourier velocities were either transverse or longitudinal to their wavevectors. At 0.151 crossings (dotted line), 42.05% of the longitudinal impulse remained in motion, 57.11% was recoverable by adiabatic pressure equilibration and only 0.84% had raised the minimum internal energy. The kinetic share fell to 30.5% at $0.25$ crossings and rebounded to 42.4% at $0.5$. **The three stages cannot represent this reversal.**
+
+For a closed box at fixed volume, let $P_*=\langle P^{1/\gamma}\rangle_V^\gamma$. Smooth adiabatic motions conserve $P_*$. The available internal energy per volume is $B=(\langle P\rangle_V-P_*)/(\gamma-1)$. The increase $H=(P_*-P_{*,0})/(\gamma-1)$ includes numerical dissipation. We used [Athena++](https://arxiv.org/abs/2005.06651) with HLLC, second-order integration and $\gamma=5/3$. Sixteen mode pairs of equal energy span wavenumbers 1–2 in units of the fundamental. One crossing takes $\lambda/U_0$ for mean wavelength $\lambda$. The axis expands early times.
+
+In the lower panels, the initial thermal plus turbulent pressure corresponds to 4.22 keV per particle with $\mu=0.61$. We use the four main Fe XXV lines, [AtomDB 3.1.3](https://www.atomdb.org/download.php) and the wind's collisional equilibrium charge fractions. The curves give one-axis rms velocities **relative to the gas center of mass**, averaged in quadrature over directions. At the dotted line, mass, emission measure and equilibrium Fe XXV photon weights give 381, 299 and 258 km/s. The [estimate from measured density, pressure and velocity moments](line-moments.md) gives 251 km/s. The shaded range, 238–282 km/s there, spans viewing directions **after removing each line centroid**. Thermal and instrumental broadening are omitted.
+
+| Initial motion | Minimum width ratio, $64^3$ / $128^3$ | Rms displacement after two crossings, $64^3$ / $128^3$ |
+| --- | --- | --- |
+| Transverse | 0.956 / 0.957 | $1.037\lambda$ / $1.045\lambda$ |
+| Longitudinal | 0.783 / 0.784 | $0.417\lambda$ / $0.427\lambda$ |
+
+The table compares velocity dispersions weighted by emission measure ($\rho^2$) and by mass ($\rho$). Subtract each centroid and average the projected full-box **variance** over viewing directions before taking its square root. The longitudinal minimum occurs at 0.151 crossings. Displacements follow gas tracers. Both grids share one realization. For any sight line, if $C=\langle\rho^2\rangle_V/\langle\rho\rangle_V^2$, the two centroids differ by at most $\sqrt{C-1}\,\sigma_{\rm EM}$. This follows by applying Cauchy–Schwarz to the change of weight. For a particular iron line, include the temperature and ion dependence of emissivity, thermal broadening and ordered motion within the aperture.
+
+## Estimate mixing inside a steadily stirred stellar source
+
+A parcel can reverse many times during its residence in the source. To estimate the transport of a **passive** concentration, suppose fresh gas enters uniformly at rest, inherits a sustained spatial gradient and leaves at rate $1/t_*$ per unit mass. Take $t_*$ to be gas mass divided by stellar mass input rate. For homogeneous, stationary, isotropic fluctuations $\boldsymbol v'$, the mass-weighted flux down the gradient is $-D\nabla b$ with
+
+$$
+D=\frac13\int_0^\infty e^{-a/t_*}
+\langle\boldsymbol v'(0)\cdot\boldsymbol v'(a)\rangle_m\,da .
+$$
+
+Follow the same parcels for lag $a$ and weight by mass at the start. Equivalently, the material currently in the source has mean squared displacement $6Dt_*$ since birth, relative to the bulk flow. These relations assume spatially uniform removal and ignore boundaries.
+
+```python
+from rincewind.source_mixing import stationary_diffusivity
+
+pc, Myr = 3.08568e18, 3.15576e13
+sigma = 500e5  # one-axis mass-weighted dispersion [cm/s]
+D = stationary_diffusivity(1.5*sigma**2, longitudinal=[0, 1/3, 1],
+                           wavelength=400*pc, sound_speed=700e5,
+                           residence_time=.1322*Myr)
+print(D / 1e27)  # about [4.21, 3.51, 1.94] in units of 10^27 cm²/s
+```
+
+The example gives rms displacements of 105, 96 and 71 pc. Use the **mean stirring wavelength** and the thermal adiabatic sound speed. The longitudinal fraction $f$ measures the kinetic energy in Fourier components of $\sqrt{\rho}\boldsymbol v'$ parallel to their wavevectors. It can differ from the longitudinal fraction of the stirring power. The radial wind gives no measurement of $f$. Even an isotropic field with axial fraction $1/3$ can have any $f$. Try both endpoints to bracket the model. Its response decreases with $f$ and satisfies $0\le D\le3\sigma^2 t_*/7$.
+
+The [estimate](../rincewind/source_mixing.py) assumes independent stirring impulses and uniform isotropic expansion. In units of $1/t_*$ the velocity and pressure damp at rates $\beta=4/3$ and $\gamma=5/3$. Approximate sound by a damped oscillator at frequency $\omega=(2\pi t_*/\lambda)\sqrt{c_s^2+\gamma\sigma^2}$. Approximate the deflection of eddies by pressure using a second oscillator with frequency $\Omega=(2\pi t_*/\lambda)\sqrt{(1-f)k/3}$. For smooth incompressible Euler flow with isotropic Gaussian velocities at one wavenumber, the initial curvature of the normalized parcel velocity correlation is $-\Omega^2$ in these time units. Extending that curvature to a damped oscillator in compressible gas is a model choice.
+
+In the evolution of the transverse velocity correlation, use a pressure memory kernel proportional to $e^{-\nu t/t_*}$. Set the survival-weighted integral of this exponential equal to that of the squared normalized transverse velocity correlation. The actual pressure acceleration along a parcel can have correlations of either sign. The kernel assumption gives
+
+$$
+(\nu-2\beta)(1+\beta+\nu)(1+2\nu)=2\Omega^2(1+\nu+2\beta).
+$$
+
+The code finds the root in $[2\beta,2\beta+\Omega]$. The transverse and longitudinal contributions to $D/(\sigma^2t_*)$ are
+
+$$
+\frac{1-f}{1+\beta+\Omega^2/(1+\nu)}
+\quad\text{and}\quad
+ f\,\frac{1+\gamma/\big[1+\omega^2/(\gamma(\beta+\gamma))\big]}
+ {(1+\beta)(1+\gamma)+\omega^2}.
+$$
+
+Rapid sound oscillations suppress the second contribution. The [tests](../tests/test_source_mixing.py) solve both covariance problems independently.
+
+We selected the approximation using five $64^3$ stirred boxes. Given the measured gas energy and its longitudinal share, it came within 5% of the velocity-correlation integral through $4t_*$ in four further boxes with 283–400 pc driving. At 100 pc it overestimated all six additional boxes by 6–14%. In one longitudinally stirred box $f=0.877$ and the measured $D$ was $0.22\times10^{27}$ cm²/s. The estimate gives $0.24\times10^{27}$ with the measured $f$, but only $0.05\times10^{27}$ if all motion is assumed longitudinal.
+
+In four repeats at $128^3$ with 400 pc driving, the measured $D$ changed by less than 1.5% and the model errors stayed below 6%. These tests share one forcing seed. The driving supplied fixed kinetic power every $0.025t_*$, choosing each impulse orthogonal to the box velocity field. Changing the way power is held fixed can alter the velocity correlation even at the same $k$. In one transverse comparison, keeping the random direction and adjusting the impulse amplitude reduced measured $D$ by 21% while $k$ changed by 0.5%.
+
+The model already includes replacement and acoustic reversals. **Use it offline.** Setting `Cascade.mixing` from this $D$ can count losses twice. A scalar response alone determines neither the heat flux nor the speed of a sharp front.
+
 ## What can propagate upstream?
 
 With flux memory, the new stage fractions move at the same speed as the population fractions, $v+j_k/k$ in smooth gas. Transfer between stages is local. Neither change increases the [maximum signal speed](flux-memory.md#coupling-to-pressure) of the smooth isotropic equations. If the flow speed relative to the source exceeds 1.28 times the total sound speed, every small disturbance travels downstream. Finite resolution, shocks and active bounds still require checks.
 
 As eddies thermalize, the model transfers the same proportion of their energy flux into heat flux and rescales both by the remaining fraction of the rms speed. This damps the combined flux $j_e+j_k$ at the rate $\epsilon/(2k)$. For one population, the instantaneous fractional loss relative to the one-stage law at the same $k,L$ is $(3f_3)^{3/2}B$. Newly deposited stage-1 energy can provide pressure and carry a flux before it begins to heat the gas. Delay can therefore **increase** the transport for some histories.
+
+### Check the current of material
+
+Let $u$ be the bulk speed, $\sigma$ the axial rms fluctuation, $b$ the mass fraction carrying a passive label and $R$ its net **inward** mass current. For total gas mass $N$ per unit length of tube,
+
+$$
+|ub+R/N|\le\sigma\sqrt{b(1-b)} .
+$$
+
+The left side is the magnitude of the mass-weighted velocity–label covariance. A label between zero and one has variance at most $b(1-b)$. This test works in a changing tube with directional stresses. If $R\ge0$ and $u>0$, then $b\le\sigma^2/(u^2+\sigma^2)$. A quiet outward flow cannot carry marked **material** inward. Pressure waves obey a different speed limit.
+
+![Upstream thickness and contact concentration from 3D parcel paths compared with diffusion and two or four propagation speeds](figures/source-contact.png)
+
+For the figure, label only the gas supplied downstream of a plane. Impose a uniform drift on the recorded trajectories in two $64^3$ stirred boxes and average over its direction. The stirring takes 98% of the input power, $\lambda=283$ pc and $t_*=0.193$ Myr. The dots include ages through $4t_*$. Gray bands span the variation among five overlapping launches through $2t_*$, with the same pooled contribution from older gas. The comparison uses each box's measured $\sigma$ and $D$. This analysis imposes the plane and drift on homogeneous periodic gas.
+
+At $u=\sigma$, the equivalent thickness $W=\int_{-\infty}^0 b(x)\,dx$ of marked gas upstream is 2.09 pc with transverse stirring and 0.62 pc with longitudinal stirring. Diffusion gives 4.37 and 1.26 pc. Carriers moving at $\pm\sigma$ give zero. Four speeds ($\pm0.742\sigma$, $\pm2.334\sigma$) matching Gaussian velocity moments give 2.06 and 0.60 pc, yet underestimate the concentration at the plane by 41% and 32%. At $2\sigma$ the four-speed thickness is about twice the measured value and diffusion gives about 15 times the measured value. Repeating the transverse trial at $128^3$ gives $W=2.10$ and $0.060$ pc at $u=\sigma$ and $2\sigma$ respectively. Diffusion gives 4.41 and 0.947 pc.
+
+The lower curves jump because parcels retaining their launch speed until replacement stop crossing at that speed. Their travel distances shrink continuously to zero. Rare fast trajectories matter. The four-speed comparison uses positive exchange between adjacent velocities and is offline. These results concern a stationary passive label. They do not measure the return of cold clouds or heat.
+
+For this stationary plane, $R/N=W/t_*$. At the plane, diffusion uses a fraction $\sqrt{D/(\sigma^2t_*)}$ of the allowed covariance, 0.53 and 0.38 in the two boxes. A stronger check sorts the gas by inward velocity relative to the mean. Assign the label to the fastest fraction $b$. Their total fluctuating current divided by $N$ is the largest possible $ub+R/N$. Using the measured distribution of speeds and averaging over plane directions, diffusion exceeds this maximum at drifts above about $1.76\sigma$ and $2.25\sigma$. Passing either check is **necessary but insufficient**.
+
+A second experiment used a prescribed stellar wind in a tube of varying cross section with 52% of stellar power going into turbulent motion. Label hot gas at a rate per unmarked mass of $u/(67\,\mathrm{pc})$ from 200 to 267 pc. With $C_{\rm mix}=0.2$, nominal diffusion required 1.12 times the maximum covariance near 208 pc. This test held the turbulent velocities fixed and imposed steady mass balance.
 
 ## Transport and numerical checks
 
