@@ -213,6 +213,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
             change = jnp.maximum(change, paired/jnp.where(total > 0., total, 1.))
         electrons = abs((number-old) @ net.electrons)/nuclei
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
+    if opt.medium.grain_collisions is not None:
+        change = change.at[:, 1:].max(grain_change)
     change *= stiff.weights(m, opt.medium)
     if field.cx is not None:
         change = change.at[:, 0].max(oxygen_change)
@@ -250,7 +252,4 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     valid &= (peak < 1.) & jnp.all(extra.KL >= 0.) & jnp.all(jnp.isfinite(extra.cold))
     valid &= jnp.all(material >= 0.) & jnp.all(jnp.isfinite(material))
     field = field._replace(flux=light[:, 0])
-    peak_change = change.max()
-    if opt.medium.grain_collisions is not None:
-        peak_change = jnp.maximum(peak_change, grain_change)
-    return U, ions, extra, field, peak_change, budget, cost.sum(), error, count, valid
+    return U, ions, extra, field, change.max(), budget, cost.sum(), error, count, valid

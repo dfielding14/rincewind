@@ -11,6 +11,7 @@ from dust_inputs import plasma
 from rincewind import dust, radhydro as rh
 from rincewind.clouds import Clouds
 from rincewind.dust import pairs
+from rincewind.radhydro import grain_pairs
 from rincewind.radiation.atoms import K_B
 
 
@@ -139,6 +140,16 @@ class GrainPairs(unittest.TestCase):
         w = V*np.sqrt((128./(27.*np.pi))*pairs._cascade(st, 0.))
         t = dust.drift.stopping_time(model.size, model.density, 100., T, w, nHe=10., ne=1.)
         assert_allclose(st, t*V/L, rtol=1.e-5)
+
+    def test_wind_limits_processing_and_bin_transfers(self):
+        mass = np.array([[1., 0.]])
+        # A small crater can move many large grains to an adjacent bin.
+        data = pairs.Processing(0.*mass, .03*mass, .005*mass, np.array([.6]))
+        change = grain_pairs._change(mass, data, .1)
+        assert_allclose(change, .06)
+        # Reject a clipped phase and a rapidly depleted donor.
+        assert_allclose(grain_pairs._change(mass, data._replace(change=1.5), .1), .15)
+        assert_allclose(grain_pairs._change(mass, data._replace(ejected=.2*mass), .1), .205)
 
     def test_cloud_layers_return_neutral_atoms_before_chemistry(self):
         net = plasma()

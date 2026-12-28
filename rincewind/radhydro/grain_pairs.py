@@ -6,6 +6,15 @@ from .. import dust
 from . import grain_budget, matter
 
 
+def _change(mass, result, tolerance):
+    """Limit processing per donor and enforce positivity during bin transfers."""
+    # Include lost remnants. Double counting unresolved ejecta is conservative.
+    processed = result.coagulated + result.ejected + result.unresolved
+    fraction = (processed/jnp.where(mass > 0., mass, 1.)).max(-1)
+    requested = fraction*jnp.maximum(1., result.change)
+    return jnp.maximum(requested, tolerance*result.change)
+
+
 def apply(p, opt, phases, extra, dt, flux=None):
     """Return unresolved products to neutral gas before depletion and ionization."""
     net, model = p.plasma, p.medium.grains
@@ -30,6 +39,7 @@ def apply(p, opt, phases, extra, dt, flux=None):
                                                   flux[:, 1:], T, n)
         st = dust.stokes(model, grains, sigma, scale, T, H, He, ne[:, 1:],
                          nH2=molecules, drag=law.drag, plasma=drag)
+    before = grains.mass
     grains, result = dust.collide(model, grains, dt, matter.flatten(volume), T,
                                  sigma=sigma, stokes=st, law=law)
     ions += dust.coupling._neutral(net, result.unresolved @ model.nuclei)
@@ -38,4 +48,4 @@ def apply(p, opt, phases, extra, dt, flux=None):
     merged, ejected, lost = (grain_budget._materials(p, x.sum((0, 1))) for x in result[:3])
     extra = grain_budget.record(extra, phase=1, coagulated=merged, ejected=ejected,
                                 unresolved=lost, eroded=lost)
-    return phases, extra, result.change.max()
+    return phases, extra, _change(before, result, opt.change)
