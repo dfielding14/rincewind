@@ -527,9 +527,10 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
               confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure,
               retained=retained,
               cold_sigma=None if cloud_K is None else jnp.sqrt(jnp.maximum(support, 0.)))
-    if fields is None:
+    supply_rate = getattr(model.law, "supply_rate", None)
+    if fields is None and supply_rate is None:
         return s
-    supplied = fields(s)
+    supplied = {} if fields is None else fields(s)
     allowed = {"sigma", "driving_length", "inv_cool", "inv_mix", "inv_cold", "inv_capture", "release"}
     if set(supplied) - allowed:
         raise ValueError(f"Cloud fields must supply one or more of {sorted(allowed)}")
@@ -541,6 +542,8 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
             mask = jnp.broadcast_to(active, (groups, *M.shape))
         checked[key] = _checked(jnp.broadcast_to(value, mask.shape), mask)
     s = s._replace(**checked)
+    if supply_rate is not None:
+        s = s._replace(inv_mix=_checked(supply_rate(s, model), active))
     tcool = jnp.where(s.inv_cool > 0., 1./jnp.where(s.inv_cool > 0., s.inv_cool, 1.), jnp.inf)
     xi = jnp.where(s.inv_mix > 0., s.inv_cool/jnp.where(s.inv_mix > 0., s.inv_mix, 1.), 0.)
     return s._replace(tcool=tcool, xi=xi)

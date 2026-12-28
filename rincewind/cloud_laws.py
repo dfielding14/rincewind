@@ -407,6 +407,46 @@ class CloudTail:
         return Exchange(grow, loss, jnp.sign(s.slip)*force)
 
 
+@dataclass(frozen=True)
+class StirredTail(CloudTail):
+    """Estimate inward flux and tail growth from the motions of paired donors.
+
+    Set f_turb=.25 and Wake(entrainment=.25) for isotropic incidence.
+    The cloud's internal dispersion enters even at zero slip. Set
+    dispersion=False to keep the centroid growth law of CloudTail.
+    See docs/inward-mixing.md for the assumptions and comparison tests.
+    """
+
+    dispersion: bool = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not isinstance(self.dispersion, bool):
+            raise ValueError("dispersion must be True or False")
+
+    def supply_rate(self, s, model):
+        """Inward speed over radius, excluding motion of the center of mass."""
+        # inv_mix already combines shear with hot eddies on the cloud scale.
+        rate = s.inv_mix
+        if s.cold_sigma is not None:
+            cold = jnp.sqrt(3.)*s.cold_sigma  # one component to 3D rms
+            rate = jnp.hypot(rate, model.f_turb*cold/s.radius)
+        ratio = jnp.sqrt(s.chi)
+        return rate*jnp.sqrt(ratio)/(1.+ratio)
+
+    def stretch_rate(self, s, grow, loss):
+        """Local estimate of the axial spread from independent capture events."""
+        if not self.dispersion:
+            return super().stretch_rate(s, grow, loss)
+        # Use the thermal donor ratio to estimate the average hot admixture.
+        # A vanished head has no coherent tail to stretch.
+        x = 1./(1.+jnp.sqrt(s.temperature_ratio))
+        depth = -jnp.log(jnp.where(s.retained == 0., 1., s.retained))
+        width = jnp.sqrt(jnp.expm1(jnp.minimum(x*depth, 1.)))
+        factor = jnp.minimum(1., 1.5*width)
+        return .5*self.stretch*factor*jnp.abs(s.slip)/s.radius
+
+
 LAWS = {"dutta25": Dutta25, "ng24-loss": NG24Loss, "fb22-net": FB22Net,
         "turbulent-interface": TurbulentInterface, "mixing-parcel": MixingParcel,
-        "cloud-tail": CloudTail}
+        "cloud-tail": CloudTail, "stirred-tail": StirredTail}
