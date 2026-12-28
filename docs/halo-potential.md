@@ -8,7 +8,21 @@ The default spherical cooling flow takes the circular speed to be constant. A ce
 
 Allocate 3 percent of $M_{200c}$ to spherical [Hernquist stars](https://articles.adsabs.harvard.edu/pdf/1990ApJ...356..359H) and assign the remaining gravitating mass to an extended [NFW profile](https://arxiv.org/abs/astro-ph/9611107). This second component includes the gas. Give neither component any source of light, mass or momentum. The stellar mass describes gravity only.
 
-Run this example in the checkout with the [ten-element archive](sarkar.md#specify-the-wind).
+To let this gas absorb its own radiation, run the [halo study](halo-cooling.md)
+with the following options.
+
+```sh
+python -m study.halo_flow allpaper.npz halo-galaxy self --nfw 8.36 \
+    --stellar-fraction .03 --stellar-radius .015 --clocks 0 .1 1
+```
+
+`--nfw` takes the concentration. Used alone it gives a pure NFW profile.
+The stellar radius is the three-dimensional half-mass radius divided by
+$R_{200c}$. The snapshots and [evolution table](halo-observing.md) record
+`concentration`, `stellar_fraction` and `half_mass_ratio`. In Python, pass
+`gravity=model` to `study.halo_flow.build`. To set up the initial gas and
+evolution separately, run this example with the
+[ten-element archive](sarkar.md#specify-the-wind).
 
 ```python
 import numpy as np

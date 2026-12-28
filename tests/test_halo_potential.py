@@ -7,6 +7,7 @@ from numpy.testing import assert_allclose
 
 from rincewind.physics import GAMMA as g
 from rincewind.radhydro import cooling_flow, hydrogen
+from study.halo_flow import build
 from study.halo_potential import NFWStars
 from study.halo_scales import Halo
 
@@ -82,6 +83,18 @@ class GravityTests(unittest.TestCase):
         assert_allclose(p/rho, theta, rtol=1.e-12)
         energy = v**2/2 + model.potential(r) + theta*np.log(rho/rho[0])
         assert_allclose(energy, energy[0], rtol=2.e-10)
+
+    def test_composite_halo_driver(self):
+        net, gravity = hydrogen(), NFWStars(H, stellar_fraction=.02)
+        wind, state, meta = build(H, net, .01, "dark", gravity=gravity, cells=32)
+        grid = wind.grid(state)
+        assert_allclose(grid.phi, gravity.potential(grid.center))
+        init, rate = cooling_flow(meta["edge"][0], R, V, RS, net, gravity=gravity)
+        assert_allclose(meta["mdot"], rate)
+        assert_allclose(meta["outer"], init(R))
+        self.assertEqual(meta["stellar_fraction"], .02)
+        with self.assertRaisesRegex(ValueError, "same halo"):
+            build(Halo(1.e11), net, .01, "dark", gravity=gravity)
 
     def test_invalid_inputs(self):
         for kw in [dict(stellar_fraction=-.1), dict(concentration=0.), dict(half_mass_ratio=.9)]:

@@ -66,6 +66,9 @@ def catalogue(snapshot, plasma):
         "sky_redshift", "refine", "floor", "steps",
     )}
     summary.update(
+        concentration=s.get("concentration", np.nan),
+        stellar_fraction=s.get("stellar_fraction", np.nan),
+        half_mass_ratio=s.get("half_mass_ratio", np.nan),
         cells=len(ovi), annuli=len(s["annuli"])-1, time_myr=s["time"]/(1.e6*YEAR),
         r200_kpc=R/KPC, rs_kpc=rs/KPC, rs_over_r200=rs/R, cut=edge[0]/rs,
         mdot_msun_yr=s["mdot"]*YEAR/MSUN,

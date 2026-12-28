@@ -53,6 +53,9 @@ CIE is collisional ionization equilibrium. The dark and illuminated finite-rate 
 
 ## What does the clock measure?
 
+To vary the force on the gas, try a [central galaxy inside an NFW halo](halo-potential.md).
+The same initial sonic radius will generally require a different supply.
+
 The default choices are $M_{200c}=10^{12}\,M_\odot$, $z=0$, $R_s/R_{200c}=0.01$ and metal/H number ratios 0.3 times those in the atomic archive. Hydrogen and helium keep their original number ratio. The potential is a singular isothermal sphere truncated at $R_{200c}$. The [transonic initializer](halo-accretion.md#what-does-the-initializer-solve) uses dark per-ion CIE losses and zero gas Bernoulli parameter at the truncation. Check [how much mass fits](halo-scales.md) for each new choice of `--mass`, `--redshift`, `--sonic` and `--metallicity`. In particular a large $R_s$ can require more baryons than the halo contains.
 
 The default profiles give $R_s=2.12$ kpc, $V_{200c}=142.6$ km/s and a supply of $4.50\,M_\odot$ per year. The age of the final snapshot, $10 R_s/V_{200c}$, is 145 Myr. The initial travel time from $R_{200c}$ is 8.35 Gyr. Holding the potential and radiation field fixed over the latter time is a substantial idealization. Use `--clocks 0 .01 .1` for a short test or choose a longer series. The model includes neither rotation nor galactic feedback. Photons cross the empty inner cavity and the halo instantaneously.

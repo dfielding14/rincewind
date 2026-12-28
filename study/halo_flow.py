@@ -11,6 +11,7 @@ from scipy.special import erf
 from rincewind import radhydro
 from rincewind.radhydro import charge, coupling, gas
 from .halo_scales import Halo, MSUN, YEAR, scaled_plasma
+from .halo_potential import NFWStars
 
 CASES = ("adiabatic", "cie", "dark", "self", "uvb", "both", "pie")
 CLOCKS = (0., .01, .1, .25, .5, 1., 2., 3., 5., 8., 10.)
@@ -55,13 +56,14 @@ def preilluminate(wind, state):
 
 
 def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
-          annuli=32, cut=.05, refine=1., floor=1000., initial="cie"):
+          annuli=32, cut=.05, refine=1., floor=1000., initial="cie", gravity=None):
     """Return Wind, initial State, and cgs metadata. All mechanical sources vanish.
 
     sonic_ratio = Rs/R200c and cut = inner/Rs. The main experiments start
     with identical CIE charges and identical CIE supply at the outer edge.
     initial='supply' equilibrates just the entering ions with the unattenuated
     sky. initial='sky' also preilluminates the shells at fixed gas pressure.
+    Optionally use NFWStars(halo, ...) for both the initial and evolving gas.
     """
     sky = case in ("uvb", "both", "pie")
     local = case in ("self", "both", "pie")
@@ -71,12 +73,15 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
         raise ValueError("Supply a background only for uvb, both or pie")
     if not 1. <= refine < np.inf:
         raise ValueError("Step refinement factor must be at least one")
+    if gravity is not None and (not isinstance(gravity, NFWStars) or gravity.halo != halo):
+        raise ValueError("Supply NFWStars for the same halo")
     outer, vc = halo.r200, halo.v200
     rs = sonic_ratio*outer
     inner = cut*rs
     edge = halo_grid(inner, rs, outer, cells)
     rays = np.r_[0., halo_grid(inner, rs, outer, annuli-1)] if sky or local else [0., outer]
-    profile, mdot = radhydro.cooling_flow(inner, outer, vc, rs, plasma)
+    profile, mdot = radhydro.cooling_flow(inner, outer, vc, rs, plasma, gravity=gravity)
+    potential = halo.potential if gravity is None else gravity.potential
     reservoir = profile
     if initial != "cie":
         rho, _, pressure = profile(outer)
@@ -93,7 +98,7 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
         floor = 0.
     wind = radhydro.Wind(
         edge, rs, plasma, mode=mode, cie_curve=curve, self_light=local,
-        background=background if sky else 0., potential=halo.potential,
+        background=background if sky else 0., potential=potential,
         reservoir=reservoir, annuli=rays, temperature_floor=floor,
         cfl=.4/refine, change=.1/refine)
     state = wind.initial_flow(profile)
@@ -103,6 +108,10 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
                     mass_msun=halo.mass_msun, mode=case, edge=edge, annuli=rays,
                     inner=profile(inner), outer=profile(outer), floor=floor, refine=refine,
                     initial=initial, background=wind.inputs.background)
+    if gravity is not None:
+        metadata.update(concentration=gravity.concentration,
+                        stellar_fraction=gravity.stellar_fraction,
+                        half_mass_ratio=gravity.half_mass_ratio)
     return wind, state, metadata
 
 
@@ -150,6 +159,9 @@ def main():
     parser.add_argument("--metallicity", type=float, default=.3, help="metal/H in solar units")
     parser.add_argument("--sonic", type=float, default=.01, help="initial Rs/R200c")
     parser.add_argument("--cut", type=float, default=.05, help="r_inner/Rs")
+    parser.add_argument("--nfw", type=float, metavar="C", help="use an NFW halo of concentration C")
+    parser.add_argument("--stellar-fraction", type=float, help="stellar mass / M200c for --nfw (default 0)")
+    parser.add_argument("--stellar-radius", type=float, help="3D stellar half-mass radius / R200c (default .015)")
     parser.add_argument("--sky", type=Path, help="grouped archive, e.g. fg20.npz")
     parser.add_argument("--sky-redshift", type=float, help="override redshift for the UVB only")
     parser.add_argument("--initial", choices=("cie", "supply", "sky"), default="cie")
@@ -160,6 +172,13 @@ def main():
     parser.add_argument("--clocks", nargs="+", type=float, default=CLOCKS)
     args = parser.parse_args()
     halo = Halo(args.mass, args.redshift)
+    gravity = None
+    if args.nfw is not None:
+        gravity = NFWStars(halo, concentration=args.nfw,
+                           stellar_fraction=0. if args.stellar_fraction is None else args.stellar_fraction,
+                           half_mass_ratio=.015 if args.stellar_radius is None else args.stellar_radius)
+    elif args.stellar_fraction is not None or args.stellar_radius is not None:
+        parser.error("stellar gravity options require --nfw")
     z = args.redshift if args.sky_redshift is None else args.sky_redshift
     with np.load(args.table) as data:
         net = scaled_plasma(data, args.metallicity)
@@ -167,7 +186,7 @@ def main():
     wind, state, meta = build(
         halo, net, args.sonic, args.case, background=bg, cells=args.cells,
         cut=args.cut, annuli=args.annuli, refine=args.refine, floor=args.floor,
-        initial=args.initial)
+        initial=args.initial, gravity=gravity)
     meta.update(metallicity=args.metallicity, sky_model=args.sky.stem if args.sky else "",
                 sky_redshift=z if args.sky else -1.)
     print(f"Initial supply = {meta['mdot']*YEAR/MSUN:.5g} solar masses per year")
