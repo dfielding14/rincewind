@@ -140,10 +140,13 @@ def remap(stored, old, new, annuli):
 def weights(tau):
     """Transmission and mean paths for incoming and locally emitted light."""
     loss = -jnp.expm1(-tau)
-    safe = jnp.where(tau > 0., tau, 1.)
-    incoming = jnp.where(tau > 0., loss/safe, 1.)
+    size = abs(tau) if jnp.iscomplexobj(tau) else tau
+    safe = jnp.where(size > 0., tau, 1.)
+    incoming = jnp.where(size > 0., loss/safe, 1.)
     small = .5 - tau*(1/6 - tau*(1/24 - tau/120))
-    local = jnp.where(tau < 1.e-3, small, (1-incoming)/safe)
+    if jnp.iscomplexobj(tau):
+        incoming = jnp.where(size < 1.e-3, 1.-tau*small, incoming)
+    local = jnp.where(size < 1.e-3, small, (1-incoming)/safe)
     return jnp.exp(-tau), incoming, local
 
 

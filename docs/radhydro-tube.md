@@ -152,6 +152,38 @@ How large can this error be? In an open cylinder of radius 50 pc, let the first 
 
 Reduce the cell width and `max_step` together and check the early fraction as well as the mean delay. The gas and chemistry can force shorter steps than `max_step`. Unequal steps can shift even the mean delay of transmitted light. Resolve the absorption length, especially inside sources and where a bright initial sky meets opaque gas. Also refine angles and marked heights. The sides still use mean chords, and a curved wall changes the through lengths. The [snapshot spectrum](#look-through-the-lobe) omits travel time to the observer.
 
+### Periodic illumination at fixed opacity
+
+Suppose the stars brighten and dim together every 3,000 years. How much of this variation reaches the far end, and when does it peak? Freeze a gas snapshot and use [`echo.harmonic`](../rincewind/radhydro/echo.py). It needs no time steps. Here the only absorber is neutral hydrogen and the sky and gas emission stay constant.
+
+```python
+import numpy as np
+from examples.ionizing_cluster import cluster, pc
+from rincewind.geometry import Flared
+from rincewind.radhydro import echo
+
+w = cluster(geometry=Flared(50*pc, 250*pc, omega=np.pi), tube=16)
+state = w.initial(.001, 8000., ions=[1., 0.])
+p, net = w.inputs.chords, w.inputs.plasma
+k = (state.ions*net.weight) @ net.sigma / w.inputs.grid.volume[:, None]
+k = k[p.source.parent]                           # opacity in each radiation cell
+stars = .01*w.inputs.history[1][0, 2:]           # 1% of the launch rate in each band
+q = p.source.stars[:, None]*stars
+omega = 2*np.pi/(3000*31557600.)
+steady, _, _ = echo.harmonic(p, k, q, 0., 0.)
+light, incident, count = echo.harmonic(p, k, q, 0., omega)
+H = light.boundary[1].sum()/steady.boundary[1].sum()
+print(abs(H), -np.angle(H)/omega/31557600.)       # fraction retained, lag in years
+```
+
+On this grid, the variation at the far end is 99.7% as large as it would be with instantaneous transfer. Its peak lags by 718 years.
+
+Use a nonnegative, real opacity $k$ [cm⁻¹]. Supply emission amplitudes $q$ [photons/s] by radiation cell and band, sky amplitudes [photons/cm²/s/sr] by band, and angular frequency $\omega$ [rad/s]. Add `p.source.fraction[:, None]*gas_rate[p.source.parent]` to `q` for a specified variation of gas emission in photons/s per gas cell and band. For fixed spherical shells, use `rays.Chords`, the shell rates and opacities directly, and `light.escaped` for escape. The delay across an empty central cavity is included.
+
+Amplitudes may be complex. A variation $\mathrm{Re}(q e^{i\omega t})$ acquires a factor $e^{-i\omega s/c}$ over distance $s$. Replacing $k$ by $k+i\omega/c$ in the sweep integrates this delay exactly along each adopted chord, including for uniform emission within it. Absorption uses the real $k$. In each band, `(k*light.path).sum(0) + light.escaped + 1j*omega*count` equals `q.sum(0) + incident`. Here `count` is the amplitude of the photon inventory in flight.
+
+The phase gives a lag only up to whole periods and becomes unreliable near zero signal. It can differ from the mean travel time of a flash. Refine the angular grid and marks to check the chord approximation. This diagnostic omits evolving opacity, scattering, the response of the emitters to the light, and further delay to the observer.
+
 ## Can pressure steer the flow?
 
 An X-ray contour can curve more sharply than the gas could turn. As a check, let the outer radius be $a(z)=\sqrt{A(z)/\pi}$ and suppose each gas element travels at fixed $s/a$, where $s$ is its distance from the axis. Outside the injection region, take the density $\rho$ and axial velocity $u$ to be uniform across each disk. The transverse acceleration is then $(s/a)(a' D_t u + a''u^2)$, where $D_t u = \partial_t u + u\,\partial_z u$. With no transverse body force, the pressure required across the disk varies quadratically in $s$. Its minimum is

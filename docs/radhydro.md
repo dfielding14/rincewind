@@ -261,6 +261,8 @@ When a gas face moves, the solver first redistributes the stored photons over th
 
 A single count cannot resolve a short pulse within a long chord. Some light can arrive early and some late. In coarse cells a bright ionization front can even run ahead of the causal limit. Shorter steps alone do not fix this. For sharp events reduce shell width and set `max_step` [s] near a cell light-crossing time. If an opaque layer moves, uniform redistribution can also leak light into its shadow. Resolve the absorption length and compare arrival times and transmission across grids.
 
+For [periodic sources at fixed opacity](radhydro-tube.md#periodic-illumination-at-fixed-opacity), `echo.harmonic` gives the exact delay along the adopted mean chords of a sphere or lobe without time stepping.
+
 This option delays photons **within the gas**. When comparing rapidly variable emission with one exposure, separately account for the travel time **from each emitting parcel to the observer**. With $z$ increasing toward us, gas at depth $z$ appears at age $t_{\rm center}+z/c$ when the center appears at age $t_{\rm center}$. A snapshot intensity uses the same age everywhere.
 
 ### Can the chemistry keep up?
