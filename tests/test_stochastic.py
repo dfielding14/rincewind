@@ -12,6 +12,54 @@ from rincewind.radiation.atoms import EV, K_B
 
 
 class StochasticGrains(unittest.TestCase):
+
+    def test_charge_and_energy(self):
+        # Two states with asymmetric switching and different cooling times.
+        r = np.zeros((2, 2, 3))
+        h = np.array([0., 1., 2.]) * EV
+        r[0, 1, 1] = .8
+        r[1, 0, 2] = 1.2
+        weight = np.array([.6, .4])
+        G = np.array([[-.8, .8], [1.2, -1.2]])
+        C = np.diag([1., 2.])
+        # The continuous process has exact state-resolved energy moments.
+        first = np.linalg.solve(C - G.T, (r @ h).T @ weight)
+        second = np.linalg.solve(2*C - G.T, (r @ h**2).T @ weight + 2*(r @ h).T @ first)
+        errors = []
+        for n in (64, 256):
+            E = EV*np.expm1(np.linspace(0., np.log(41.), n))
+            L = E[:, None]*C.diagonal()
+            p = grain.joint_probability(E, L, h, r)
+            assert_allclose(p.sum(0), weight, rtol=1.e-12)
+            assert_allclose(E @ p, first, rtol=1.e-10)
+            errors.append(np.max(abs(E**2 @ p / second - 1.)))
+        self.assertLess(errors[1], .02)
+        self.assertLess(errors[1], errors[0]/3)
+
+        # Separate heat and charge events. The charge fractions and total
+        # power match, but the power emitted in each charge state changes.
+        r[0, 1, 0] = r[0, 0, 1] = r[0, 1, 1]
+        r[0, 1, 1] = 0.
+        q = grain.joint_probability(E, L, h, r)
+        assert_allclose(q.sum(0), weight)
+        assert_allclose((q*L).sum(), (p*L).sum())
+        self.assertGreater((q*L).sum(0)[0], 1.15*(p*L).sum(0)[0])
+
+    def test_charge_boundaries(self):
+        E = np.arange(5)*EV
+        L = E[:, None]*[1., 2.]
+        r = np.array([[[0.], [.1]], [[.2], [0.]]])
+        cold = grain.joint_probability(E, L, 0., r)
+        assert_allclose(cold[0], [2/3, 1/3])
+        assert_allclose(cold[1:], 0.)
+        with self.assertRaisesRegex(ValueError, "upper limit"):
+            grain.joint_probability(E, L, 6*EV, r)
+        with self.assertRaisesRegex(ValueError, "reach"):
+            grain.joint_probability(E, L, EV, r*0.)
+        r[0, 1] = 0.  # Only the first charge state is permanent.
+        p = grain.joint_probability(E, L, EV, r)
+        assert_allclose(p[0], [1., 0.])
+        assert_allclose(p[1:], 0.)
     def test_linear_cooling(self):
         # Exponentially decaying Poisson shots have a known Laplace transform.
         h = np.array([1., 3.23, 1., .17])*EV

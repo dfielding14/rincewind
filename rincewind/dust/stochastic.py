@@ -71,6 +71,64 @@ def probability(energy, cooling, deposit, rate, *, tolerance=1.e-8):
     return p
 
 
+def _stationary(rates, states):
+    """Eliminate levels from the top down using nonnegative transition rates."""
+    for k in range(len(rates) - 1, 0, -1):
+        # Cooling moves down at most one energy interval. Eliminate paths
+        # through k by routing their incoming rates to the remaining exits.
+        lower = max(0, (k // states - 1) * states)
+        exits = rates[lower:k, k]
+        loss = exits.sum()
+        if loss <= 0:
+            raise ValueError("All grain states must be able to reach state zero")
+        rates[k, k] = loss
+        rates[lower:k, :k] += np.outer(exits / loss, rates[k, :k])
+    p = np.ones(len(rates))
+    for k in range(1, len(p)):
+        p[k] = (rates[k, :k] @ p[:k]) / rates[k, k]
+        if p[k] > 1.e100:
+            p[:k+1] /= p[k]
+    return p / p.sum()
+
+
+def joint_probability(energy, cooling, deposit, rate, *, tolerance=1.e-8):
+    """Stationary probability [energy, state] when hits can change grain state.
+
+    Supply energy [erg] from zero and cooling[energy, state] [erg/s].
+    An event at rate[start, end, k] [s⁻¹] changes state and adds deposit[k]
+    [erg] to the current energy. Zero deposits allow changes without heat.
+    Every state needs a path to the first state via positive-rate events.
+    Use a few states and refine the energy grid to check colors.
+    Storage scales as the square of the number of energy and state pairs.
+    """
+    E, h = _vector(energy), _vector(deposit)
+    L, r = np.asarray(cooling, float), np.asarray(rate, float)
+    if (E.size < 2 or E[0] != 0 or np.any(np.diff(E) <= 0)
+            or L.ndim != 2 or L.shape[0] != E.size or not L.shape[1]
+            or not np.isfinite(L).all() or np.any(L[0] != 0) or np.any(L[1:] <= 0)):
+        raise ValueError("Need increasing energy and positive cooling above zero in each state")
+    m = L.shape[1]
+    if (r.shape != (m, m, h.size) or not np.isfinite(r).all()
+            or np.any(r < 0) or not 0 < tolerance < 1):
+        raise ValueError("Need nonnegative rates [start, end, deposit] and 0 < tolerance < 1")
+
+    moves = np.zeros((*L.shape, *L.shape))  # [destination, source] pairs
+    events = r.transpose(2, 1, 0)
+    for i in range(E.size):
+        if i:
+            moves[i-1, :, i, :] = np.diag(L[i] / (E[i] - E[i-1]))
+        hit = np.minimum(E[i] + h, E[-1])
+        j = np.maximum(1, np.searchsorted(E, hit))
+        weight = ((hit - E[j-1]) / (E[j] - E[j-1]))[:, None, None]
+        np.add.at(moves[:, :, i, :], j, events * weight)
+        np.add.at(moves[:, :, i, :], j-1, events * (1 - weight))
+    p = _stationary(moves.reshape(L.size, L.size), m).reshape(L.shape)
+    power = p.sum(0) @ r.sum(1) @ h
+    if not np.isclose((p*L).sum(), power, rtol=tolerance, atol=0):
+        raise ValueError("Grain energy grid loses heating power. Increase its upper limit")
+    return p
+
+
 def _occupation(temperature, quantum):
     """Mean number of harmonic oscillator quanta, including the cold limit."""
     with np.errstate(divide="ignore"):
