@@ -69,9 +69,14 @@ def halo_offsets(q, phi, face_phi):
 
 
 def inflow_fluxes(flux, lo, hi, outer, *, probes=None, sample=None):
-    # A rarefaction at a subsonic sink must not draw gas out of the excised region.
-    wall = jnp.array([0., lo[0, 2], 0.])
-    closed = flux[0, 0] > 0.
+    # Gas moving away from the sink sees a symmetric rarefaction. Roundoff
+    # in a nominally zero Riemann mass flux must not set the wall pressure.
+    rho, u, p = lo[0, :3]
+    mach = u/jnp.sqrt(GAMMA*p/rho)
+    rare = jnp.clip(1.-.5*(GAMMA-1)*mach, 0., 1.)**(2*GAMMA/(GAMMA-1))
+    wall = jnp.array([0., p*rare, 0.])
+    # For u <= 0 the sink can absorb gas but cannot supply it.
+    closed = (u > 0.) | (flux[0, 0] > 0.)
     flux = flux.at[0].set(jnp.where(closed, wall, flux[0]))
     # Prescribe inflow mass and entropy. The interior supplies the pressure.
     rho, speed, p = outer
