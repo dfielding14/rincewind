@@ -36,13 +36,15 @@ def rate(cold, hot, slip, pressure, cooling, exponent=1.):
     return jnp.where(supported, 2.*integral/jnp.where(drop > 0., drop, 1.)**2, 0.)
 
 
-def tabulated(h, density, loss, cold, hot, slip, exponent=1.):
+def tabulated(h, density, loss, cold, hot, slip, exponent=1., to_cloud=0.):
     """Inverse front time and fractions of its light at each enthalpy knot.
 
     Supply loss per volume, including any density dependence. Take
     density and weighted loss to be linear in h. Within each interval
     interpolate photon yields linearly in cumulative weighted loss.
-    The last axis of each table spans the cooling curve.
+    The last axis of each table spans the cooling curve. A fraction
+    to_cloud in [0, 1) of the incident heat crosses the cold edge.
+    Normalize photon yields to the energy actually radiated.
     """
     h, density, loss = jnp.broadcast_arrays(h, density, loss)
     a, b = h[..., :-1], h[..., 1:]
@@ -62,15 +64,19 @@ def tabulated(h, density, loss, cold, hot, slip, exponent=1.):
     width = jnp.maximum(0., jnp.minimum(b, high)-jnp.maximum(a, low))
     dI = jnp.where(good[..., None], width*((1.-middle)*left+middle*right), 0.)
     drop = jnp.where(good, hot-cold + .5*slip**2, 1.)
-    inv_time = 2.*dI.sum(-1)/drop**2
+    span = (1.-to_cloud)*(1.+to_cloud)
+    inv_time = (2.*dI.sum(-1)/drop**2)/span
 
-    # Light is proportional to Q = sqrt(I). Retain small contributions
-    # far from the wall by taking the difference of roots as a ratio.
-    end = jnp.sqrt(jnp.cumsum(dI, axis=-1))
+    # Heat flux squared increases by dI. Take small differences of
+    # roots as ratios, even if most heat reaches the cloud.
+    cumulative = jnp.cumsum(dI, axis=-1)
+    base = (to_cloud**2/span)*cumulative[..., -1:]
+    end = jnp.sqrt(cumulative+base)
     zero = jnp.zeros_like(end[..., :1])
-    start = jnp.concatenate((zero, end[..., :-1]), -1)
+    start = jnp.concatenate((jnp.sqrt(base), end[..., :-1]), -1)
     norm = jnp.where(end > 0., end+start, 1.)
-    light = dI/norm/jnp.where(end[..., -1:] > 0., end[..., -1:], 1.)
+    radiation = end[..., -1:]*(1.-to_cloud)
+    light = dI/norm/jnp.where(radiation > 0., radiation, 1.)
 
     def coordinate(x):
         full = jnp.where(left+right > 0., left+right, 1.)

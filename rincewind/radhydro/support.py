@@ -54,6 +54,9 @@ def _donors(cfg, s, stream, cell, path):
                    present=s.present[at], active=s.active[at],
                    slip=s.slip[at], temperature=s.temperature[at], sigma=s.sigma[at],
                    passive_hot=s.passive_hot[cell], passive_cold=s.passive_cold[at])
+    if cfg.layer_support:
+        s = s._replace(confining=s.confining[cell], cold_pressure=s.cold_pressure[at],
+                       cold_sigma=s.cold_sigma[at])
     return s, blend
 
 
@@ -62,6 +65,9 @@ def _cooling_curve(p, opt, s, stream, cell, path):
     """Extract the actual captured donors and their equilibrium loss curve."""
     cfg = opt.medium
     s, blend = _donors(cfg, s, stream, cell, path)
+    if cfg.layer_support:
+        # Compare to an isobaric parcel without the front's extra support.
+        opt = replace(opt, medium=replace(cfg, layer_support=0.))
     _, ok, total, last, E, rate, _, _, abundance = capture._mixture(p, opt, s, blend)
     upper = rate
     if cfg.capture_lines:
@@ -118,7 +124,8 @@ def _shear_curve(p, opt, s, stream, cell, path, composition):
     fixed = blend if composition is None else blend._replace(hot=composition)
     _, ok, _, cold, h, _, _, loss, z = capture._mixture(p, opt, s, fixed)
     grid = p.medium.capture
-    density = blend.pressure / capture.thermal(grid, opt.mode, h, z)
+    theta = capture.thermal(grid, opt.mode, h, z)
+    density = blend.pressure / capture.front_theta(cfg, s, blend, theta)
     hot, slip = capture.incident(p, opt, s, blend)
     return ok, cold, hot, slip, h, density, loss * density**2, grid.logT
 
