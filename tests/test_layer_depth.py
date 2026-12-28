@@ -48,6 +48,14 @@ class LayerDepthTest(unittest.TestCase):
                                      0., 1.-k, np.sqrt(2.*k), beta)
             np.testing.assert_allclose((1.-beta)*j, 1., rtol=1.e-12)
 
+        # With no shear the enthalpy cannot exceed the straight
+        # chord. Integrate the loss on that chord against 1-Y.
+        d = .99999
+        h = np.r_[0., np.linspace(d, 1., 3)]
+        beta = np.nextafter(1., 0.)
+        j = layer_depth.capacity(h, np.maximum(0., h-d), 0., 1., 0., beta)
+        self.assertLessEqual((1.-beta)*j, (1.-d)**3/3.)
+
     def test_branch_independent(self):
         h = np.geomspace(1., 100., 80)
         rho = 1./h

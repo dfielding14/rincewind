@@ -55,14 +55,17 @@ def _time(xp, a, b, left, right, increment, k, beta):
     v = xp.sqrt(xp.maximum(0., T[..., None]*right+hot))
     speed = xp.where(u+v > 0., u+v, 1.)
     passage = 2.*(b-a)/speed
-    G = passage.sum(axis=-1)
+    # Cooling confined to a short interval near the hot edge can
+    # make the tangent almost horizontal. Round its intercept up.
+    margin = 32.*xp.finfo(T.dtype).eps
+    G = passage.sum(axis=-1)+margin
     slope = left/xp.where(u > 0., u, 1.) + right/xp.where(v > 0., v, 1.)
     D = (T-bottom)*(passage*slope/speed).sum(axis=-1)
     usable = regular & (D+1. > G) & xp.all((b == a) | (u+v > 0.), axis=-1)
     ratio = D/xp.where(usable, D+1.-G, 1.)
     # Almost all the power can reach the cloud. The desired time then
     # approaches zero and the negative offset B can cancel the tangent.
-    refined = bottom+(T-bottom)*ratio**2 + 32.*xp.finfo(T.dtype).eps*(1.+T)
+    refined = bottom+(T-bottom)*ratio**2 + margin*(1.+T)
     return xp.where(usable, xp.maximum(turn, xp.minimum(Q, refined)), Q)
 
 
