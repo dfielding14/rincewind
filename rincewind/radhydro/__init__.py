@@ -21,6 +21,7 @@ from .shear_drive import ShearDrive
 from .entropy_drive import EntropyDrive
 from .windward import windward_bounds
 from .interface_cx import InterfaceCX
+from .beam import Beam
 from .pairing import Molecular
 from .families import FamilyBreakup
 from .electrons import Spitzer

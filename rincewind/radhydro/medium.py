@@ -19,6 +19,7 @@ from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
                interface_cx as cx, interior, matter, occupied, pairing, response, trapping)
+from . import beam as projectiles
 from .stress import WakeStress
 from .shear_drive import ShearDrive
 from .entropy_drive import EntropyDrive
@@ -71,6 +72,7 @@ class Medium:
     Use "separate" for independent stellar and wake response times.
     interface_cx returns diffuse oxygen through an atomic H skin, with
     sequential capture, reionization and radiation in the implicit solve.
+    beam adds mechanical stopping, momentum transfer and surface renewal.
     molecular evolves H₂ with implicit atomic charges and thermal energy.
     Dust factors scale the initial depletion separately in each source.
     grain_collisions evolves sticking and breakup within each cloud layer.
@@ -117,6 +119,7 @@ class Medium:
     cascade_delay: bool = field(default=False, kw_only=True)
     entropy_mixing: bool | str = field(default=False, kw_only=True)
     interface_cx: cx.InterfaceCX | None = field(default=None, kw_only=True)
+    beam: projectiles.Beam | None = field(default=None, kw_only=True)
     cloud_advection: str = field(default="upwind", kw_only=True)
     molecular: pairing.Molecular | None = field(default=None, kw_only=True)
     breakup: FamilyBreakup | None = field(default=None, kw_only=True)
@@ -402,6 +405,11 @@ class Components(NamedTuple):
     compression_bias: jax.Array | None = None  # wind work above adiabatic compression after heating [erg]
     separation_work: jax.Array | None = None  # cumulative increase in gravitational energy [erg]
     log_open: jax.Array | None = None  # log open-volume fraction for turbulent transport
+    beam_reserve: jax.Array | None = None  # wind assigned to ordinary drag [g/s]
+    beam_column: jax.Array | None = None   # all gas-phase H nuclei [cm⁻²]
+    beam_motion: jax.Array | None = None   # line speed and axial/transverse variances
+    beam_rate: jax.Array | None = None     # mechanical and ion transfers by stream
+    beam_total: jax.Array | None = None
 
 
 def record(medium, **values):
@@ -423,6 +431,21 @@ def setup(model, net, radius, g, curve):
         if model.grain_collisions.plasma and model.internal is not None:
             yield_table = model.grain_collisions.photo_yield*plasma_drag.table(grains)
     surface = None if model.interface_cx is None else cx.setup(model.interface_cx, net)
+    if model.beam is not None and (not isinstance(model.beam, projectiles.Beam) or surface is None):
+        raise ValueError("Use Beam with an InterfaceCX table")
+    if model.beam is not None:
+        if model.beam.streams is not None and max(model.beam.streams) >= len(model.clouds.classes()):
+            raise ValueError("Beam stream index exceeds the number of cloud classes")
+        if model.beam.surface_response and (model.response is None or len(model.layers) < 2):
+            raise ValueError("Surface response requires finite response and two or more layers")
+        if model.beam.renewal and (model.internal is None or len(model.layers) < 2):
+            raise ValueError("Surface renewal requires CloudTurbulence and two or more layers")
+        if model.beam.geometry != "sphere" and not isinstance(model.clouds.law, CloudTail):
+            raise ValueError("A beam on cloud tails needs a CloudTail law")
+        if model.beam.helium and not np.array_equal(net.element[:5], [0, 0, 1, 1, 1]):
+            raise ValueError("Helium stopping requires H followed by He")
+        if model.beam.helium and (net.members[:, 1].sum() != 3 or net.nuclei[1] <= 0.):
+            raise ValueError("Helium stopping requires a positive He abundance")
     if model.capture_dust and grains is None:
         raise ValueError("capture_dust needs a dust mixture")
     if model.scattering and grains is None:
@@ -555,6 +578,11 @@ def initial(p, model, U, populations, T, cloud, eddies):
                                cx_geometry=jnp.zeros((n, len(classes), 3)),
                                cx_rate=jnp.zeros((n, len(classes), width)),
                                cx_total=jnp.zeros(width))
+    if model.beam is not None:
+        shape = (n, len(classes))
+        extra = extra._replace(beam_reserve=jnp.zeros(shape), beam_column=jnp.zeros(shape),
+                               beam_motion=jnp.zeros((*shape, len(setup.interface_cx.groups), 3)),
+                               beam_rate=jnp.zeros((*shape, projectiles.WIDTH)), beam_total=jnp.zeros(projectiles.WIDTH))
     if model.clouds is not None and model.clouds.retained_mass:
         extra = extra._replace(retained_mass=C[..., 0])
     if model.breakup is not None:
@@ -660,6 +688,11 @@ def profile(p, model, g, s):
         speed, column, intercepted = jnp.moveaxis(s.medium.cx_geometry, -1, 0)
         fields.update(cx.budget(p.medium.interface_cx, s.medium.cx_rate),
                       cx_speed=speed, cx_column=column, cx_flux=intercepted, cx_growth=s.medium.cx_growth)
+    if s.medium.beam_rate is not None:
+        velocity, axial, transverse = jnp.moveaxis(s.medium.beam_motion, -1, 0)
+        fields.update(projectiles.budget(s.medium.beam_rate), beam_reserve=s.medium.beam_reserve,
+                      beam_column=s.medium.beam_column, cx_velocity=velocity,
+                      cx_axial_variance=axial, cx_perp_variance=transverse)
     if s.medium.retained_mass is not None:
         fields["cloud_retained_mass"] = s.medium.retained_mass
     if s.medium.opening is not None:
@@ -668,9 +701,9 @@ def profile(p, model, g, s):
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]
         fields['cloud_dispersion'] = jnp.sqrt((GAMMA-1.)*K/jnp.where(m > 0., m, 1.))
-        if model.internal.mixing:
+        if interior.active(model):
             speed = matter.streams(fields["cloud_dispersion"], model.layers)
-            rate = interior.rates(model.internal, model.layers, volume, radius, speed)
+            rate = interior.rates(model.internal, model.layers, volume, radius, speed, model.beam)
             fields["cloud_mixing_rate"] = rate*s.medium.cold[..., 0, None, None]
     if model.response is not None:
         heat = matter.layers(s.medium.cold[..., 5:], model.layers)[..., -1]
@@ -679,6 +712,8 @@ def profile(p, model, g, s):
         proxy = occupied.full(g, s.U, s.medium.cold, model.displacement, s.medium.cloud_V)
         ambient = buoyancy.pressure(g, proxy)
         fields["cloud_pressure_ratio"] = matter.flatten(pressure/ambient[:, None])
+        if model.beam is not None and model.beam.surface_response:
+            fields["beam_response_time"] = response.duration(model, a, s.medium, ambient)[..., -1].T
         if model.displacement:
             work = occupied.credit(g, s.medium.cold, s.medium.cloud_V)
             error = jnp.abs(work-ambient*volume.sum(-1)).sum(0)

@@ -40,7 +40,13 @@ def resolution(distance, length):
     return jnp.tanh(z)/jnp.where(z > 0., z, 1.)
 
 
-def rates(law, weights, volume, radius, dispersion):
+def active(model):
+    """Does any mechanism circulate material inside these clouds?"""
+    renewal = model.beam is not None and model.beam.renewal > 0.
+    return model.internal is not None and (model.internal.mixing > 0. or renewal)
+
+
+def rates(law, weights, volume, radius, dispersion, beam=None):
     """Mass exchanged each way per second per gram in the stream."""
     total = volume.sum(-1, keepdims=True)
     share = volume/jnp.where(total > 0., total, 1.)
@@ -57,7 +63,17 @@ def rates(law, weights, volume, radius, dispersion):
     flux *= 1.5*law.mixing/jnp.where(radius > 0., radius, 1.)[..., None]
     rate = jnp.minimum(flux[..., :-1], flux[..., 1:])*right[..., :-1]**2
     rate *= resolution(jnp.diff(center, axis=-1), length)
-    return connections(left, right, width, length, rate, sphere=flux)
+    rates = connections(left, right, width, length, rate, sphere=flux)
+    if beam is not None and beam.renewal:
+        # Shorter eddies can exchange gas across the outermost internal
+        # face. Each side supplies at most rho*sigma/sqrt(2*pi) per area.
+        current = jnp.asarray(weights)*dispersion/jnp.where(share > 0., share, 1.)
+        capacity = 3.*right[..., -2]**2*jnp.minimum(current[..., -2], current[..., -1])
+        capacity /= jnp.sqrt(2.*jnp.pi)*jnp.where(radius > 0., radius, 1.)
+        spare = jnp.maximum(0., capacity-rates[..., -1, :].sum(-1))
+        added = beam.renewal*spare*beam.active(len(radius))[:, None]
+        rates = rates.at[..., -2, -1].add(added).at[..., -1, -2].add(added)
+    return rates
 
 
 def fractions(rate, weights, dt):
@@ -96,7 +112,7 @@ def step(g, U, ions, extra, model, dt, *, predict=None):
         volume = (predict @ volume[..., None])[..., 0]
         motions = (predict @ motions[..., None])[..., 0]
     dispersion = jnp.sqrt((GAMMA-1.)*motions/jnp.where(mass > 0., mass, 1.))
-    rate = rates(model.internal, weights, volume, radius, dispersion)
+    rate = rates(model.internal, weights, volume, radius, dispersion, model.beam)
     F, moved = fractions(rate, weights, dt)
     mixed = F @ matter.layers(C[..., 5:], weights)
     new = C.at[..., 5:].set(mixed.reshape(C[..., 5:].shape))

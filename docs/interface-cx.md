@@ -6,6 +6,8 @@ An oxygen nucleus in the diffuse wind can pass through neutral gas, capture elec
 
 This optional model follows O⁸⁺, O⁷⁺ and O⁶⁺ through one atomic H column per encounter. The products are O VIII, O VII and O VI, respectively. The donors are in the outermost layer of each cloud stream. Each capture ionizes one H there. All oxygen stays in the diffuse gas. Advection, injection, depletion onto grains, condensation and other atomic reactions continue to change the available populations. [Charge exchange within a single phase](radhydro.md) uses the local densities of both partners and is a separate reaction.
 
+To follow momentum and energy exchange with the wind and let stopped ions enter the clouds, add [an ion beam](beam.md). Both models use the same capture table.
+
 ## Supply a capture table
 
 Use `Wind(mode="nei", medium=...)` with independent cloud streams, implicit chemistry and a plasma containing oxygen. Sectional populations and separate stripped streams are unsupported. The default `interface_cx=None` leaves this process off.
