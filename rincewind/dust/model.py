@@ -16,9 +16,17 @@ class GrainState(NamedTuple):
     number: jnp.ndarray   # grain count
 
 
+class AreaState(NamedTuple):
+    """Three independent additive moments of the population in each size bin."""
+
+    mass: jnp.ndarray     # g
+    number: jnp.ndarray   # grain count
+    area: jnp.ndarray     # projected area, π times the sum of squared radii [cm²]
+
+
 class GrainModel(NamedTuple):
     material: np.ndarray    # 0 graphite, 1 silicate
-    size: np.ndarray        # seed radii [cm]
+    size: np.ndarray        # seed radii or upper bin edges [cm]
     density: np.ndarray     # solid density [g/cm³]
     seed_weight: np.ndarray # share of available material condensed per cohort
     nuclei: np.ndarray      # [cohort, element] nuclei per gram of solid
@@ -35,18 +43,34 @@ class GrainModel(NamedTuple):
     ir_beta: float
     edges: np.ndarray | None = None  # fixed radius bins [cm] for mixed populations
     charging: tuple | None = None   # optional charge-selective graphite accretion
+    area_optics: np.ndarray | None = None  # positive fits for three-moment bins
+    seed_moments: tuple | None = None  # mean a² and a³ for a continuous seed law
+
+    @property
+    def state_type(self):
+        """Record type for the additive fields carried by this model."""
+        return GrainState if self.area_optics is None else AreaState
 
 
 def grains(model, mass, size=None):
     """Make grain counts from the solid mass [g] assigned to each cohort.
 
-    Use the seed radii unless size [cm] is supplied. Occupied cohorts
-    require positive radii. Seed from gas with seed() for depletion.
+    Use the seed distribution unless size [cm] is supplied. Occupied cohorts
+    require positive radii. When tracking area, keep each radius in its
+    bin (the last bin accepts larger grains). Use seed() for depletion.
     """
+    if model.seed_moments is not None and size is None:
+        square, cube = model.seed_moments
+        mass, cube = jnp.broadcast_arrays(mass, cube)
+        number = mass/((4.*jnp.pi/3.)*model.density*cube)
+        return AreaState(mass, number, jnp.pi*number*square)
     a = model.size if size is None else size
     a, mass, density = jnp.broadcast_arrays(a, mass, model.density)
     unit = (4.*jnp.pi/3.)*density*jnp.where(mass > 0., a, 1.)**3
-    return GrainState(mass, mass/unit)
+    number = mass/unit
+    if model.area_optics is not None:
+        return AreaState(mass, number, jnp.pi*number*a**2)
+    return GrainState(mass, number)
 
 
 def radius(model, state):
@@ -72,7 +96,22 @@ def _radii(sizes):
     return a, w/w.sum()
 
 
-def mixture(net, *, sizes=4, mixing=False, small_bins=0, depletion=(.3, .9),
+def _mrn(nodes, small_bins):
+    """Integrate dn/da ∝ a^-3.5 from 5 to 250 nm. Leave empty bins below 5 nm."""
+    small = np.linspace(0., 5.e-7, 1+max(1, small_bins))
+    edge = np.r_[small, np.sqrt(nodes[:-1]*nodes[1:]), 2.5e-5]
+
+    def integral(p):
+        return np.diff(np.maximum(edge, 5.e-7)**(p-2.5))/(p-2.5)
+
+    number, square, cube = (integral(p) for p in (0, 2, 3))
+    # Use a single radius if grains() is called with mass in an empty bin.
+    moments = tuple(np.divide(x, number, out=edge[1:]**p, where=number > 0.)
+                    for p, x in ((2, square), (3, cube)))
+    return edge[1:], cube/cube.sum(), moments
+
+
+def mixture(net, *, sizes=4, mixing=False, track_area=False, small_bins=0, depletion=(.3, .9),
             optics=None, pe=1., cooling=1., sputter=1., sticking=1.,
             ir_kappa=1.8, ir_beta=1.95, atomic_weight=None):
     """Make a dust model for a radhydro plasma with carbon or Mg, Fe, Si and O.
@@ -80,8 +119,10 @@ def mixture(net, *, sizes=4, mixing=False, small_bins=0, depletion=(.3, .9),
     Graphite and MgFeSiO₄ require every constituent in the network. An
     integer sizes samples an MRN law on 0.005–0.25 μm. A vector in cm
     specifies equal seed mass at each radius. Turn on mixing to resolve
-    the spread of radii during continuous injection. Use small_bins to
-    subdivide the interval below the smallest seed. Depletion gives the
+    the spread of radii during continuous injection. Set track_area=True
+    to transport projected area and integrate the MRN seed distribution
+    exactly. This adds at least one empty bin below 5 nm. Use small_bins
+    to subdivide the interval below the smallest seed. Depletion gives the
     fraction of the limiting element initially in solids for each material.
     See docs/dust.md for the controls and accuracy limits.
     """
@@ -101,11 +142,17 @@ def mixture(net, *, sizes=4, mixing=False, small_bins=0, depletion=(.3, .9),
         raise ValueError("Need positive atomic weights in units of the hydrogen mass")
 
     size, weight = _radii(sizes)
-    if small_bins:
-        if not (mixing and isinstance(small_bins, (int, np.integer)) and small_bins > 0):
-            raise ValueError("Extra size bins need mixing=True and a positive integer")
+    if small_bins and not (mixing and isinstance(small_bins, (int, np.integer)) and small_bins > 0):
+        raise ValueError("Extra size bins need mixing=True and a positive integer")
+    moments = None
+    if track_area and isinstance(sizes, (int, np.integer)):
+        size, weight, moments = _mrn(size, small_bins)
+        moments = tuple(np.tile(x, len(materials)) for x in moments)
+    elif small_bins:
         small = size[0]*np.arange(1, small_bins+1)/(small_bins+1)
         size, weight = np.r_[small, size], np.r_[np.zeros(small_bins), weight]
+    if track_area and (not mixing or size.size < 2):
+        raise ValueError("Tracking grain area requires mixing=True and at least two bins")
     material = np.repeat(materials, size.size)
     formula_unit = np.array([[f.get(k, 0) for k in z] for f in formula])[material]
     nuclei = formula_unit/(formula_unit @ atom)[:, None]
@@ -135,8 +182,12 @@ def mixture(net, *, sizes=4, mixing=False, small_bins=0, depletion=(.3, .9),
                 or any(not np.all(np.isfinite(v) & (v >= 0.)) for v in optics)
                 or np.any(qt > 2.*qs)):
             raise ValueError("Expected grain optics on [radius, material, photon group]")
-    return GrainModel(material, np.tile(size, len(materials)),
-                      np.array(DENSITY)[material], seed_weight, nuclei, atom,
-                      material+1, sputter, sticking, optics, photon, fuv,
-                      float(pe), float(cooling), float(ir_kappa), float(ir_beta),
-                      np.r_[0., size] if mixing else None)
+    model = GrainModel(material, np.tile(size, len(materials)),
+                       np.array(DENSITY)[material], seed_weight, nuclei, atom,
+                       material+1, sputter, sticking, optics, photon, fuv,
+                       float(pe), float(cooling), float(ir_kappa), float(ir_beta),
+                       np.r_[0., size] if mixing else None)
+    if track_area:
+        from .area_optics import fit
+        model = model._replace(area_optics=fit(model), seed_moments=moments)
+    return model

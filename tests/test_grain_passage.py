@@ -74,7 +74,7 @@ class Passages(unittest.TestCase):
             assert_allclose(q, -np.expm1(-t), rtol=1.e-13)
             assert_allclose(w@power, q, rtol=1.e-13)
 
-    def wind(self, enabled=True, weights=(.3, .7), law=None, sizes=None, speed=0.):
+    def wind(self, enabled=True, weights=(.3, .7), law=None, sizes=None, speed=0., track_area=False):
         n = plasma()
         impact, alpha = np.zeros_like(n.impact), np.zeros_like(n.alpha)
         impact[:, 0], alpha[:, 1] = 1.e-12, 1.e-12
@@ -86,7 +86,7 @@ class Passages(unittest.TestCase):
         law = law or MixingParcel(cooling_path=True, deterministic=True, residence=12.)
         sizes = sizes or Sizes([1.e33, 1.e34], [.3, .7])
         clouds = Clouds(0., 0., sizes, theta, law=law, f_cool=.15, f_mix=.015)
-        grains = dust.mixture(n, sizes=4, mixing=True)
+        grains = dust.mixture(n, sizes=4, mixing=True, track_area=track_area)
         m = Medium(clouds=clouds, cloud_ions=tuple(x), dust=grains, ambient_dust=.3,
                    layers=2, capture_dust=enabled, slip_heat=.8, interface_light="path")
         wind = Wind([0., 1.e18, 2.e18], 1.e18, n, medium=m, self_light=False)
@@ -309,6 +309,18 @@ class Passages(unittest.TestCase):
         full = replace(m, skin_heat=1.)
         kept = step(w.inputs, replace(w.options, medium=full), start, 1.e9)[0]
         assert_array_equal(w.transfers(kept)["dust_capture_eroded"], 0.)
+
+    def test_transport_and_erosion_of_grain_area(self):
+        w, start = self.wind(track_area=True)
+        m = replace(w.options.medium, implicit=True, exchange_depth=.25, skin_heat=.1)
+        state, _, _ = step(w.inputs, replace(w.options, medium=m), start, 1.e9)
+        q, t = w.phases(state), w.transfers(state)
+        self.assertTrue(np.all(t["dust_capture_eroded"] > 0.))
+        self.assertTrue(np.all(t["dust_received"] > 0.))
+        self.assertLess(q["grain_area"].sum(), w.phases(start)["grain_area"].sum())
+        assert_allclose(q["elements"]/q["mass"][..., None], 1., rtol=2.e-13)
+        assert_allclose(grain_budget.residual(w.inputs, state.medium)/t["dust_initial"],
+                        0., atol=2.e-13)
 
     def test_enriched_wind_and_dusty_skin(self):
         base, _ = self.wind(law=CloudTail(cooling_fraction=.98))

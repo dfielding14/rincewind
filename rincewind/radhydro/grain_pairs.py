@@ -19,7 +19,7 @@ def apply(p, opt, phases, extra, dt, flux=None):
     """Return unresolved products to neutral gas before depletion and ionization."""
     net, model = p.plasma, p.medium.grains
     law, weights = opt.medium.grain_collisions, opt.medium.layers
-    ions, grains = matter.unpack(net, phases.material[:, 1:])
+    ions, grains = matter.unpack(net, phases.material[:, 1:], model)
     x = matter.fractions(net, phases)
     ne, T = matter.thermal(net, phases, x)
     T = T[:, 1:]

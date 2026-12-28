@@ -21,7 +21,8 @@ def _solid(p, record):
 
 def layers(p, passive):
     """Solid content of one or more packed layer records, including enthalpy."""
-    width = len(p.plasma.weight) + 2*len(p.medium.grains.size) + 1
+    grains = p.medium.grains
+    width = len(p.plasma.weight) + len(grains.state_type._fields)*len(grains.size) + 1
     rows = passive.reshape(*passive.shape[:-1], passive.shape[-1]//width, width)
     return _materials(p, _solid(p, rows).sum(-2))
 

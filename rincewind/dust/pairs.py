@@ -231,6 +231,8 @@ def collide(model, state, dt, volume, T, *, sigma=None, stokes=None, law=Collisi
     """
     if model.edges is None:
         raise ValueError("Grain collisions require dust.mixture(..., mixing=True)")
+    if model.area_optics is not None:
+        raise ValueError("Grain collisions cannot yet transport grain area")
     if (sigma is None) != (stokes is None):
         raise ValueError("Supply both sigma and stokes for turbulent collisions")
     shape = state.mass.shape[:-1]

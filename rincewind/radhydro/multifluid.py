@@ -27,7 +27,7 @@ def _carriers(p, model, g, material, mass, flow, dt):
         return jnp.concatenate((row, matter.elements(net, grains, row)), axis=-1)
 
     def normalize(face, center):
-        ions, grains_here = matter.unpack(net, face[:, :width])
+        ions, grains_here = matter.unpack(net, face[:, :width], grains)
         total = ions @ net.members
         available = 1.
         if p.enrichment is not None:
@@ -35,6 +35,14 @@ def _carriers(p, model, g, material, mass, flow, dt):
             available = target/(target @ composition.mass_fractions(net))[:, None]
         if grains is not None:
             available -= dust.solid(grains, net, grains_here)
+            if grains.area_optics is not None:
+                # Reconstruct each bin's mass. Keep its grain sizes fixed
+                # inside the donor so the arriving and remaining moments
+                # both represent nonnegative distributions.
+                _, donor = matter.unpack(net, center[:, :width], grains)
+                share = grains_here.mass/jnp.where(donor.mass > 0., donor.mass, 1.)
+                pair = jnp.concatenate((share*donor.number, share*donor.area), axis=-1)
+                face = face.at[:, ni+len(grains.size):width].set(pair)
         valid = jnp.all((available >= 0.) & ((total > 0.) | (available == 0.)), axis=1)
         factor = available/jnp.where(total > 0., total, 1.)
         face = face.at[:, :ni].set(ions*factor[:, net.element])

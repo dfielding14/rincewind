@@ -175,7 +175,7 @@ def sputter(p, opt, donors, sampled, cycled, after, shift):
     # The last layer field holds gas enthalpy. Preserve it. Only change
     # the grain sizes and place the sputtered nuclei in neutral stages.
     ni = len(net.weight)
-    x, grains = matter.unpack(net, matter.layers(before, cfg.layers)[..., :-1])
+    x, grains = matter.unpack(net, matter.layers(before, cfg.layers)[..., :-1], m)
     atoms, solids = dust.erode(m, net, jnp.zeros_like(x), grains, shift[..., None, :])
     resident = matter.layers(untouched, cfg.layers)[..., ni:-1]
     pool = (0, 1) if paths else 0

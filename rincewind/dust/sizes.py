@@ -24,6 +24,10 @@ def _distribution(lo, hi, mean):
 
 def moments(model, grains):
     """First three moments of the number distribution in each cohort [cm^p]."""
+    if model.area_optics is not None:
+        from .grain_area import first
+        factor = jnp.pi*jnp.where(grains.number > 0., grains.number, 1.)
+        return first(model, grains), grains.area/factor, .75*grains.mass/(model.density*factor)
     if model.edges is None:
         a = radius(model, grains)
         return a, a**2, a**3
@@ -40,6 +44,9 @@ def moments(model, grains):
 
 def surface(model, grains):
     """Return area-weighted radius [cm] and projected area [cm²] per cohort."""
+    if model.area_optics is not None:
+        area = jnp.where(grains.mass > 0., grains.area, 0.)
+        return .75*grains.mass/(model.density*jnp.where(area > 0., area, 1.)), area
     if model.edges is None:
         a = radius(model, grains)
         return a, jnp.pi*grains.number*a**2
@@ -57,6 +64,9 @@ def translate(model, grains, shift):
     boundaries. Remove grains reaching zero. Integrate number and volume
     exactly over all donor/receiver overlaps, even for a large shift.
     """
+    if model.area_optics is not None:
+        from .grain_area import translate as shift_area
+        return shift_area(model, grains, shift)
     lo, hi = model.edges[:-1], model.edges[1:]
     k = len(hi)
 

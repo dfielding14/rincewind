@@ -191,39 +191,49 @@ def default_optics(photon, *, size=None, density=DENSITY):
     return Optics(size, *(q*area))
 
 
-def cohort_opacities(model, grains, groups=None):
-    """Return areas [..., cohort, group] at the current grain radii and masses.
-
-    Optionally select a vector of photon group indices. Interpolate each
-    mass opacity linearly in log radius. Below the grid use the small-sphere
-    powers of radius. Above it hold mass opacity fixed.
-    """
-    from .sizes import surface
-
-    table = model.optics
-    a, _ = surface(model, grains)
-    grid = jnp.asarray(table.size)
-    k = jnp.asarray(model.material)
+def _sample(table, species, a, mass, groups=None, xp=jnp):
+    """Sample mass opacity in log radius, both at setup and during evolution."""
+    grid = xp.asarray(table.size)
+    k = xp.asarray(species)
     if grid.size > 1:
-        hi = jnp.clip(jnp.searchsorted(grid, a), 1, grid.size-1)
+        hi = xp.clip(xp.searchsorted(grid, a), 1, grid.size-1)
         lo = hi-1
-        x = jnp.log(jnp.clip(a, grid[0], grid[-1])/grid[lo])
-        t = (x/jnp.log(grid[hi]/grid[lo]))[..., None]
+        x = xp.log(xp.clip(a, grid[0], grid[-1])/grid[lo])
+        t = (x/xp.log(grid[hi]/grid[lo]))[..., None]
 
     def at(values):
-        v = jnp.asarray(values)
+        v = xp.asarray(values)
         if groups is not None:
             v = v[..., groups]
         if grid.size == 1:
             return v[0, k]
         return (1-t)*v[lo, k] + t*v[hi, k]
 
-    mass = jnp.where(a > 0., grains.mass, 0.)[..., None]
-    scatter = mass*jnp.minimum(a/grid[0], 1.)[..., None]**3
+    mass = xp.where(a > 0., mass, 0.)[..., None]
+    scatter = mass*xp.minimum(a/grid[0], 1.)[..., None]**3
     return CrossSections(mass*at(table.absorption), scatter*at(table.scattering),
                          scatter*at(table.transport))
 
 
+def cohort_opacities(model, grains, groups=None):
+    """Return areas [..., cohort, group] at the current grain radii and masses.
+
+    Optionally select a vector of photon group indices. By default,
+    interpolate mass opacity linearly in log radius. The area model
+    integrates a positive fit over all radii in each bin.
+    """
+    from .sizes import surface
+
+    if model.area_optics is not None:
+        from .area_optics import opacities
+        return opacities(model, grains, groups, cohort=True)
+    a, _ = surface(model, grains)
+    return _sample(model.optics, model.material, a, grains.mass, groups)
+
+
 def opacities(model, grains):
     """Return areas [..., group] summed over all cohorts."""
+    if model.area_optics is not None:
+        from .area_optics import opacities as areas
+        return areas(model, grains)
     return CrossSections(*(v.sum(axis=-2) for v in cohort_opacities(model, grains)))
