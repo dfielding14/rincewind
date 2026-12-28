@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from .. import bands, cascade, cold_flow, dust, flux_memory
 from ..clouds import pack_moments, split_moments
 from ..physics import GAMMA
-from . import (buoyancy, composition, gas, grain_budget, interface, internal,
+from . import (buoyancy, composition, entropy_mixing, gas, grain_budget, interface, internal,
                matter, medium, occupied, response, stress)
 
 
@@ -98,6 +98,10 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     mid, u, flow, flow2, *wake = stages
     source = .5*dt*power*model.fraction
     before = extra.KL+cascade.inject(g.source*source, model.length, separate=model.separate_wakes)
+    entropy = extra.J.shape[1] == 1
+    if entropy:
+        J = entropy_mixing.dilute(extra.J, extra.KL, before)
+        J = flux_memory.passive(J, U[:, 0], u[:, 0], dt*flow, dt*flow2)
     f = extra.stages
     if wake:
         kl, axial, export = wake[:3]
@@ -116,7 +120,10 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         if b:
             f = b[0]
         work, export = .5*(w1+w2), .5*(e1[0]+e2[0])
+    advected = kl
     kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
+    if entropy:
+        J = entropy_mixing.dilute(J, advected, kl)
     if f is not None:
         f = bands.deposit(f, kl, mid.source*source, 0)
     fraction = jnp.where((g.source+mid.source)*power > 0., model.fraction, 0.)
@@ -127,7 +134,11 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     else:
         kl, limited = cascade.pressure_limit((g, U, extra.KL), (h, new, kl), fraction)
     before = kl
-    if model.flux_memory:
+    mixing_work = 0.
+    if entropy:
+        new, kl, J, _, mixing_work, heat = entropy_mixing.step(model, h, new, kl, J, dt)
+        extra = extra._replace(J=J)
+    elif model.flux_memory:
         added = .5*dt*mass*(g.source+mid.source)
         J = flux_memory.advect(extra.J, U[:, 0], u[:, 0], dt*flow, dt*flow2, added)
         J = flux_memory.pressure_limit(J, kl, limited)
@@ -140,10 +151,10 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
     if f is not None:
         f = jnp.where(before[:, ::2, None] > 0., f, 0.)
         extra = extra._replace(KL=before, stages=f)
-        if model.mixing:
+        if model.mixing and not entropy:
             extra = _carry_stages(model, extra, moved)
     extra = medium.record(extra, dissipated=heat, stellar_K=2*source, eddy_limited=limited,
-                          eddy_work=work, eddy_export=export)
+                          eddy_work=work+mixing_work, eddy_export=export, entropy_work=mixing_work)
     return new, extra._replace(KL=kl, axial=axial)
 
 

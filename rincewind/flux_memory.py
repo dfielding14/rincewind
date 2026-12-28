@@ -219,8 +219,8 @@ def step(model, g, U, KL, J, dt, allowed=None, *, axial=None):
     return U, KL, J, H, first+last
 
 
-def advect(J, mass, stage_mass, F, G, added):
-    """Move J with the two integrated ALE mass transfers. Inflow has zero flux."""
+def passive(J, mass, stage_mass, F, G):
+    """Carry signed inventories with two ALE mass transfers. Inflow adds none."""
     def stage(z, m, moved):
         y = _pad(z/m[:, None])
         donor = jnp.where(moved[:, None] >= 0., y[:-1], y[1:])
@@ -228,8 +228,13 @@ def advect(J, mass, stage_mass, F, G, added):
 
     pred = stage(J, mass, F)
     final = stage(pred, stage_mass, G)
+    return .5*(J+final)
+
+
+def advect(J, mass, stage_mass, F, G, added):
+    """Advect the energy and length fluxes and dilute them on injection."""
     # Injected mass increases density without compressing the old eddies.
-    return .5*(J+final)*_compression(mass/(mass+added), J.shape[1])
+    return passive(J, mass, stage_mass, F, G)*_compression(mass/(mass+added), J.shape[1])
 
 
 def exchange(J, mass, final, grow, loss):

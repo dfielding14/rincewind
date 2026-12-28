@@ -10,7 +10,7 @@ import numpy as np
 from .. import bands, cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
-from . import (charge, composition, gas, grain_budget, material, matter,
+from . import (charge, composition, entropy_mixing, gas, grain_budget, material, matter,
                interface_cx, medium as components, occupied, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
@@ -320,6 +320,7 @@ class Wind:
         indexed by shell, source and stage. Only the last rate heats the gas.
         Flux memory adds instantaneous signed face powers and caps [erg/s],
         a per-cell flux ratio and a flag for clipping at the current state.
+        Entropy mixing also gives entropy_work_rate [erg/s] received by the eddies.
         """
         net, g = self.inputs.plasma, self.grid(state)
         U = state.U
@@ -349,8 +350,11 @@ class Wind:
                     other["pressure_"+direction] = p+rho*variance
             if state.medium.J.shape[1]:
                 model = self.options.medium.turbulence
-                other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J,
-                                                axial=state.medium.axial))
+                if self.options.medium.entropy_mixing:
+                    other.update(entropy_mixing.powers(model, g, U, KL, state.medium.J))
+                else:
+                    other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J,
+                                                    axial=state.medium.axial))
         variable = state.medium is not None or self.inputs.enrichment is not None
         ne, T = charge.thermal(net, rho, p, x, depleted=variable)
         nH = composition.hydrogen(self.inputs, rho, x)
@@ -393,10 +397,12 @@ class Wind:
         columns for graphite and silicate. See docs/dust.md.
         Optional interface_cx counts are in events and photons,
         integrated over all shells and streams.
+        Entropy mixing reports entropy_work [erg] as a signed part of eddy_work.
         """
         if state.medium is None:
             return {}
-        result = dict(zip(components.accounts(state.medium.cloud_K), np.asarray(state.medium.totals)))
+        names = components.accounts(state.medium.cloud_K, self.options.medium.entropy_mixing)
+        result = dict(zip(names, np.asarray(state.medium.totals)))
         if state.medium.viscous_heat is not None:
             result["viscous_heat"] = np.asarray(state.medium.viscous_heat)
         if state.medium.stripped is not None:

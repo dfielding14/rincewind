@@ -150,6 +150,8 @@ Rarefactions can leave excessive $K$ when the reconstructed flows of total energ
 
 ### Optional radial transport
 
+In the cgs wind, `Medium(entropy_mixing=True, turbulence=...)` selects [entropy transport and buoyancy work](entropy-mixing.md). It evolves one signed enthalpy flux and leaves the eddy energies and lengths local. The following diffusion law remains the default.
+
 Setting `mixing>0` allows exchange of specific quantities $y=(e,k,kL)$ across each interior face. Its nominal diffusivity is $C_{\rm mix}\min(u_l,u_r)(L_l+L_r)/2$, with a distance-weighted harmonic density. The magnitude of the integrated transfer of each component during a step is bounded by
 
 $$
