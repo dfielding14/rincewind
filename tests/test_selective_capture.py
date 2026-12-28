@@ -14,11 +14,12 @@ from dust_inputs import plasma
 from examples.capture_lobe import lines, lobe
 from examples.selective_capture import accrete, exact
 from rincewind import dust, radhydro as rh
+from rincewind.cloud_laws import CloudTail
 from rincewind.cloud_moments import CloudEnsemble
 from rincewind.cloud_sources import CP, exchange_cells
 from rincewind.clouds import Clouds, Exchange, Sizes
 from rincewind.cold_flow import velocity
-from rincewind.radhydro import capture, interface
+from rincewind.radhydro import capture, grain_budget, interface
 from rincewind.radiation.atoms import K_B
 
 
@@ -43,8 +44,7 @@ class CaptureTests(unittest.TestCase):
                 rh.SelectiveCapture(a, var)
         with self.assertRaisesRegex(ValueError, "velocity bins"):
             rh.Medium(selective_capture=self.rule)
-        for cfg in (dict(layers=2), dict(response=1./3.), dict(internal=rh.CloudTurbulence()),
-                    dict(capture_dust=True)):
+        for cfg in (dict(layers=2), dict(response=1./3.), dict(internal=rh.CloudTurbulence())):
             with self.assertRaisesRegex(ValueError, "one dilute layer"):
                 rh.Medium(clouds=self.model, selective_capture=self.rule, **cfg)
         with self.assertRaisesRegex(ValueError, "cooling path"):
@@ -147,6 +147,68 @@ class CaptureTests(unittest.TestCase):
         for key in ("dust_mass", "grain_count"):
             initial = before[key][:, 1]/before["mass"][:, 1, None]
             assert_allclose(q[key][:, 1:], extra.retained_mass.T[..., None]*initial[:, None])
+
+    def test_grain_passage_in_the_receiving_clouds(self):
+        net = plasma()
+        net = net._replace(impact=net.impact.copy(), alpha=net.alpha.copy())
+        net.impact[:, 0], net.alpha[:, 1] = 1.e-12, 1.e-12
+        net.power[:] = 1.e-22
+        net.bands[..., 0] = .3*net.power/net.photon[0]
+        ions = (net.electrons == 0.).astype(float)
+        ions[:2] = .5
+        sizes = Sizes([1.e33], [1.]).resolve_velocity([1.e7])
+        clouds = Clouds(0., 0., sizes, 1.e12, law=CloudTail(cooling_fraction=.98),
+                        population="sectional", f_cool=.15, f_mix=.015)
+        model = rh.Medium(clouds=clouds, cloud_ions=tuple(ions), slip_heat=.8, interface_light="path",
+                          dust=dust.mixture(net, sizes=2), ambient_dust=.3, capture_dust=True,
+                          selective_capture=rh.SelectiveCapture(.5))
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model)
+        step = jax.jit(interface.exchange, static_argnames="opt")
+
+        def solve(s, dt, opt=w.options):
+            u, i, extra, light, error, _ = step(w.inputs, opt, w.grid(s), s.U, s.ions, s.medium, 0., dt)
+            self.assertLess(error, 1.)
+            now = s._replace(U=u, ions=i, medium=extra)
+            q, t = w.phases(now), w.transfers(now)
+            self.assertGreater(t["capture_spread"], 0.)
+            self.assertTrue(np.all(t["dust_capture_eroded"]>0.))
+            assert_allclose(q["elements"], np.broadcast_to(q["mass"][..., None], q["elements"].shape),
+                            rtol=2.e-13)
+            assert_allclose(grain_budget.residual(w.inputs, extra)/t["dust_initial"], 0., atol=2.e-13)
+            assert_allclose((extra.interface @ net.photon).sum()*dt, .3*light, rtol=1.e-13)
+            return q, t
+
+        seed = rh.CloudSeed([[1.e-22], [0.]], [[0.], [2.e7]], 1.e4)
+        s = w.initial(100., 1.e7, 6.e7, ions=ions, clouds=seed)
+        old = w.phases(s)
+        resident = old["dust_mass"][:, 1].sum()/old["mass"][:, 1].sum()
+        # As dt -> 0, each successful event delivers one gram of wind
+        # to one gram of cloud. The reference path requests more cold
+        # material than this. The paired cap exposes just one gram.
+        ratios = []
+        for dt in (1.e10, 5.e9, 2.5e9):
+            q, t = solve(s, dt)
+            ratios.append(t["dust_capture_processed"][1].sum()/(resident*t["growth"]))
+        assert_allclose(ratios[-1], 1., rtol=.01)
+        assert_allclose(np.diff(ratios)[1]/np.diff(ratios)[0], .5, atol=.05)
+        hot = t["dust_received"][1].sum()/t["growth"]
+        R = q["cloud_retained_mass"].T
+        expected = resident*R + hot*(q["mass"][:, 1:]-R)
+        erosion = expected-q["dust_mass"][:, 1:].sum(-1)
+        self.assertGreater(erosion[:, 1].sum(), .99*erosion.sum())
+        assert_allclose(erosion.sum(), t["dust_capture_eroded"].sum(), rtol=1.e-9)
+
+        inferred = replace(w.options.medium, selective_capture=rh.SelectiveCapture.cooling(8))
+        _, t = solve(s, 1.e9, replace(w.options, medium=inferred))
+        self.assertEqual(t["capture_unsampled"], 0.)
+
+        # The fast stream dissolves and immediately receives a new
+        # cohort from the slow stream. Its own ash returns to the gas.
+        s = w.initial(100., 1.e7, 6.e7, ions=ions, clouds=replace(seed, density=1.e-22))
+        c = s.medium.cold.at[1, :, 4].multiply(110.)
+        q, t = solve(s._replace(medium=s.medium._replace(cold=c)), 1.e9)
+        self.assertGreater(t["dissolved"], 0.)
+        self.assertTrue(np.all(q["mass"]>0.))
 
     def test_no_supported_paths_and_vanishing_slip(self):
         rule = partial(rh.SelectiveCapture.cooling(), window=lambda s, gain: (0., 0.))

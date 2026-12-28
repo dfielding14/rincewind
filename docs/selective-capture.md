@@ -108,10 +108,26 @@ Let $v'$ be the shared final speed and $u_*$ the hot donor speed. Put $d=(u_*-v'
 
 Each cohort inherits the specific thermal enthalpy and shape of its parent. Sort by individual mass and speed, combine extensive inventories, restore the spherical area floor and calculate shielding for the resulting populations. Pressure, radiation and drag act on the new bins. The two nodes represent whole clouds with different growth histories. Describing different parts of a single cloud this way is an additional physical assumption.
 
+## Which grains are exposed?
+
+For a dusty wind with one uniform cloud layer, add `capture_dust=True` to process grains during the [cooling passage](grain-passage.md). Each cohort carries its own ions and grains. Use the **parent** stream's reference trajectory for both cohorts, after deducting the energy placed in their relative motion. This assigns one exposure history even if the two cohorts acquire very different amounts of wind.
+
+First compute the sample $S$ of hot material allowed by the cooling time and the available hot and cold masses of the parent. The trajectory calls for $D$ grams of resident material per gram of new gas. For a cohort with $H_i$ incoming and $C_i$ resident grams, expose
+
+$$
+S_i=\min\left(S\frac{H_i}{\sum_j H_j},\frac{C_i}{D}\right)
+$$
+
+grams of its hot donor and $D S_i$ grams of its cold donor. Omit the second bound if $D=0$. The surviving solids and released neutral atoms join **that cohort** before sorting. A virgin cloud is left alone. A stream that dissolves returns its processed inventory to the diffuse gas.
+
+Why apply the cooling clock before splitting? As the step shrinks, fewer clouds receive a large impulse. Both their acquired and resident masses can scale with the step. Applying a second duration limit to that shrinking group would make the processed mass per unit time tend to zero.
+
+Try the [receiving-cloud test](../tests/test_selective_capture.py) with $X=1/2$ and $D>1$. In a short step, repeated encounters are rare. One gram of new wind meets one gram of old gas. If the cooling clock allows the full gain, the pair limit exposes one resident gram and $1/D$ hot grams per gram gained. In the test, steps of $10^{10}$, $5\times10^9$ and $2.5\times10^9$ s expose 0.99979, 0.99989 and 0.99995 resident grams per gram gained. The faster cohort accounts for over 99.99% of the eroded mass in the last step. With a broad distribution of encounter sizes, three moments need not resolve every cap on processing. Check the feed ratio and the distribution of grain loss across velocities.
+
 ## Check numerical losses
 
 - `wind.transfers(state)["capture_spread"]` measures the cumulative kinetic energy resolved at capture, before bin averaging. It is already included in cloud motion.
 - Report `projection_loss` and `stream_loss`. Binning and radial transport can erase the entire effect. These numerical losses do not emit photons or drive turbulence.
 - Refine around the speeds of the products and check individual ion columns and widths. Where unrelated streams intersect, their projection loss can exceed the entire energy supplied by uneven capture. Keep the minimum mass pivot fixed when varying mass bins.
 
-Use one uniform, thermally supported layer with [sectional velocity bins](velocity-bins.md). Diffuse eddies, stars, ions, ordinary grain transport and binary events are available. Internal cloud turbulence, finite pressure response, displacement, detached streams, grain erosion during passage and deferred heating are excluded. Each bin holds one composition and one mean velocity. The two-node approximation cannot predict arbitrary line shapes or preserve a distribution of optical depths within a bin.
+Use one uniform, thermally supported layer with [sectional velocity bins](velocity-bins.md). Diffuse eddies, stars, ions, grains and binary events are available. Internal cloud turbulence, finite pressure response, displacement, detached streams and deferred heating are excluded. Each bin holds one composition and one mean velocity. The two-node approximation cannot predict arbitrary line shapes or preserve a distribution of optical depths within a bin.

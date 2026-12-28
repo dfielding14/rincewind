@@ -483,7 +483,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         ac = mass+jnp.sqrt(safe)*jnp.sqrt(jnp.maximum(mass, 0.))
         received = G*(ac/jnp.where(ac+L > 0., ac+L, 1.))
         donors = received, mass-received, hot_donor, c, 0.
-    if erode is not None:
+    if erode is not None and selective is None:
         received, remaining, incoming, resident, core = donors
         new, passage, fraction = erode(mid, received, remaining, cost, incoming, resident,
                                        C[..., 5:], duration=dt*used, hot_mass=hm,
@@ -499,14 +499,41 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     tiny = .25*jnp.finfo(Mh.dtype).eps*Mh
     destroyed |= (C[..., 4] == 0.) & (C[..., 0] >= 0.) & (C[..., 0] < tiny)
     remnant = jnp.where(destroyed[..., None], C, 0.)
+    zero = jnp.zeros_like(Mh)
+    surface = _surface(model, s.shape-1., mid, C-remnant, dt*used, G, L)
+    ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
+                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial,
+                    passage=passage)
+    if cell is not None and km is not None:
+        ledger = ledger._replace(eddy_enthalpy=loss)
+    if original is not None:
+        if selective is None:
+            kept = _retained_mass(original, Mc, G, L, (C-remnant)[..., 0])
+            ledger = ledger._replace(retained_mass=kept)
+        peak = jnp.where(jnp.all(jnp.isfinite(s.retained)), peak, jnp.inf)
+    cold = C-remnant
+    if selective is not None:
+        _, donor, _ = _transfer(Mh, safe, G, L)(zh, zc, 0.)
+        old = jnp.concatenate((zc[..., None], c[..., :-1]), axis=-1)
+        material = jnp.column_stack((donor, hot_donor[:, :-1]))
+        cold = cold.at[..., -1].set(cold[..., 0]*hc)
+
+        def process(incoming, resident, records, spread):
+            paid = cost-spread/jnp.where(G>0., G, 1.)
+            return erode(mid, incoming, resident, paid, hot_donor, c, records,
+                         duration=dt*used, hot_mass=hm, slip=hstar-cstar, protected=0.)
+
+        cold, ledger, fraction = selective(mid, model, received, cold, old, material, s.retained,
+                                           ledger, process=None if erode is None else process)
+        peak = jnp.maximum(peak, jnp.max(fraction))
+        remnant = ledger.remnant
+
     returned = remnant[..., 5:]
     if skin is not None:
         returned = cloud_skin.diffuse(cloud_skin.records(returned, skin).sum(-2), skin)
     hot += jnp.concatenate((remnant[..., :4], returned), axis=-1)
     if C.ndim == 3:
         hot = hot.sum(0)
-    zero = jnp.zeros_like(Mh)
-    surface = _surface(model, s.shape-1., mid, C-remnant, dt*used, G, L)
     work = retained = None
     if K is not None:
         retained = cloud_internal.retained(K, Mc, G, L, skin)
@@ -519,28 +546,12 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         kept = jnp.where(destroyed[..., None], 0., kept)
         hot = hot.at[:, 2].add((volume_credit-kept).sum((0, 2)))
         volume_credit = kept
-    ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
-                    _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial,
-                    work=work, cloud_K=retained, volume_credit=volume_credit, passage=passage)
-    if cell is not None and km is not None:
-        ledger = ledger._replace(eddy_enthalpy=loss)
-    if original is not None:
-        if selective is None:
-            kept = _retained_mass(original, Mc, G, L, (C-remnant)[..., 0])
-            ledger = ledger._replace(retained_mass=kept)
-        peak = jnp.where(jnp.all(jnp.isfinite(s.retained)), peak, jnp.inf)
+    ledger = ledger._replace(hot=hot, work=work, cloud_K=retained, volume_credit=volume_credit)
     if track is not None:
         shed = L[..., None]*track(cold_donor) + track(returned)
         captured = G[..., None]*track(hot_donor)
         axes = tuple(range(G.ndim))
         ledger = ledger._replace(received=jnp.stack((shed.sum(axes), captured.sum(axes))))
-    cold = C-remnant
-    if selective is not None:
-        _, donor, _ = _transfer(Mh, safe, G, L)(zh, zc, 0.)
-        old = jnp.concatenate((zc[..., None], c[..., :-1]), axis=-1)
-        material = jnp.column_stack((donor, hot_donor[:, :-1]))
-        cold = cold.at[..., -1].set(cold[..., 0]*hc)
-        cold, ledger = selective(mid, model, received, cold, old, material, s.retained, ledger)
     if stir is not None:
         ledger = ledger._replace(stirring=stir(mid, ledger))
     if emit is not None:
@@ -662,6 +673,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     Limits supply duration, diffuse mass, slip and any protected interior.
     Cost is the energy removed per captured hot mass. The callback
     returns the passive record, grain budgets and mass fraction cycled.
+    With selective capture, supplied, remaining and after each have a
+    leading cohort axis. Cost excludes kinetic energy kept by the cohorts.
     Donor entries refer to the streams present during exchange, which
     can change bins or merge during the last population half step.
     Set binary=False to settle donor sources before advancing sectional
@@ -698,8 +711,7 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     if selective is not None:
         if (binary or not model.sectional or model.mass.velocity_edges is None or
                 skin is not None or cloud_K is not None or volume_credit is not None or
-                cell_volume is not None or temperature is None or stir is not None or
-                erode is not None or U.shape[-1] < 5):
+                cell_volume is not None or temperature is None or stir is not None or U.shape[-1] < 5):
             raise ValueError("Selective capture needs uniform radiating velocity bins and binary=False")
         geom["selective"] = selective
     if erode is not None:
