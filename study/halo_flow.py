@@ -1,0 +1,178 @@
+"""Matched, source-free halo inflows. Run python -m study.halo_flow --help."""
+
+import argparse
+from dataclasses import replace
+from pathlib import Path
+
+import jax
+import numpy as np
+from scipy.special import erf
+
+from rincewind import radhydro
+from rincewind.radhydro import charge, coupling, gas
+from .halo_scales import Halo, MSUN, YEAR, scaled_plasma
+
+CASES = ("adiabatic", "cie", "dark", "self", "uvb", "both", "pie")
+CLOCKS = (0., .01, .1, .25, .5, 1., 2., 3., 5., 8., 10.)
+
+
+def halo_grid(inner, sonic, outer, cells):
+    """Logarithmic outside Rs, with extra resolution near the cooling layer."""
+    if not 0. < inner < sonic < outer < np.inf or cells < 2:
+        raise ValueError("Need at least two cells and 0 < inner < sonic < outer")
+    x = np.geomspace(inner/sonic, outer/sonic, 32769)
+    # dx per cell is almost constant at x < 0.5 and grows as x at large x.
+    weight = np.log(x + .03) + 1.8*erf((x - .36)/.28)
+    edges = sonic*np.interp(np.linspace(weight[0], weight[-1], cells+1), weight, x)
+    edges[0], edges[-1] = inner, outer
+    return edges
+
+
+def incident(archive, energy, redshift):
+    """Read one redshift in a grouped photon archive [cm^-2 s^-1 sr^-1]."""
+    with np.load(archive) as data:
+        index = np.flatnonzero(np.isclose(data["redshift"], redshift, rtol=0., atol=1.e-9))
+        if len(index) != 1:
+            raise ValueError("Need one spectrum at the requested background redshift")
+        if not np.array_equal(energy, data["energy"]):
+            raise ValueError("The background needs the same photon groups as the plasma")
+        return data["background"][index[0]]
+
+
+def preilluminate(wind, state):
+    """Balance initial ions with the attenuated sky at fixed density and pressure."""
+    p = wind.inputs
+    q = wind.profile(state)
+    opt = replace(wind.options, mode="pie", self_light=False)
+    light = jax.jit(coupling.illuminated, static_argnames="options")
+    y, field, error, _ = light(
+        p.grid, p.plasma, p.chords, opt, q["density"], q["pressure"], q["fractions"],
+        state.flux, 1., np.zeros_like(p.background), p.background)
+    if not error <= opt.field_tol:
+        raise ValueError("Could not equilibrate the initial gas with the attenuated sky")
+    _, T = charge.thermal(p.plasma, q["density"], q["pressure"], y)
+    return wind.initial(q["nH"], T, q["velocity"], ions=y)._replace(flux=field.flux)
+
+
+def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
+          annuli=32, cut=.05, refine=1., floor=1000., initial="cie"):
+    """Return Wind, initial State, and cgs metadata. All mechanical sources vanish.
+
+    sonic_ratio = Rs/R200c and cut = inner/Rs. The main experiments start
+    with identical CIE charges and identical CIE supply at the outer edge.
+    initial='supply' equilibrates just the entering ions with the unattenuated
+    sky. initial='sky' also preilluminates the shells at fixed gas pressure.
+    """
+    sky = case in ("uvb", "both", "pie")
+    local = case in ("self", "both", "pie")
+    if case not in CASES or initial not in ("cie", "supply", "sky"):
+        raise ValueError("Unknown case or initial ion prescription")
+    if sky != (background is not None) or (initial != "cie" and not sky):
+        raise ValueError("Supply a background only for uvb, both or pie")
+    if not 1. <= refine < np.inf:
+        raise ValueError("Step refinement factor must be at least one")
+    outer, vc = halo.r200, halo.v200
+    rs = sonic_ratio*outer
+    inner = cut*rs
+    edge = halo_grid(inner, rs, outer, cells)
+    rays = np.r_[0., halo_grid(inner, rs, outer, annuli-1)] if sky or local else [0., outer]
+    profile, mdot = radhydro.cooling_flow(inner, outer, vc, rs, plasma)
+    reservoir = profile
+    if initial != "cie":
+        rho, _, pressure = profile(outer)
+        rates = charge.photo(plasma, 4*np.pi*np.asarray(background)[None])
+        neutral = np.asarray(charge.neutral(plasma), float)[None]
+        y, error = jax.jit(charge.at_pressure)(
+            plasma, np.array([rho]), np.array([pressure]), neutral, rates)
+        if not error <= 1.e-8:
+            raise ValueError("Could not equilibrate the incoming ions with the sky")
+        reservoir = radhydro.Reservoir(profile(inner), profile(outer), y[0])
+    mode = "cie" if case in ("adiabatic", "cie") else "pie" if case == "pie" else "nei"
+    curve = ([1., 1.e10], [0., 0.]) if case == "adiabatic" else None
+    if case == "adiabatic":
+        floor = 0.
+    wind = radhydro.Wind(
+        edge, rs, plasma, mode=mode, cie_curve=curve, self_light=local,
+        background=background if sky else 0., potential=halo.potential,
+        reservoir=reservoir, annuli=rays, temperature_floor=floor,
+        cfl=.4/refine, change=.1/refine)
+    state = wind.initial_flow(profile)
+    if initial == "sky":
+        state = preilluminate(wind, state)
+    metadata = dict(mdot=mdot, rs=rs, r200=outer, v200=vc, redshift=halo.redshift,
+                    mass_msun=halo.mass_msun, mode=case, edge=edge, annuli=rays,
+                    inner=profile(inner), outer=profile(outer), floor=floor, refine=refine,
+                    initial=initial, background=wind.inputs.background)
+    return wind, state, metadata
+
+
+def snapshot(wind, state, metadata):
+    """Portable cgs arrays, including full ion fractions and cumulative budgets."""
+    grid = wind.grid(state)
+    result = dict(metadata, **wind.profile(state))
+    flow, _ = jax.jit(gas.fluxes)(grid, state.U, wind.inputs.reservoir)
+    result.update(volume=grid.volume, phi=grid.phi, flow=flow, time=state.time,
+                  tau=state.time*metadata["v200"]/metadata["rs"],
+                  steps=state.steps, sweeps=state.sweeps, rejected=state.rejected)
+    for key in ("initial", "source", "boundary", "out", "energy", "photons", "floor_heat"):
+        result["budget_"+key] = getattr(state, key)
+    for key, value in wind.residuals(state).items():
+        result["residual_"+key] = value
+    return jax.device_get(result)
+
+
+def run(wind, state, metadata, directory, clocks=CLOCKS):
+    """Advance through clocks in units of initial Rs/V200c. Write to a new directory."""
+    times = np.asarray(clocks, float)
+    if (times.ndim != 1 or not times.size or times[0] != 0. or
+            not np.isfinite(times).all() or not np.all(np.diff(times) > 0.)):
+        raise ValueError("Use strictly increasing finite times starting at zero")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=False)
+    for tau in times:
+        if tau:
+            state = wind.advance(state, tau*metadata["rs"]/metadata["v200"], limit=500000)
+        d = snapshot(wind, state, metadata)
+        np.savez_compressed(directory/f"{tau:.12g}.npz", **d)
+        wind.save(state, directory/"checkpoint.npz")
+        print(f"{tau:g} Rs/V200c   {d['steps']} steps   "
+              f"sink / initial supply = {-d['flow'][0, 0]/d['mdot']:.4f}", flush=True)
+    return state
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("table", type=Path, help="atomic archive, e.g. allpaper.npz")
+    parser.add_argument("directory", type=Path, help="new output directory")
+    parser.add_argument("case", choices=CASES)
+    parser.add_argument("--mass", type=float, default=1.e12, help="M200c [solar masses]")
+    parser.add_argument("--redshift", type=float, default=0.)
+    parser.add_argument("--metallicity", type=float, default=.3, help="metal/H in solar units")
+    parser.add_argument("--sonic", type=float, default=.01, help="initial Rs/R200c")
+    parser.add_argument("--cut", type=float, default=.05, help="r_inner/Rs")
+    parser.add_argument("--sky", type=Path, help="grouped archive, e.g. fg20.npz")
+    parser.add_argument("--sky-redshift", type=float, help="override redshift for the UVB only")
+    parser.add_argument("--initial", choices=("cie", "supply", "sky"), default="cie")
+    parser.add_argument("--cells", type=int, default=256)
+    parser.add_argument("--annuli", type=int, default=32)
+    parser.add_argument("--refine", type=float, default=1., help="divide CFL and thermal step limits")
+    parser.add_argument("--floor", type=float, default=1000., help="evolution temperature floor [K]")
+    parser.add_argument("--clocks", nargs="+", type=float, default=CLOCKS)
+    args = parser.parse_args()
+    halo = Halo(args.mass, args.redshift)
+    z = args.redshift if args.sky_redshift is None else args.sky_redshift
+    with np.load(args.table) as data:
+        net = scaled_plasma(data, args.metallicity)
+        bg = incident(args.sky, data["energy"], z) if args.sky else None
+    wind, state, meta = build(
+        halo, net, args.sonic, args.case, background=bg, cells=args.cells,
+        cut=args.cut, annuli=args.annuli, refine=args.refine, floor=args.floor,
+        initial=args.initial)
+    meta.update(metallicity=args.metallicity, sky_model=args.sky.stem if args.sky else "",
+                sky_redshift=z if args.sky else -1.)
+    print(f"Initial supply = {meta['mdot']*YEAR/MSUN:.5g} solar masses per year")
+    run(wind, state, meta, args.directory, args.clocks)
+
+
+if __name__ == "__main__":
+    main()
