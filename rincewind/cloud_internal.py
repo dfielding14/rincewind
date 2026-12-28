@@ -62,7 +62,8 @@ class CloudTurbulence:
         variance = (book.hstar-book.cstar)**2/(1.+root)
         sound2 = GAMMA*s.temperature*root
         energy = .5*self.capture*book.grow*variance*sound2/(sound2+variance)
-        available = jnp.maximum(book.radiation-book.dropout-book.partial, 0.)
+        eddies = getattr(book, "eddy_loss", book.dropout)
+        available = jnp.maximum(book.radiation-eddies-book.partial, 0.)
         return jnp.minimum(energy, available)
 
     def heat(self, K, mass, radius, dt):
