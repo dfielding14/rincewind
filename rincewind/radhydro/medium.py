@@ -60,7 +60,8 @@ class Medium:
     rays per annulus and positive velocity samples in each line profile.
     displacement excludes cloud volumes from the wind and requires an
     effective viscosity in cm²/s. Combine with response to delay the
-    pressure adjustment of independent cloud streams.
+    pressure adjustment of independent cloud streams. Turbulent flux
+    memory with displacement also requires a positive porosity_lag.
     stress splits diffuse wake energy into axial and transverse motions.
     cascade_delay passes each source through three energy-transfer stages.
     entropy_mixing evolves a radial enthalpy flux driven by the thermal
@@ -163,8 +164,11 @@ class Medium:
                 raise ValueError("Displacement requires fixed streams or sectional bins")
             if self.stress is not None:
                 raise ValueError("Displacement requires isotropic pressure support")
-            if self.turbulence is not None and self.turbulence.flux_memory:
-                raise ValueError("Flux memory is unstable with displacement. Use diffusive mixing")
+            memory = self.turbulence is not None and self.turbulence.flux_memory
+            if memory and not self.displacement.porosity_lag:
+                raise ValueError("Flux memory with displacement requires positive porosity_lag")
+            if self.displacement.porosity_lag and not memory:
+                raise ValueError("porosity_lag requires Cascade with flux_memory=True")
             law = self.clouds.law
             if law != "fb22" and not isinstance(law, (CloudTail, MixingParcel)):
                 raise ValueError("Displacement supports FB22, CloudTail, MixingParcel or StrippedGas")
@@ -390,6 +394,7 @@ class Components(NamedTuple):
     h2_total: jax.Array | None = None       # integrated by diffuse gas and clouds
     opening: jax.Array | None = None        # families beginning to separate [stream, cell]
     compression_bias: jax.Array | None = None  # wind work above adiabatic compression after heating [erg]
+    log_open: jax.Array | None = None  # log open-volume fraction for turbulent transport
 
 
 def record(medium, **values):
@@ -582,6 +587,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
                                viscous_heat=jnp.zeros(1+len(C)))
         if model.response is not None:
             extra = extra._replace(compression_bias=0.)
+        if model.displacement.porosity_lag:
+            extra = extra._replace(log_open=jnp.log(diffuse))
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
     if model.molecular is not None:
@@ -658,7 +665,13 @@ def profile(p, model, g, s):
         pressure = response.BETA*heat/jnp.where(volume > 0., volume, 1.)
         fields["cloud_pressure"] = matter.flatten(pressure)
         proxy = occupied.full(g, s.U, s.medium.cold, model.displacement, s.medium.cloud_V)
-        fields["cloud_pressure_ratio"] = matter.flatten(pressure/buoyancy.pressure(g, proxy)[:, None])
+        ambient = buoyancy.pressure(g, proxy)
+        fields["cloud_pressure_ratio"] = matter.flatten(pressure/ambient[:, None])
+        if model.displacement:
+            work = occupied.credit(g, s.medium.cold, s.medium.cloud_V)
+            error = jnp.abs(work-ambient*volume.sum(-1)).sum(0)
+            wind_heat = ambient*(g.volume-volume.sum((0, 2)))/(GAMMA-1.)
+            fields["pressure_work_error"] = error/wind_heat
     if model.line_width is not None:
         number = x.reshape(T.size, -1)*net.weight*a.density.ravel()[:, None]
         at = charge.interval(net.logT, T.ravel())

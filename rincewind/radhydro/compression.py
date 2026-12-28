@@ -11,7 +11,7 @@ import numpy as np
 
 from .. import cascade, cold_flow
 from ..physics import GAMMA
-from . import internal, matter, medium, response
+from . import internal, matter, medium, occupied, pores, response
 
 G = GAMMA-1.
 
@@ -138,25 +138,42 @@ def deposit(rate, a, extra, model, available, minimum, has_floor):
     return extra, cost, H, thermal, abs(ratio-1.), transfer
 
 
-def pressure_block(speed, fraction, c2, viscosity, k, delay, diffusivity=0.):
-    """Equilibrated linear pressure modes with one volume mode per cloud."""
+def pressure_block(speed, fraction, c2, viscosity, k, delay, diffusivity=0., memory=None):
+    """Equilibrated pressure waves. Use one extra mode per independent volume.
+
+    Scale all speeds by the intrinsic wind sound speed. For flux memory,
+    supply the eddy speed, lag ratio and signed energy imbalance.
+    """
     c = np.sqrt(c2[0])
     n = len(speed)
     drift = ((speed-speed[0])/c)[:, None]
-    I = np.eye(3*n)
-    # Perturb mass, velocity, cloud volume per mass and wind entropy.
-    mass, velocity, volume = I[:n], I[n:2*n], I[2*n:-1]
-    entropy = I[-1]
-    q = (fraction@mass+fraction[1:]@volume)/fraction[0]+entropy
+    fields = 3*n-1 if delay is not None else 2*n
+    transport = 3 if memory is not None else int(diffusivity > 0.)
+    I = np.eye(fields+transport)
+    mass, velocity = I[:n], I[n:2*n]
+    entropy = I[fields] if transport else 0.
+    # q is the wind pressure disturbance divided by gamma P.
+    q = fraction@mass+fraction[0]*entropy
+    if delay is not None:
+        volume = I[2*n:fields]
+        q = (fraction@mass+fraction[1:]@volume)/fraction[0]+entropy
     acceleration = (c2/c**2)[:, None]*q
-    relax = (1j/(c*k*delay))[:, None]*(q+volume)
-    matrix = np.vstack((drift*mass+velocity,
-                        (drift-1j*viscosity*k/c)*velocity+acceleration,
-                        drift[1:]*volume-relax,
-                        (-1j*diffusivity*k/(c*GAMMA))*(entropy+G*q)))
-    if diffusivity == 0.:
-        matrix = matrix[:-1, :-1]
-    return speed[0]+c*np.linalg.eigvals(matrix)
+    rows = [drift*mass+velocity, (drift-1j*viscosity*k/c)*velocity+acceleration]
+    if delay is not None:
+        relax = (1j/(c*k*delay))[:, None]*(q+volume)
+        rows.append(drift[1:]*volume-relax)
+    if memory is not None:
+        sigma, lag, imbalance = memory
+        rate = sigma**2/(c*k*diffusivity)
+        flux, opening = I[-2:]
+        # The actual log opening varies by mass[0] + entropy - q.
+        z = 1j*rate/lag*(mass[0]+entropy-q-opening)
+        drive = (sigma/c)**2*(entropy+G/GAMMA*(mass[0]-opening))
+        drive = drive + imbalance*sigma/(GAMMA*c)*(2.*velocity[0]-z)
+        rows.extend([flux, drive-1j*rate*flux, z])
+    elif transport:
+        rows.append((-1j*diffusivity*k/(c*GAMMA))*(entropy+G*q))
+    return speed[0]+c*np.linalg.eigvals(np.vstack(rows))
 
 
 def modes(g, state, model, wavelength, diffusivity):
@@ -166,17 +183,30 @@ def modes(g, state, model, wavelength, diffusivity):
         raise ValueError("Supply positive finite wavelengths [cm]")
     extra, C = state.medium, state.medium.cold
     a = matter.phases(g, state.U, state.ions, extra, model.layers, True)
-    V = jnp.vstack((a.mass[:, 0]/a.density[:, 0], extra.cloud_V.sum(-1)))
+    cold = extra.cloud_V
+    if cold is None:
+        cold = matter.streams((a.mass/a.density)[:, 1:], model.layers)
+    V = jnp.vstack((a.mass[:, 0]/a.density[:, 0], cold.sum(-1)))
     P = a.pressure[:, 0]+G*cascade.energy(extra.KL)/V[0]
-    delay = response.duration(model, a, extra, P)[..., 0]
+    delay = None
+    if model.response is not None:
+        delay = np.asarray(response.duration(model, a, extra, P)[..., 0])
     speed = jnp.vstack((a.velocity[:, 0], cold_flow.velocity(C)))
     mass = jnp.vstack((a.mass[:, 0], C[..., 0]))
     c2 = GAMMA*P*V/jnp.where(mass > 0., mass, 1.)
-    rows = [np.asarray(x).T for x in (speed, V/g.volume, c2, delay)]
+    rows = [np.asarray(x).T for x in (speed, V/g.volume, c2)]
     D = np.broadcast_to(diffusivity, length.shape)
+    memory = None
+    if extra.log_open is not None:
+        hot, E = occupied.intrinsic(g, state.U, C, True, extra.cloud_V)
+        p = pores.profile(model, g, hot, E, extra)
+        sigma = jnp.sqrt(G*cascade.energy(extra.KL)/E[:, 0])
+        memory = np.column_stack((sigma, p["transport_lag_ratio"], p["turbulent_signed_ratio"]))
     results = []
-    for u, f, power, tau, k, d in zip(*rows, 2.*np.pi/length, D):
+    for i, (u, f, power, k, d) in enumerate(zip(*rows, 2.*np.pi/length, D)):
         use = f > 0.
+        tau = delay[use[1:], i] if delay is not None else None
+        flux = memory[i] if memory is not None and d > 0. else None
         results.append(pressure_block(u[use], f[use], power[use], model.displacement.viscosity,
-                                      k, tau[use[1:]], d))
+                                      k, tau, d, flux))
     return results

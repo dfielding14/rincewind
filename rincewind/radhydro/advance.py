@@ -235,6 +235,8 @@ def _finish(p, opt, s, dt, rates, hydro):
         good &= ok
         if extra.axial is not None:
             good &= jnp.all((extra.axial >= 0.) & (extra.axial <= 1.))
+        if extra.log_open is not None:
+            good &= jnp.all(jnp.isfinite(extra.log_open) & (extra.log_open <= 1.e-12))
         if extra.J.shape[1]:
             good &= jnp.all(jnp.isfinite(extra.J))
     if conducted is not None:

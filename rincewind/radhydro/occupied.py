@@ -4,7 +4,7 @@ The conserved diffuse energy B = E_hot − P V_cloud pairs with cloud
 energy plus ambient pressure work. See docs/displacement.md.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import NamedTuple
 
@@ -32,14 +32,20 @@ class Displacement:
 
     The effective velocity stress is required in every phase. The
     inviscid model admits unbounded short-wave growth for some relative
-    velocities, even when clouds adjust slowly. See docs/displacement.md.
+    velocities, even when clouds adjust slowly. With turbulent flux
+    memory, also give porosity_lag in eddy response times. Its positive
+    value sets a minimum delay for the eddies to respond to a change
+    of open volume. See docs/displacement.md.
     """
 
     viscosity: float
+    porosity_lag: float = field(default=0., kw_only=True)
 
     def __post_init__(self):
         if not isfinite(self.viscosity) or self.viscosity <= 0.:
             raise ValueError("Displacement requires a finite positive viscosity [cm²/s]")
+        if not isfinite(self.porosity_lag) or self.porosity_lag < 0.:
+            raise ValueError("porosity_lag must be nonnegative and finite")
 
 
 def enthalpy(g, C):
@@ -217,7 +223,7 @@ def _waves(g, U, C):
     return speed, fraction*(GAMMA-1.)*h/_safe(mass)
 
 
-def crossing(g, U, C, motion, V=None):
+def crossing(g, U, C, motion, V=None, *, signal=1.):
     """Conservative crossing time for pressure waves at moving faces."""
     if V is None:
         speed, a2 = _waves(g, U, C)
@@ -230,7 +236,7 @@ def crossing(g, U, C, motion, V=None):
         a2 = GAMMA*pressure*(volume/hot.volume)*volume/_safe(mass)
     relative = jnp.maximum(abs(speed-motion[:-1]), abs(speed-motion[1:]))
     drift = jnp.max(jnp.where(a2 > 0., relative, 0.), 0)
-    return jnp.min(jnp.diff(g.edge)/(drift+jnp.sqrt(a2.sum(0))))
+    return jnp.min(jnp.diff(g.edge)/(drift+signal*jnp.sqrt(a2.sum(0))))
 
 
 def modes(g, U, C, viscosity, wavelength, diffusivity=0.):

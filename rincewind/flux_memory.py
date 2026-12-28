@@ -3,7 +3,8 @@
 J stores signed heat and eddy fluxes per density j = <u'_r y'> times
 M/rho. Each remaining column is M f (j_kL - L j_k) / rho**(2/3)
 for a population with energy fraction f and length L. J contains no
-additional energy. See docs/flux-memory.md.
+additional energy. With cloud displacement, use the transport density
+and the length scaled to that density. See docs/flux-memory.md.
 """
 
 import jax.numpy as jnp
@@ -74,7 +75,7 @@ def _relax(d, y, path, distance, index=None):
     return factor[:, None]*d
 
 
-def _lengths(y, d, after, flux):
+def _lengths(y, d, after, flux, offset=None):
     """Bound the emerging lengths and store only flux in excess of L*d_k."""
     def length(z):
         return _ratio(z[:, 2:], z[:, 1:2])
@@ -82,6 +83,13 @@ def _lengths(y, d, after, flux):
     a, b = length(y+d), length(y-d)
     left = jnp.vstack((a[:1], a[:-1]))
     right = jnp.vstack((b[1:], b[-1:]))
+    if offset is not None:
+        # Compare the same adiabatically rescaled lengths as in the
+        # driving term. Equal physical lengths can still transport a
+        # moment when the response to compression varies in space.
+        delta = jnp.diff(offset)/3.
+        left *= jnp.exp(jnp.r_[0., delta])[:, None]
+        right *= jnp.exp(jnp.r_[-delta, 0.])[:, None]
     left, right = jnp.where(left > 0., left, a), jnp.where(right > 0., right, b)
     L = length(after)
     lo = jnp.maximum(0., L-jnp.minimum(jnp.minimum(a, b), jnp.minimum(left, right)))
@@ -91,7 +99,11 @@ def _lengths(y, d, after, flux):
     # Both (kL +/- d_kL)/(k +/- d_k) must lie between L-lo and L+hi.
     low = -jnp.minimum(lo*plus, hi*minus)
     high = jnp.minimum(hi*plus, lo*minus)
-    return flux.at[:, 2:].set(jnp.clip(flux[:, 2:]-base, low, high))
+    excess = jnp.clip(flux[:, 2:]-base, low, high)
+    if offset is not None:
+        # Store the excess over L* j_k, where L* = L (rho/rho*)^(1/3).
+        excess -= base*jnp.expm1(-offset[:, None]/3.)
+    return flux.at[:, 2:].set(excess)
 
 
 def _fields(mass, heat, KL):
@@ -100,7 +112,22 @@ def _fields(mass, heat, KL):
     return jnp.column_stack((heat, K/mass, _ratio(KL[:, 1::2], mass[:, None]*f))), f
 
 
-def _waves(model, g, U, KL, J, dt, allowed, axial=None):
+def _jump(y, d, offset):
+    """Compare inventories after a virtual compression to transport density."""
+    jump = jnp.diff(y, axis=0)
+    flux = d[:-1]+d[1:]
+    if offset is None:
+        return jump, flux-jump
+    exponent = jnp.asarray([2./3., 2./3.]+[1./3.]*(y.shape[1]-2))
+    t = jnp.tanh(.5*jnp.diff(offset)[:, None]*exponent)
+    jump += t*(y[:-1]+y[1:])
+    # The left inventory gets (1-t)/(1+|t|) and the right gets
+    # (1+t)/(1+|t|). Both factors lie between zero and one.
+    return jump, (flux+t*jnp.diff(d, axis=0)-jump)/(1.+abs(t))
+
+
+def _waves(model, g, U, KL, J, dt, allowed, axial=None, offset=None):
+    """Directional inventories. The optional offset is log(rho* / rho)."""
     y, link, cap = cascade.links(model, g, U, KL, allowed)
     mass = U[:, 0]
     y, f = _fields(mass, y[:, 0], KL)
@@ -111,18 +138,23 @@ def _waves(model, g, U, KL, J, dt, allowed, axial=None):
     carrier = _ratio(cap[:, 1], jnp.maximum(k[:-1], k[1:]))
     # y +/- d are the directional inventories per mass. Reject excess
     # imbalance after cooling, advection or abrupt changes of driving.
-    scale = (mass*jnp.sqrt(2.*k/3.))[:, None]/_compression(mass/g.volume, J.shape[1])
+    density = mass/g.volume
+    if offset is not None:
+        density *= jnp.exp(offset)
+    scale = (mass*jnp.sqrt(2.*k/3.))[:, None]/_compression(density, J.shape[1])
     local = scale.at[:, 2:].multiply(f)
     d = jnp.where(local > 0., _ratio(J, local), 0.)
     # Recover a full moment flux even if injection changed the population mix.
     length = _ratio(KL[:, 1::2], KL[:, ::2])
+    if offset is not None:
+        length *= jnp.exp(-offset[:, None]/3.)
     d = d.at[:, 2:].add(length*d[:, 1:2])
     h = _imbalance(d, y, _index(f, axial))
     clipped = (h > INTERIOR) | jnp.any(abs(d[:, 2:]) > INTERIOR*y[:, 2:], axis=1)
     d /= jnp.maximum(1., h/INTERIOR)[:, None]
     bound = INTERIOR*y[:, 2:]
     d = d.at[:, 2:].set(jnp.clip(d[:, 2:], -bound, bound))
-    drive = d[:-1]+d[1:]-jnp.diff(y, axis=0)
+    jump, drive = _jump(y, d, offset)
     supply = jnp.minimum(mass[:-1], mass[1:])
     if f.shape[1] > 1:
         # A pressureless composition mode moves at j_k/k. Upwind
@@ -140,25 +172,28 @@ def _waves(model, g, U, KL, J, dt, allowed, axial=None):
     # Correct the leading excess in slow diffusion from spatial upwinding.
     rate = carrier*_ratio(2.*link, carrier+2.*link)
     power = .5*rate[:, None]*drive
-    return y, d, scale, carrier, share, jnp.minimum(h, INTERIOR), clipped, cap, power
+    return y, d, scale, carrier, share, jnp.minimum(h, INTERIOR), clipped, cap, jump, power
 
 
-def powers(model, g, U, KL, J, allowed=None, *, axial=None):
+def powers(model, g, U, KL, J, allowed=None, *, axial=None, offset=None):
     """Instantaneous outward face powers and cell limits on stored fluxes."""
-    _, _, _, rate, _, h, clipped, cap, flux = _waves(model, g, U, KL, J, 0., allowed, axial)
-    return dict(turbulent_blocked=jnp.pad(rate == 0., 1, constant_values=True),
-                turbulent_heat_cap=jnp.pad(cap[:, 0], 1), turbulent_k_cap=jnp.pad(cap[:, 1], 1),
-                turbulent_power=jnp.pad(flux[:, 0], 1), turbulent_k_power=jnp.pad(flux[:, 1], 1),
-                turbulent_flux_ratio=h, turbulent_flux_clipped=clipped)
+    y, d, _, rate, _, h, clipped, cap, _, flux = _waves(model, g, U, KL, J, 0., allowed, axial, offset)
+    out = dict(turbulent_blocked=jnp.pad(rate == 0., 1, constant_values=True),
+               turbulent_heat_cap=jnp.pad(cap[:, 0], 1), turbulent_k_cap=jnp.pad(cap[:, 1], 1),
+               turbulent_power=jnp.pad(flux[:, 0], 1), turbulent_k_power=jnp.pad(flux[:, 1], 1),
+               turbulent_flux_ratio=h, turbulent_flux_clipped=clipped)
+    if offset is not None:
+        out["turbulent_signed_ratio"] = _ratio(d[:, :2].sum(1), y[:, :2].sum(1))
+    return out
 
 
 def _pad(z):
     return jnp.pad(z, ((1, 1), (0, 0)))
 
 
-def _transport(model, g, U, KL, J, dt, allowed, axial=None):
+def _transport(model, g, U, KL, J, dt, allowed, axial=None, offset=None):
     mass = U[:, 0]
-    y, d, scale, R, share, h, _, _, power = _waves(model, g, U, KL, J, dt, allowed, axial)
+    y, d, scale, R, share, h, _, _, jump, power = _waves(model, g, U, KL, J, dt, allowed, axial, offset)
     H = dt*_pad(power[:, :2])
     change = -jnp.diff(H, axis=0)
     U = U.at[:, 2].add(change.sum(1))
@@ -169,7 +204,7 @@ def _transport(model, g, U, KL, J, dt, allowed, axial=None):
     new = new.at[:, 1::2].add(-jnp.diff(moment, axis=0))
 
     channel = jnp.column_stack((R, R, jnp.where(share > 0., R[:, None], 0.)))
-    grad = _pad(.5*channel*jnp.diff(y, axis=0))
+    grad = _pad(.5*channel*jump)
     smooth = _pad(.5*channel*jnp.diff(d, axis=0))
     driving = jnp.diff(smooth, axis=0)-grad[:-1]-grad[1:]
     trial = d+dt*driving/mass[:, None]
@@ -181,7 +216,7 @@ def _transport(model, g, U, KL, J, dt, allowed, axial=None):
     if axial is not None:
         axial = carry(axial, KL[:, 2], moved[:, 1])
     flux = _relax(trial, bound, (1.+h)*path, distance, _index(f, axial))
-    flux = _lengths(y, d, bound, flux)
+    flux = _lengths(y, d, bound, flux, offset)
     opened = jnp.pad(R > 0., 1)
     flux = jnp.where((opened[:-1] & opened[1:])[:, None], flux, 0.)
     return U, new, scale.at[:, 2:].multiply(f)*flux, H
@@ -237,7 +272,17 @@ def advect(J, mass, stage_mass, F, G, added):
     return passive(J, mass, stage_mass, F, G)*_compression(mass/(mass+added), J.shape[1])
 
 
-def exchange(J, mass, final, grow, loss):
-    """Retain the share in gas that does not condense. Added gas is uncorrelated."""
+def exchange(J, mass, final, grow, loss, *, density=None, KL=None):
+    """Retain the currents in survivors. Added mass carries no current.
+
+    For delayed opening, supply the initial intrinsic density and KL.
+    """
     keep = 1.-grow/(mass+.5*loss)
-    return J*keep[:, None]*_compression(mass/final, J.shape[1])
+    kept = J*keep[:, None]
+    if density is not None:
+        # Removing wind volume at fixed perceived opening increases L*
+        # by keep^(-1/3). Keep the surviving full length current fixed.
+        shift = (keep-jnp.cbrt(keep)**2)*jnp.cbrt(density)
+        weighted_length = _ratio(KL[:, 1::2], cascade.energy(KL)[:, None])
+        kept = kept.at[:, 2:].add((J[:, 1]*shift)[:, None]*weighted_length)
+    return kept*_compression(mass/final, J.shape[1])

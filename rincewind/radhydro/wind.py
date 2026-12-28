@@ -12,7 +12,7 @@ from .. import bands, cascade, checkpoint, cloud_registry, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
 from . import (charge, composition, electrons, entropy_mixing, gas, grain_budget, material, matter,
-               interface_cx, medium as components, occupied, pairing, rays)
+               interface_cx, medium as components, occupied, pairing, pores, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -371,13 +371,15 @@ class Wind:
         indexed by shell, source and stage. Only the last rate heats the gas.
         Flux memory adds instantaneous signed face powers and caps [erg/s],
         a per-cell flux ratio and a flag for clipping at the current state.
+        With displacement it adds the open fraction perceived by eddies
+        and the adjustment time in units of the nominal flux response time.
         Entropy mixing also gives entropy_work_rate [erg/s] received by the eddies.
         Separate currents give turbulent_power_stellar and turbulent_power_wake [erg/s].
         Conduction adds electron_power and electron_limit [erg/s] and
         the signed cumulative outward heat conducted across each face [erg].
         """
         net, g = self.inputs.plasma, self.grid(state)
-        U = state.U
+        full, U = g, state.U
         if state.medium is not None:
             g, U = occupied.intrinsic(g, U, state.medium.cold, self.options.medium.displacement,
                                       state.medium.cloud_V)
@@ -408,8 +410,10 @@ class Wind:
                 if self.options.medium.entropy_mixing:
                     other.update(entropy_mixing.powers(model, g, U, KL, state.medium.J,
                                                        axial=state.medium.axial))
+                elif state.medium.log_open is not None:
+                    other.update(pores.profile(self.options.medium, full, g, U, state.medium))
                 else:
-                    other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J,
+                    other.update(flux_memory.powers(model, g, U, KL, state.medium.J,
                                                     axial=state.medium.axial))
         variable = state.medium is not None or self.inputs.enrichment is not None
         ne, T = charge.thermal(net, rho, p, x, depleted=variable)
@@ -445,9 +449,10 @@ class Wind:
 
         Supply wavelengths in cm. Each shell has two modes per occupied
         stream, including diffuse gas, plus an entropy mode where the
-        local unsaturated diffusivity is positive. Finite response adds
-        one volume mode per occupied cloud stream. The linearization
-        assumes pressure balance. Multiply imaginary speeds by
+        local unsaturated diffusivity is positive. Active flux memory
+        adds two more modes there, for the energy flux and the open
+        fraction. Finite response adds one volume mode per cloud stream.
+        The linearization assumes pressure balance. Multiply imaginary speeds by
         2π/wavelength for rates [1/s]. See docs/displacement.md.
         """
         model = self.options.medium
@@ -457,7 +462,7 @@ class Wind:
         if model.turbulence is not None and model.turbulence.mixing:
             k, length = cascade.fields(state.U[:, 0], state.medium.KL)
             D = model.turbulence.mixing*length*cascade.speed(k, length)
-        if model.response is not None:
+        if model.response is not None or state.medium.log_open is not None:
             from . import compression
             return compression.modes(self.grid(state), state, model, wavelength, D)
         return occupied.modes(self.grid(state), state.U, state.medium.cold,
@@ -613,6 +618,8 @@ class Wind:
                 optional["h2_rate"] = optional["h2_total"] = model.molecular
                 optional["opening"] = model.breakup
                 optional["compression_bias"] = model.response if model.displacement else None
+                delay = model.displacement and model.displacement.porosity_lag
+                optional["log_open"] = delay or None
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

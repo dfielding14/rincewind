@@ -43,7 +43,7 @@ This option supports independent streams or [sectional populations](cloud-collis
 
 For independent streams you can add `response=1./3.` to [let expanding clouds compress the wind](cloud-compression.md). The pressures can then differ. The examples and equations below use instantaneous pressure balance. Detached streams and colliding populations require that balance when using displacement.
 
-Displacement excludes flux memory and anisotropic wake stress. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
+Displacement requires isotropic pressure support. Turbulent flux memory also needs a [positive response time for changes of open volume](porosity.md). Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 
 ## Follow a growing cloud
 
@@ -188,7 +188,7 @@ $$
 1=\sum_i\frac{a_i^2}{(\lambda-u_i)(\lambda-u_i+i\nu k)}.
 $$
 
-`wind.pressure_modes` gives local complex phase speeds for $k=2\pi/\text{wavelength}$. Positive $k\,\mathrm{Im}\,\lambda$ means growth. **With no heat diffusion**, the local growth rate is bounded by $c^2/(4\nu)$, independently of $k$. To see the bound, write the linear velocity and mass perturbations in variables where the pressure coupling is the projection $aa^\mathsf{T}/c^2$. With $x_i=(\alpha_i/a_i)\,\delta M_i/M_i$ and $y_i=(\alpha_i/a_i)\,\delta u_i/c$, the quadratic norm $Y=\|x\|^2+\|y\|^2$ obeys
+`wind.pressure_modes` gives local complex phase speeds for $k=2\pi/\text{wavelength}$. Positive $k\,\mathrm{Im}\,\lambda$ means growth. **With common pressure and no heat transport**, the local growth rate is bounded by $c^2/(4\nu)$, independently of $k$. To see the bound, write the linear velocity and mass perturbations in variables where the pressure coupling is the projection $aa^\mathsf{T}/c^2$. With $x_i=(\alpha_i/a_i)\,\delta M_i/M_i$ and $y_i=(\alpha_i/a_i)\,\delta u_i/c$, the quadratic norm $Y=\|x\|^2+\|y\|^2$ obeys
 
 $$
 \frac12\dot Y\le |k|c\|x\|\|y\|-\nu k^2\|y\|^2
@@ -201,7 +201,7 @@ The equations are related to [compressible two-fluid models with one pressure](h
 
 Instantaneous pressure equilibrium, isolated spherical cloud optics and the prescribed interaction laws still require independent checks, especially at large filling or long sound-crossing times. Use `rh.cloud_checks(wind, s, previous=start)` to compare the required pressure-driven surface speed with the cloud sound speed. Achieving volume and energy balance does not establish the accuracy of these other assumptions.
 
-## Why exclude flux memory?
+## Why must the eddies respond gradually?
 
 With positive turbulent diffusivity $D$, the diagnostic includes one more mode for the wind entropy perturbation $b=\delta\ln(h_h/P^\beta)$. Here $h_h$ includes eddies. Define $q=\delta P/(\gamma P)=\sum_i\alpha_i\delta M_i/M_i+\alpha_h b$ and $X=b/\gamma+\beta q$. The uniform, unsaturated diffusion law gives
 
@@ -226,4 +226,4 @@ $$
 
 A heat wave can travel with a cloud stream. For one stream at $u_c-u_h=s=\sigma\sqrt{1-\beta(1-\alpha_h)}$, the last term approaches one when $\lambda$ approaches $u_c$ at large $k$. Expanding there gives $(\lambda-u_c)^2\simeq\beta\alpha_h\sigma^2 a_c^2/(2s\,i\nu k)$. One root grows at a rate proportional to $\sqrt{k}$ despite the velocity viscosity.
 
-For example, use units with diffuse sound speed 1, density contrast 10, $\alpha_h=0.8$, $\sigma=0.5$, $\tau=0.4$, $\nu=0.02$ and slip $s=0.47958\ldots$. The largest linear growth rates at $k=10^4,10^5,10^6$ are $16.2,60.1,199.7$ with flux memory. With ordinary diffusion at $D=\sigma^2\tau=0.1$, the fastest pressure mode decays at rate $0.652$ at all three wavenumbers. This resonance motivates rejecting `flux_memory=True` with displacement.
+For example, use units with diffuse sound speed 1, density contrast 10, $\alpha_h=0.8$, $\sigma=0.5$, $\tau=0.4$, $\nu=0.02$ and slip $s=0.47958\ldots$. The largest linear growth rates at $k=10^4,10^5,10^6$ are $16.2,60.1,199.7$ with unmodified flux memory. With ordinary diffusion at $D=\sigma^2\tau=0.1$, the fastest pressure mode decays at rate $0.652$ at all three wavenumbers. With a [delayed response to the changing wind volume](porosity.md) of one flux response time, the decay rates are $0.999,1.000,1.000$. The solver requires this additional closure whenever `flux_memory=True` is combined with displacement.

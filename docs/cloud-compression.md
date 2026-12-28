@@ -2,7 +2,7 @@
 
 Yes. Combine [volume displacement](displacement.md) with a [finite cloud response](cloud-response.md). Each cloud retains its own pressure and adjusts its volume over roughly a sound crossing. The wind occupies the remaining space. Its pressure determines the force on the clouds and the cost of changing their volumes.
 
-This is a model of **clouds immersed in a wind**. A pressure imbalance changes a cloud's size. The model does not propagate a separate bulk pressure wave from one cloud center to the next. Use it for independent cloud streams with isotropic pressure support. Collisions between bins, detached streams, selective capture and anisotropic stresses are excluded. For turbulent transport use ordinary diffusion with `entropy_mixing=False` and `flux_memory=False`.
+This is a model of **clouds immersed in a wind**. A pressure imbalance changes a cloud's size. The model does not propagate a separate bulk pressure wave from one cloud center to the next. Use it for independent cloud streams with isotropic pressure support. Collisions between bins, detached streams, selective capture and anisotropic stresses are excluded. Turbulent transport can use ordinary diffusion or [flux memory with a delayed response to the changing open volume](porosity.md). Both require `entropy_mixing=False`.
 
 ## A closed shell
 
@@ -43,7 +43,11 @@ $$
 
 In the example, $B_h$ starts at zero because the filling equals $1/\gamma$. The wind still has positive thermal energy and pressure. Matching $P V_i$ between the wind and cloud records changes neither physical energy. When there is very little wind left, subtracting large bulk kinetic energies can obscure its internal energy in rounding error.
 
+Inspect `wind.phases(state)["pressure_work_error"]`, the per-shell discrepancy $\sum_i|B_i-I_i-PV_i|/I_h$. This can grow large in a nearly full shell even as the global energy budget closes precisely. Stop interpreting the local pressure when the discrepancy exceeds the fractional accuracy you need. The formal filling limit alone cannot ensure this accuracy.
+
 At a cell face the work depends on the **relative volume flux** of clouds and wind. The solver interpolates the same pressure between cell centers for this work and for the impulses $-V_i\nabla P$ on the clouds. At the boundaries it extrapolates the pressure and limits it to zero if it would become negative. The wind receives the opposite impulses. Using the donor-cell pressure separately in each flux can amplify alternating pressures at high filling. The [regression test](../tests/test_complement.py) checks this wave at 90% filling. The cancellation of the transported exterior work is approximate on a moving grid because the wind and streams estimate the displacement of the faces differently.
+
+The scheme can still fail to preserve positive gas pressure near an abrupt obstruction. In a stress test with 99% filling and inward-moving clouds piling up at the reflecting center, the first shell compressed while the pressure in the next fell nearly to zero at finite wind density. This happened even with eddy transport turned off. Tapering the inward flow and the cloud density near the boundary allowed the interior wave test to proceed. Check the local pressure, flow and boundary conditions after a rejected step.
 
 Capture adds cloud material in balance with the ambient pressure. Stripping removes the donor's actual volume and releases its exterior work. The midpoint rate uses the new intrinsic densities of both phases. Ionization, emission and dust processes use thermal pressures. During the implicit solve, trial temperatures and ion abundances change the predicted densities and cloud radii.
 
