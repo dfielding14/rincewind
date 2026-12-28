@@ -373,7 +373,8 @@ class Wind:
             if state.medium.J.shape[1]:
                 model = self.options.medium.turbulence
                 if self.options.medium.entropy_mixing:
-                    other.update(entropy_mixing.powers(model, g, U, KL, state.medium.J))
+                    other.update(entropy_mixing.powers(model, g, U, KL, state.medium.J,
+                                                       axial=state.medium.axial))
                 else:
                     other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J,
                                                     axial=state.medium.axial))

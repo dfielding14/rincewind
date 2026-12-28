@@ -13,6 +13,7 @@ from ..physics import GAMMA
 
 LIMIT = .2
 SIGNAL = 1.10  # In units of the adiabatic sound speed of gas plus eddies.
+AXIAL_SIGNAL = 1.11  # In units of the frozen sound speed along the tube.
 
 
 def _safe(x):
@@ -28,16 +29,31 @@ def _harmonic_ratio(x):
     return 1.+abs(jnp.diff(x))/_safe(_pair(x))
 
 
-def dilute(J, before, after, keep=1.):
+def _carriers(KL, axial):
+    """Use the axial variance for both the mixing speed and the length weights."""
+    if axial is None:
+        return KL
+    return jnp.column_stack((KL[:, :2], KL[:, 2:]*(3.*axial[:, None])))
+
+
+def _reserve(KL, axial):
+    """Include stellar, isotropic wake and excess axial wake energy in work."""
+    if axial is None:
+        return cascade.energy(KL)
+    return KL[:, 0]+jnp.minimum(3.*axial, 1.)*KL[:, 2]
+
+
+def dilute(J, before, after, keep=1., *, axial=None, next_axial=None):
     """Remove the condensing fraction and decorrelate newly driven eddies."""
-    old = keep*cascade.energy(before)
-    new = cascade.energy(after)
+    old = keep*cascade.energy(_carriers(before, axial))
+    new = cascade.energy(_carriers(after, axial if next_axial is None else next_axial))
     fraction = jnp.minimum(old, new)/_safe(new)
     return J*(keep*jnp.sqrt(fraction))[:, None]
 
 
-def _waves(model, g, U, KL, J, dt):
-    y, link, cap = cascade.links(model, g, U, KL)
+def _waves(model, g, U, KL, J, dt, axial=None):
+    carriers = None if axial is None else _carriers(KL, axial)
+    y, link, cap = cascade.links(model, g, U, KL, carriers=carriers)
     e, k = y[:, 0], y[:, 1]
     m = U[:, 0]
     rho = m/g.volume
@@ -55,7 +71,8 @@ def _waves(model, g, U, KL, J, dt):
     # Predict the change in sigma from pressure work. A frozen carrier can
     # amplify short waves when k is small and the initial flux is large.
     work = -.5*dt*rate*harmonic*drift*jnp.diff(alpha)
-    rate *= jnp.clip(1.+.5*work*_pair(1./_safe(m*k)), .5, 1.5)
+    reserve = m*k if axial is None else _reserve(KL, axial)
+    rate *= jnp.clip(1.+.5*work*_pair(1./_safe(reserve)), .5, 1.5)
     rate /= jnp.maximum(1., 3.*dt*rate/jnp.minimum(m[:-1], m[1:]))
     rate /= jnp.maximum(1., abs(drift)*jnp.maximum(1., rate/_safe(R))/LIMIT)
     return s, alpha, w, jump, rate, rate*harmonic*drift, cap[:, 0]/3.
@@ -68,9 +85,9 @@ def _balance(H, alpha):
     return energy, work
 
 
-def powers(model, g, U, KL, J):
+def powers(model, g, U, KL, J, *, axial=None):
     """Instantaneous face power and cap [erg/s], cell work [erg/s] and limits."""
-    _, alpha, w, _, rate, F, cap = _waves(model, g, U, KL, J, 0.)
+    _, alpha, w, _, rate, F, cap = _waves(model, g, U, KL, J, 0., axial)
     power, work = _balance(F, alpha)
     return dict(turbulent_power=power, turbulent_heat_cap=jnp.pad(cap, 1),
                 turbulent_k_power=jnp.zeros_like(power), turbulent_k_cap=jnp.zeros_like(power),
@@ -102,13 +119,16 @@ def _memory(w, jump, moved, mass, damping):
     return 2.*trial/(1.+t+z+root)
 
 
-def step(model, g, U, KL, J, dt):
-    """Return gas, eddies, memory, face energy, local eddy work and decay [erg]."""
+def step(model, g, U, KL, J, dt, *, axial=None):
+    """Return gas, eddies, memory, face energy, eddy work and decay [erg].
+
+    With directional wakes, also return their new axial fraction.
+    """
     mass = U[:, 0]
     KL, first = cascade.decay(model, mass, KL, .5*dt)
-    K = cascade.energy(KL)
-    k, length = cascade.fields(mass, KL)
-    s, alpha, w, jump, rate, F, _ = _waves(model, g, U, KL, J, dt)
+    K = _reserve(KL, axial)
+    k, length = cascade.fields(mass, _carriers(KL, axial))
+    s, alpha, w, jump, rate, F, _ = _waves(model, g, U, KL, J, dt, axial)
     factor = _budget(dt*F, mass*s, alpha, K)
     H = dt*factor*F
     x = -jnp.diff(jnp.pad(H, 1))/(mass*s)
@@ -117,9 +137,19 @@ def step(model, g, U, KL, J, dt):
     mean = jnp.where(x != 0., jnp.expm1(GAMMA*jnp.log1p(x))/denom, 1.)
     energy, work = _balance(H, alpha*mean)
     U = U.at[:, 2].add(-jnp.diff(energy))
-    KL *= (1.+work/_safe(K))[:, None]
+    growth = 1.+work/_safe(K)
+    if axial is None:
+        KL *= growth[:, None]
+    else:
+        # Scale all motions with an axial component. The purely transverse
+        # excess, both lengths and axial variance weights stay fixed.
+        active = jnp.minimum(3.*axial, 1.)
+        wake = (1.-active)+active*growth
+        KL = jnp.column_stack((KL[:, :2]*growth[:, None], KL[:, 2:]*wake[:, None]))
+        axial = jnp.where((KL[:, 2] > 0.) & (active < 1.), axial*growth/wake, axial)
 
     damping = dt*jnp.sqrt(2.*k)/(3.*model.mixing*_safe(length))
     w = _memory(w, jump, dt*factor*rate, mass, damping)
     KL, last = cascade.decay(model, mass, KL, .5*dt)
-    return U, KL, (mass*w)[:, None], energy, work, first+last
+    result = U, KL, (mass*w)[:, None], energy, work, first+last
+    return result if axial is None else (*result, axial)

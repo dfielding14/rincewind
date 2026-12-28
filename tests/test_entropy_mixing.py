@@ -12,6 +12,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from rincewind import cascade, stirred
 from rincewind.clouds import Clouds
 from rincewind.feedback import Wake
+from rincewind.geometry import Flared
 from rincewind.physics import GAMMA
 from rincewind.radhydro import CloudSeed, Displacement, Medium, WakeStress, Wind, hydrogen
 from rincewind.radhydro import entropy_mixing as mixing
@@ -36,14 +37,15 @@ def adiabat(g, U, KL):
 
 
 class EntropyMixingTests(unittest.TestCase):
-    def test_excludes_other_flux_laws_and_nonisotropic_pressure(self):
+    def test_excludes_other_flux_laws_and_displaced_volume(self):
         for eddies in (None, cascade.Cascade(), cascade.Cascade(mixing=.3, flux_memory=True)):
             with self.assertRaisesRegex(ValueError, "positive Cascade.mixing"):
                 Medium(turbulence=eddies, entropy_mixing=True)
         eddies = cascade.Cascade(mixing=.3, separate_wakes=True)
-        for other in (dict(stress=WakeStress(.7, 1.)), dict(displacement=Displacement(1.e23))):
-            with self.assertRaisesRegex(ValueError, "isotropic"):
-                Medium(turbulence=eddies, entropy_mixing=True, **other)
+        with self.assertRaisesRegex(ValueError, "dilute cloud volumes"):
+            Medium(turbulence=eddies, entropy_mixing=True, displacement=Displacement(1.e23))
+        with self.assertRaisesRegex(ValueError, "separate_wakes"):
+            Medium(turbulence=cascade.Cascade(mixing=.3), entropy_mixing=True, stress=WakeStress(.7, 1.))
 
     def test_temperature_falls_but_adiabat_can_rise_fall_or_stay_constant(self):
         g = planar(np.linspace(0., 1., 33))
@@ -101,6 +103,50 @@ class EntropyMixingTests(unittest.TestCase):
         self.assertLess(H[4], 0.)
         self.assertEqual(H[8], 0.)
 
+    def test_directional_work_preserves_axial_weights_and_transverse_excess(self):
+        g = planar(np.arange(33.))
+        p = np.exp(-g.center/8.)
+        U, KL, J = initial(g, 1., p, .003*p)
+        KL = np.column_stack((.2*KL, .8*KL*[1., .01]))
+        model = cascade.Cascade(mixing=1.e8, decay=0., separate_wakes=True)
+        J[:, 0] = .18*np.sign(g.center-16.)
+        f = np.linspace(0., 1., 32)
+        new, after, memory, H, work, _, direction = step(model, g, U, KL, J, 1.e6, axial=f)
+        self.assertLess(work.min(), 0.)
+        self.assertGreater(work.max(), 0.)
+        assert_allclose(new[:, 2], U[:, 2]-np.diff(H), rtol=3.e-14)
+        assert_allclose(cascade.energy(after), cascade.energy(KL)+work, rtol=3.e-14)
+        gain = after[:, 0]/KL[:, 0]
+        self.assertGreaterEqual(gain.min(), .5)
+        assert_allclose(direction*after[:, 2], gain*f*KL[:, 2], rtol=3.e-14)
+        excess = np.maximum(1.-3.*f, 0.)*KL[:, 2]
+        assert_allclose(np.maximum(1.-3.*direction, 0.)*after[:, 2], excess, atol=1.e-17)
+        assert_allclose(after[:, 3], .01*after[:, 2], rtol=3.e-14)
+        s, t = adiabat(g, U, KL), adiabat(g, new, after)
+        assert_allclose(t.sum(), s.sum(), rtol=3.e-14)
+        self.assertGreater(np.sum(np.log(t/s))-.5*np.sum(memory**2-J**2), 0.)
+
+        scalar = step(model, g, U, KL, J, 1.e6)
+        isotropic = step(model, g, U, KL, J, 1.e6, axial=np.full(32, 1./3.))
+        for a, b in zip(scalar, isotropic[:-1], strict=True):
+            assert_allclose(a, b, rtol=3.e-14)
+        assert_array_equal(isotropic[-1], 1./3.)
+
+    def test_purely_transverse_wakes_cannot_mix_along_the_tube(self):
+        g = planar(np.arange(5.))
+        U, KL, J = initial(g, 1., 1.+g.center, .1)
+        KL = np.column_stack((0.*KL, KL))
+        J += .1
+        model = cascade.Cascade(mixing=.3, decay=0., separate_wakes=True)
+        new, eddies, memory, H, work, _, axial = step(model, g, U, KL, J, 1., axial=np.zeros(4))
+        assert_array_equal(new, U)
+        assert_array_equal(eddies, KL)
+        for value in (memory, H, work, axial):
+            assert_array_equal(value, 0.)
+        # Pure transverse injection doubles K, leaving the axial variance fixed.
+        assert_allclose(mixing.dilute(J, KL, 2.*KL, axial=np.ones(4), next_axial=np.full(4, .5)), J)
+        assert_allclose(mixing.dilute(J, KL, 2.*KL, axial=np.ones(4)), J/np.sqrt(2.))
+
     def test_weak_mode_in_wave_and_diffusion_limits(self):
         g = planar(np.linspace(0., 1., 257))
         mode = np.cos(2*np.pi*g.center)
@@ -135,13 +181,21 @@ class EntropyMixingTests(unittest.TestCase):
         self.assertLess(np.std(eddies[:, 0]), np.std(k))
 
     def test_delayed_cloud_wakes_on_moving_grid_restart(self):
+        self.check_restart()
+
+    def test_directional_wakes_in_moving_tube_restart(self):
+        self.check_restart(WakeStress(.84, 4.6))
+
+    def check_restart(self, stress=None):
         R = 3.e18
-        eddies = cascade.Cascade(.1, R/10, mixing=.3, separate_wakes=True)
+        eddies = cascade.Cascade(.1, R/10, mixing=.3, separate_wakes=True, ejecta_drag=1. if stress else 0.)
         medium = Medium(clouds=Clouds(0., 2.e6, 1.e29, 7.e11), wake=Wake(),
-                        turbulence=eddies, cascade_delay=True, entropy_mixing=True)
+                        turbulence=eddies, cascade_delay=True, entropy_mixing=True, stress=stress)
         wind = Wind(np.linspace(0., 2*R, 11), R, hydrogen(), medium=medium, mode="cie",
-                    mass=1.e19, power=1.e34, material_face=5, material_cells=1)
-        s = wind.initial(.2, 2.e6, 1.e7, clouds=CloudSeed(1.e-26), eddies=(1.e6, R/20))
+                    mass=1.e19, power=1.e34, material_face=5, material_cells=1,
+                    geometry=Flared(R, R, omega=np.pi) if stress else None)
+        cold = 1.e-26*(wind.inputs.grid.center > R) if stress else 1.e-26
+        s = wind.initial(.2, 2.e6, 1.e7, clouds=CloudSeed(cold), eddies=(1.e6, R/20))
         mid = wind.advance(s, 2.e10)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"wind.npz"
@@ -157,5 +211,8 @@ class EntropyMixingTests(unittest.TestCase):
         self.assertTrue(np.all(abs(profile["turbulent_power"]) <= profile["turbulent_heat_cap"]))
         self.assertFalse(profile["turbulent_flux_clipped"].any())
         self.assertNotEqual(wind.transfers(state)["entropy_work"], 0.)
+        if stress:
+            self.assertGreater(wind.transfers(state)["ejecta_drag"], 0.)
+            self.assertTrue(np.any(profile["sigma_axial"] > profile["sigma_transverse"]))
         for key in ("energy", "turbulent_energy"):
             assert_allclose(wind.residuals(state)[key]/(s.initial[2]+state.source[2]), 0., atol=2.e-12)

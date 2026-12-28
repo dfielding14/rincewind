@@ -99,12 +99,14 @@ def _stream(p, model, g, U, ions, extra, dt, track):
         g, model, state, dt, track, wake_source=extra.axial is not None or model.cascade_delay)
     if model.cascade_delay:
         extra = extra._replace(stages=bands.deposit(extra.stages, new.KL, source[0], -1))
-    if extra.axial is not None:
-        axial = stress.deposit(model.stress, extra.axial, new.hot[:, 0], new.KL, source[0], dt)
+    old_axial = extra.axial
+    if old_axial is not None:
+        axial = stress.deposit(model.stress, old_axial, new.hot[:, 0], new.KL, source[0], dt)
         extra = extra._replace(axial=axial)
     if model.entropy_mixing:
         keep = 1.-b.entrained.sum(0)/(U[:, 0]+.5*b.dispersed.sum(0))
-        extra = extra._replace(J=entropy_mixing.dilute(extra.J, extra.KL, new.KL, keep))
+        J = entropy_mixing.dilute(extra.J, extra.KL, new.KL, keep, axial=old_axial, next_axial=extra.axial)
+        extra = extra._replace(J=J)
     elif model.turbulence is not None and model.turbulence.flux_memory:
         J = flux_memory.exchange(extra.J, U[:, 0], new.hot[:, 0],
                                  b.entrained.sum(0), b.dispersed.sum(0))
@@ -226,11 +228,13 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         source = book.wake_energy.sum(0)*(1.-.5*removed)
     if model.cascade_delay:
         extra = extra._replace(stages=bands.deposit(extra.stages, book.KL, source, -1))
-    if extra.axial is not None:
-        axial = stress.deposit(model.stress, extra.axial, after[:, 0], book.KL, source, dt)
+    old_axial = extra.axial
+    if old_axial is not None:
+        axial = stress.deposit(model.stress, old_axial, after[:, 0], book.KL, source, dt)
         extra = extra._replace(axial=axial)
     if model.entropy_mixing:
-        extra = extra._replace(J=entropy_mixing.dilute(extra.J, KL, book.KL, 1.-removed))
+        J = entropy_mixing.dilute(extra.J, KL, book.KL, 1.-removed, axial=old_axial, next_axial=extra.axial)
+        extra = extra._replace(J=J)
     elif KL is not None and model.turbulence.flux_memory:
         J = flux_memory.exchange(extra.J, U[:, 0], after[:, 0],
                                  book.grow.sum(0), book.loss.sum(0))
