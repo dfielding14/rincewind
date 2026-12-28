@@ -96,6 +96,8 @@ class Wind:
     species in inputs.plasma. All original atomic and group indices survive.
     For a variable area, give a geometry and set tube to the number of
     polar angles per hemisphere for an open circular lobe.
+    With individually tracked material_cells, material_substeps > 1 allows
+    several hydrodynamic steps per radiation and chemistry update.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
     """
 
@@ -104,7 +106,8 @@ class Wind:
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
-                 material_face=None, material_cells=0, focus=None, reservoir=None, pressure_sink=False,
+                 material_face=None, material_cells=0, material_substeps=1, focus=None,
+                 reservoir=None, pressure_sink=False,
                  geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None,
                  conduction=None):
         if mode not in ("nei", "pie", "cie"):
@@ -163,6 +166,11 @@ class Wind:
             mesh = material.setup(g, material_face, radius, annuli, focus, potential, material_cells)
         elif focus is not None or material_cells != 0:
             raise ValueError("Set material_face before requesting focus or material_cells")
+        if (isinstance(material_substeps, (bool, np.bool_))
+                or not isinstance(material_substeps, (int, np.integer)) or material_substeps < 1):
+            raise ValueError("material_substeps must be a positive integer")
+        if material_substeps > 1 and (not material_cells or medium is not None):
+            raise ValueError("material_substeps > 1 requires material_cells and a single gas phase")
         ng = len(plasma.photon)
         source = history(age, mass, power, photons, ng)
         background = checked(np.broadcast_to(background, ng), (ng,), "background")
@@ -230,7 +238,8 @@ class Wind:
                    mesh, reservoir, setup, ejecta))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor),
-                               geometry=geometry, medium=model, conduction=conduction)
+                               geometry=geometry, medium=model, conduction=conduction,
+                               material_substeps=int(material_substeps))
 
     @property
     def geometry(self):
