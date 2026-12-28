@@ -166,3 +166,25 @@ amplifies light. An unconverged state or a line depth divided by
 $1+\tau_d$ outside $[-0.826,4.85\times10^8]$ gives invalid powers.
 The wind then retries with a shorter step. Strong masers require
 a different treatment.
+
+For concentric layers, a nominal depth uses the full cloud diameter.
+A thin layer may amplify the line only slightly along its longest
+chord. Let $a=1-e^{-1.75}\simeq0.826$ and define
+$g_i=\max(0,-\tau_i-a\tau_{d,i})$ for each layer at line center.
+This bounds the gain per diameter even away from line center.
+Write $w_i=(R_i^2-R_{i-1}^2)/R^2$ for the projected annulus area
+relative to the full disk. The [layer solver](../rincewind/radhydro/shell_lines.py)
+requires
+$$
+\sqrt{\max_i g_i\,\sum_i w_i g_i}\ \le a.
+$$
+
+To see the bound, measure radii in units of $R$ and path lengths
+in diameters. On a ray with impact parameter $b$, the weight per
+$d(r^2)$ is $1/(2\sqrt{r^2-b^2})$. The largest possible integral
+puts all of $\sum_i w_i g_i$ next to the tangent point at the
+maximum value of $g$. This also bounds every shorter path.
+The test recovers the uniform limit and is unchanged if a layer
+is split into identical parts. It can reject some widely separated
+weakly amplifying layers. This is a bound for the continuous Gaussian
+profile. Vary both ray and frequency sampling to check the numerical fluxes.

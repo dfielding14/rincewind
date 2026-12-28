@@ -23,6 +23,18 @@ def _linear(f, y):
     return jnp.linalg.solve(jax.vmap(f)(jnp.eye(y.size)).T, y)
 
 
+def _weak_gain(area, depth, dust):
+    """Bound the gain along any chord. Clip only the iterates of the solver."""
+    gain = jnp.maximum(0., X[0]*dust - depth)
+    # An annulus of relative area a spans at most sqrt(a) diameters.
+    # Packing all gain at its peak next to a tangent gives the upper bound.
+    bound2 = gain.max(0) * (area @ gain)
+    weak = bound2 <= X[0]**2
+    factor = -X[0]/jnp.sqrt(jnp.maximum(X[0]**2, bound2))
+    safe = jnp.where(weak | (gain == 0.), depth, X[0]*dust - factor*gain)
+    return safe, jnp.all(weak)
+
+
 def _broyden(f, x):
     """Accelerate iteration of x - f(x) using secants of the inverse Jacobian."""
     eye = jnp.eye(len(x))
@@ -55,11 +67,11 @@ def solve(grid, A, energy, ratio, up, down, column, width, dust, order=16):
     that layer's properties.
     Multiply powers [erg/cm²/s] by total cloud volume / diameter. Summed over
     transitions, cooling equals local collisional energy loss, which can be negative.
-    Nonconvergence or strong local inversions as in trapping.radiation give NaN powers.
+    Nonconvergence or a large upper bound on gain along a chord gives NaN powers.
     """
     wave = HC/jnp.where(energy > 0., energy, jnp.inf)
     scale = (column/width)[:, None]*A*wave**3/(8*jnp.pi*jnp.sqrt(2*jnp.pi))
-    limit = X[0]*(1.+dust)
+    area = grid.area.reshape(len(column), -1).sum(1)
 
     def rates(x, local):
         q = x.reshape(-1, 2)
@@ -67,11 +79,12 @@ def solve(grid, A, energy, ratio, up, down, column, width, dust, order=16):
         lower, upper = p[:, LOWER], p[:, UPPER]
         contrast = ratio*lower-upper
         depth = scale*contrast
-        beta, grain, pair = transfer(grid, jnp.maximum(limit, depth), dust, width, order, local=local)
-        return p, upper, contrast, depth, beta, grain, pair*scale[None, :]
+        safe, weak = _weak_gain(area, depth, dust)
+        beta, grain, pair = transfer(grid, safe, dust, width, order, local=local)
+        return p, upper, contrast, depth, beta, grain, pair*scale[None, :], weak
 
     def balance(x):
-        _, upper, _, _, loss, _, pair = rates(x, True)
+        _, upper, _, _, loss, _, pair, _ = rates(x, True)
         # Keep photons absorbed again in the same layer out of the decay
         # rate. Photons from other layers induce upward and downward rates.
         pump = A*(pair*upper[None, :]).sum(1)
@@ -80,11 +93,11 @@ def solve(grid, A, energy, ratio, up, down, column, width, dust, order=16):
 
     start = populations(up, down+A)
     x = jax.lax.custom_root(balance, start[:, 1:].ravel(), _broyden, _linear)
-    p, upper, contrast, depth, beta, grain, pair = rates(x, False)
+    p, upper, contrast, depth, beta, grain, pair, weak = rates(x, False)
     # Count line exchange with opposite signs for the two participating shells.
     flow = upper[:, None]*contrast[None, :]-contrast[:, None]*upper[None, :]
     net = upper*(beta+grain.sum(1)) + (pair*flow).sum(1)
     power = (column*grid.fraction)[:, None]*(energy*A)
-    power = jnp.where(jnp.all(depth >= limit), power, jnp.nan)
+    power = jnp.where(weak, power, jnp.nan)
     emitted = power*upper
     return Result(p, depth, emitted*beta, (emitted[:, None]*grain).sum(0), power*net)
