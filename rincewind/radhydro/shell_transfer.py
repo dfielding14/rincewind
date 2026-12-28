@@ -22,9 +22,9 @@ def _segment(t):
     """Transmission and mean paths for incident and local light, in segment lengths."""
     trans = jnp.exp(-t)
     small = abs(t) < 1.e-3
-    safe = jnp.where(small, 1., t)
-    incoming = (1.-trans)/safe
-    local = jnp.where(small, .5-t*(1/6-t*(1/24-t/120)), (1.-incoming)/safe)
+    inverse = 1./jnp.where(small, 1., t)
+    incoming = (1.-trans)*inverse
+    local = jnp.where(small, .5-t*(1/6-t*(1/24-t/120)), (1.-incoming)*inverse)
     return trans, jnp.where(small, 1.-t*local, incoming), local
 
 
@@ -37,39 +37,48 @@ def transfer(grid, depth, dust, width, order=16, *, local=False):
     With local=True, return one minus self absorption in place of escape.
     """
     phi, mass = doppler(width, order)
-    ds = grid.length[:, :, None, None]
     tau = depth[:, None, :]*phi[..., None]+dust[:, None, :]
-    trans, path, own = _segment(ds*tau[:, None])
-    path, own = ds*path, ds**2*own
     n = len(width)
-    beta, grain, pair = [], {}, {}
-    inner = 1.
+    rays = len(grid.area)//n
+
+    def segment(i, length):
+        ds = length[:, None, None]
+        trans, path, own = _segment(ds*tau[i])
+        return trans, ds*path, ds**2*own
 
     def average(i, ray):
         # Projected area times diameter is 3/2 times the sphere volume.
-        weight = 1.5*grid.area[:, None]*mass[i]/grid.fraction[i]
+        weight = 1.5*grid.area[:len(ray), None]*mass[i]/grid.fraction[i]
         return (weight[..., None]*ray).sum((0, 1))
 
-    for i in range(n):
-        # Far-side emission traverses both halves of every inner layer.
-        outward = path[i]*(1.+trans[i]*inner)
-        local_path = 2.*own[i]+path[i]**2*inner
-        grain[i, i] = average(i, local_path)*dust[i]
+    half = [segment(i, grid.length[i, :i*rays]) for i in range(n)]
+    beta, path, pair = [], {}, {}
+    weight = grid.fraction*width
+    inner = 1.
+    for i, (t, h, p) in enumerate(half):
+        # Inner rays cross i twice, separated by the inner layers. Rays
+        # in annulus i cross one continuous segment. Outer rays miss i.
+        T, H, P = segment(i, 2.*grid.length[i, i*rays:(i+1)*rays])
+        outward = jnp.concatenate((h*(1.+inner*t), H))
+        own = jnp.concatenate((2.*p+h**2*inner, P))
+        path[i, i] = average(i, own)
         if local:
             # Own dust + photons leaving i, including those absorbed farther in.
-            loss = (2.-(1.-trans[i])*inner)*path[i] + dust[i]*local_path
+            loss = jnp.concatenate((h*(2.-(1.-t)*inner), H)) + dust[i]*own
         pair[i, i] = jnp.zeros_like(depth[i])
-        inner = inner*trans[i]**2
+        inner = jnp.concatenate((inner*t**2, T))
         for j in range(i+1, n):
-            # Reversing the ray gives the same path between the two layers.
-            link = outward*path[j]
-            for a, b in ((i, j), (j, i)):
-                grain[a, b] = average(a, link)*dust[b]
-                pair[a, b] = average(a, link*phi[b, :, None])
-            outward = outward*trans[j]
+            trans, incoming, _ = half[j]
+            link = outward*incoming[:len(outward)]
+            path[i, j], path[j, i] = average(i, link), average(j, link)
+            # The line integral contains both profiles. Reversing the
+            # ray only changes the emitting volume and profile normalization.
+            pair[i, j] = average(i, link*phi[j, :, None])
+            pair[j, i] = pair[i, j]*weight[i]/weight[j]
+            outward *= trans[:len(outward)]
         beta.append(average(i, loss if local else outward))
 
     def matrix(q):
         return jnp.stack([jnp.stack([q[i, j] for j in range(n)]) for i in range(n)])
 
-    return jnp.stack(beta), matrix(grain), matrix(pair)
+    return jnp.stack(beta), matrix(path)*dust, matrix(pair)
