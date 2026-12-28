@@ -87,11 +87,12 @@ def exchange(U, C, x, dt, gravity, model, cooling, *, time=0., geometry=None,
     if not resolved:
         tally = jax.tree.map(lambda a: a.sum(0), tally)
     if KL is not None:
-        J = U[:, 4+turbulence.width:-5]
+        work = 4+turbulence.width+turbulence.flux_width
+        J = U[:, 4+turbulence.width:work]
         if turbulence.flux_memory:
             J = flux_memory.exchange(J, U[:, 0], gas[:, 0], G, L)
-        # Work, drag heat, wake injection, dropout and limiter heat.
-        gas = jnp.column_stack((gas, ledger.KL, J, U[:, -5:-3],
+        # Carry work and heat counters through cloud exchange.
+        gas = jnp.column_stack((gas, ledger.KL, J, U[:, work:-3],
                                 U[:, -3]+_sum_classes(ledger.wake_energy),
                                 U[:, -2]+_sum_classes(ledger.dropout), U[:, -1]))
     elif U.shape[1] > 4:

@@ -27,6 +27,7 @@ class Cascade:
     mixing: float = 0.
     separate_wakes: bool = False
     flux_memory: bool = False
+    ejecta_drag: float = 0.
 
     @property
     def width(self):
@@ -47,6 +48,8 @@ class Cascade:
             raise ValueError("Use finite, nonnegative cascade parameters")
         if self.fraction >= 1. or (self.fraction > 0. and self.length == 0.):
             raise ValueError("Require fraction < 1 and a positive driving length for stellar stirring")
+        if self.ejecta_drag > 1.:
+            raise ValueError("Choose ejecta_drag in [0, 1]")
 
 
 def inject(energy, length, *, separate=False):
@@ -65,6 +68,17 @@ def total(KL):
 def energy(KL):
     """Extensive turbulent energy K, including both populations if present."""
     return total(KL)[..., 0]
+
+
+def mix_ejecta(model, KL, old_mass, new_mass, supplied):
+    """Thermalize eddy motion as the wind picks up fresh stellar ejecta.
+
+    Apply between the two half deposits of stellar power. With full drag
+    and no advection the remaining fraction is old_mass / new_mass.
+    """
+    q = model.ejecta_drag*supplied
+    lost = jnp.minimum(2.*q/(old_mass+new_mass+q), 1.)
+    return KL*(1.-lost[:, None]), lost*energy(KL)
 
 
 def fields(mass, KL):

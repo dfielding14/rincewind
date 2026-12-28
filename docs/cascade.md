@@ -52,6 +52,7 @@ Drag represents the transfer of energy through an unresolved cascade into heat. 
 | Parameter | Default | Meaning |
 |---|---:|---|
 | `fraction` | 0 | $\eta$, the stellar power fraction assigned to eddies, $0\leq\eta<1$ |
+| `ejecta_drag` | 0 | Efficiency $m$ of heating as new stellar mass joins existing motions, $0\leq m\leq1$ |
 | `length` | 0 | Stellar driving length $L_d$, positive when $\eta>0$ |
 | `decay` | 1.25 | $C_D$ in the loss per mass $C_D u^3/L$ |
 | `growth` | 0 | $C_L$ for free growth of $L$ in addition to isotropic expansion |
@@ -59,6 +60,22 @@ Drag represents the transfer of energy through an unresolved cascade into heat. 
 | `separate_wakes` | `False` | Evolve separate stellar and wake energies and lengths |
 
 `length` has the same units as radius. There is no grid-dependent eddy floor or ceiling. Check $L$ against the thickness of the flow and the source size before interpreting it as an isotropic scale. With no stirring, zero initial energy remains zero. No Rayleigh–Taylor, viscous shear or shock production is assumed.
+
+### Do new ejecta share the velocity of an eddy?
+
+If stellar ejecta mix locally with moving gas, each eddy has more mass to accelerate. The heating can matter even for a cascade with no decay.
+
+With `ejecta_drag=0.` adding mass to a cell leaves its total random energy $K$ unchanged. The energy per gram $k$ decreases. With `ejecta_drag=1.` the incoming matter carries no fluctuating velocity. Sharing the local fluctuating momentum with it converts part of $K$ to heat. Both choices add the prescribed fraction of stellar power to the motions. Neither changes the mass rate or how the mean radial momentum is added.
+
+At fixed volume with uniform gas, a steady stellar mass rate $\dot M$ and turbulent power $D$, the source equation is
+$$\dot K=D-m\,\dot M\,K/M.$$
+At full drag and over a time $\Delta t$ the solution is
+$$ K_1=\frac{M_0}{M_1}K_0+\frac{1+M_0/M_1}{2}D\Delta t,\qquad M_1=M_0+\dot M\Delta t.$$
+Apply the same attenuation to each eddy population and its length moment between two half steps of stirring. With other mass fluxes or intermediate $m$, use the mean cell mass $\bar M$ over the step and fraction $(2\bar M-m\dot M\Delta t)/(2\bar M+m\dot M\Delta t)$, bounded below by zero.
+
+In the [steady sphere](cascade-tests.md#central-pressure-and-the-wind-at-large-radius) with `decay=0.` and no heat transport, the central turbulent pressure fraction is $5\eta/(5+3m)$. For example `Cascade(.832, R/2., decay=0., ejecta_drag=1.)` gives 52%. Density variations can change the heating if mass is added preferentially to slower or faster material. This single-density model neglects that correlation.
+
+With drag enabled, `turbulent_ejecta_drag` in a wind archive measures the contribution to `turbulent_dissipated`. In a cgs wind read `wind.transfers(s)["ejecta_drag"]`. It is part of `dissipated`, including when the [cascade takes time to develop](cascade-delay.md). This heat is available immediately.
 
 ### What length does the coefficient describe?
 

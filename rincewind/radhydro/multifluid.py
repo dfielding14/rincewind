@@ -128,6 +128,10 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         if b:
             f = b[0]
         work, export = .5*(w1+w2), .5*(e1[0]+e2[0])
+    added = .5*dt*mass*(g.source+mid.source)
+    drag_heat = 0.
+    if model.ejecta_drag:
+        kl, drag_heat = cascade.mix_ejecta(model, kl, U[:, 0], new[:, 0], added)
     advected = kl
     kl += cascade.inject(mid.source*source, model.length, separate=model.separate_wakes)
     if entropy:
@@ -147,8 +151,9 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         new, kl, J, _, mixing_work, heat = entropy_mixing.step(model, h, new, kl, J, dt)
         extra = extra._replace(J=J)
     elif model.flux_memory:
-        added = .5*dt*mass*(g.source+mid.source)
         J = flux_memory.advect(extra.J, U[:, 0], u[:, 0], dt*flow, dt*flow2, added)
+        if model.ejecta_drag:
+            J = flux_memory.pressure_limit(J, advected, drag_heat)
         J = flux_memory.pressure_limit(J, kl, limited)
         new, kl, J, moved, heat = flux_memory.step(model, h, new, kl, J, dt, axial=axial)
         extra = extra._replace(J=J)
@@ -161,7 +166,8 @@ def _cascade(model, g, U, h, new, stages, extra, mass, power, dt, tensor=None):
         extra = extra._replace(KL=before, stages=f)
         if model.mixing and not entropy:
             extra = _carry_stages(model, extra, moved)
-    extra = medium.record(extra, dissipated=heat, stellar_K=2*source, eddy_limited=limited,
+    extra = medium.record(extra, dissipated=heat+drag_heat, ejecta_drag=drag_heat,
+                          stellar_K=2*source, eddy_limited=limited,
                           eddy_work=work+mixing_work, eddy_export=export, entropy_work=mixing_work)
     return new, extra._replace(KL=kl, axial=axial)
 

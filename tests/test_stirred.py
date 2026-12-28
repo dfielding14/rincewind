@@ -75,11 +75,13 @@ class StirredWind(unittest.TestCase):
             parent = Path(tmp)/"parent"
             coarse = bubble(.1, 50., 5., n=16, end=.05, frames=1, checkpoint=parent,
                             clouds=clouds, wake=Wake(), confinement=True,
-                            turbulence=Cascade(fraction=.1, length=.1))
+                            turbulence=Cascade(fraction=.1, length=.1, ejecta_drag=1.))
             fine = refine(parent/"00001.npz", n=32, end=.06, frames=1, checkpoint=Path(tmp)/"fine")
         for key in ("cloud_surface", "turbulent_energy"):
             np.testing.assert_allclose(fine[key][0].reshape(-1, 2).sum(axis=1), coarse[key][-1])
             self.assertGreater(fine[key][-1].sum(), 0.)
+        self.assertGreater(coarse["turbulent_ejecta_drag"][-1], 0.)
+        np.testing.assert_allclose(fine["turbulent_ejecta_drag"][0], coarse["turbulent_ejecta_drag"][-1])
         np.testing.assert_allclose(fine["turbulent_residual"], 0., atol=1.e-11)
         np.testing.assert_allclose(fine["residual"], 0., atol=1.e-9)
 

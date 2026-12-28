@@ -305,7 +305,7 @@ TOTALS = ("growth", "shedding", "splits", "mergers", "mixing_loss", "collision_l
           "dissipated", "dust_absorbed", "dust_heat", "infrared", "cloud_floor",
           "stellar_K", "eddy_work", "eddy_export", "eddy_limited", "initial_K",
           "scattering_work", "escaped_light", "shielded_light", "partial_loss", "skin_heat",
-          "dissolved", "capture_spread", "capture_unsampled")
+          "dissolved", "capture_spread", "capture_unsampled", "ejecta_drag")
 
 INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_shed",
             "internal_drive", "internal_work", "internal_decay", "internal_capture", "internal_collision")
