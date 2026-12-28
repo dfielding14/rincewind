@@ -222,6 +222,10 @@ class Medium:
         law = None if self.clouds is None else self.clouds.law
         if isinstance(law, CloudTail) and law.stretch and law.dispersal and self.internal is None:
             raise ValueError("CloudTail dispersal requires internal cloud turbulence")
+        if isinstance(law, CloudTail) and law.postshock and self.slip_heat != 1.:
+            raise ValueError("A postshock cloud donor requires slip_heat=1")
+        if isinstance(law, CloudTail) and law.n_paths > 1 and self.selective_capture:
+            raise ValueError("Use a single CloudTail mixture with selective capture")
         if self.interface_light not in (True, False, "path"):
             raise ValueError("Choose True, False or 'path' for interface_light")
         if self.interface_light == "path" and not (

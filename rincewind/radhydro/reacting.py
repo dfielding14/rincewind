@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .. import dust
+from .. import cloud_ratios, dust
 from ..radiation.atoms import K_B
 from . import capture, charge, coupling, grain_passage, matter
 from .capture import CP
@@ -167,7 +167,8 @@ def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=N
 
 def _ratio(model, s):
     """Resident grams per gram of hot gas."""
-    return model.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/model.clouds.f_cool
+    f = cloud_ratios.hot_fraction(s, model.clouds)
+    return (1.-f)/f
 
 
 def rate(p, opt, s):
@@ -178,7 +179,7 @@ def rate(p, opt, s):
     ni = len(net.weight)
     hot = matter.layers(s.passive_hot, model.layers)[..., :ni].sum(-2)
     cold = matter.feed(s.passive_cold, model.layers, model.exchange_depth, ni)
-    f = 1./(1.+_ratio(model, s))
+    f = cloud_ratios.hot_fraction(s, model.clouds)
     ions = f[..., None]*hot+(1.-f[..., None])*cold
     end = CP*s.temperature
     paid = CP*(s.pressure/s.rho-s.temperature)+.5*s.slip**2
@@ -191,6 +192,25 @@ def rate(p, opt, s):
     return jnp.where(hit, 1./jnp.where(hit, path.time, 1.), 0.)
 
 
+def _light(p, opt, s, paid, stirring, spent, emitted):
+    """Use each blend's own equilibrium spectrum for its unsampled heat."""
+    law = opt.medium.clouds.law
+    if law.n_paths == 1:
+        cie, _ = capture.spectrum(p, opt, s)
+        photons = emitted+jnp.maximum(0., paid-spent)[..., None]*cie
+        if stirring is not None:
+            photons = jnp.stack((photons, stirring[..., None]*cie))
+        return photons
+    shares = law.shares(s)
+    spare = jnp.maximum(0., paid*shares-spent)
+    if stirring is None:
+        photons, _ = capture.combine(p, opt, s, spare)
+        return photons+emitted.sum(0)
+    budgets = jnp.stack((spare, stirring*shares), axis=1)
+    photons, _ = capture.combine(p, opt, s, budgets)
+    return photons.at[0].add(emitted.sum(0))
+
+
 def process(p, opt, s, book, cold, donors, duration, hot_mass):
     """React surviving donor pairs using the actual heat paid in this substep."""
     net, model = p.plasma, opt.medium
@@ -200,7 +220,17 @@ def process(p, opt, s, book, cold, donors, duration, hot_mass):
     supplied, remaining, incoming, resident, protected = donors
     ratio = _ratio(model, s)
     supplied = jnp.where(cold[..., 0] > 0., supplied, 0.)
-    hot, cycled, peak = grain_passage._pairs(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
+    cycles = duration*s.inv_capture
+    law = model.clouds.law
+    if law.n_paths > 1:
+        hot, cycled, peak = grain_passage._path_pairs(
+            supplied, remaining, ratio, cycles, hot_mass, law.shares(s))
+    else:
+        hot, cycled, peak = grain_passage._pairs(supplied, remaining, ratio, cycles, hot_mass)
+
+    def collect(x):
+        return x.sum(0) if law.n_paths > 1 else x
+
     hot = jnp.where(ratio > 0., cycled/jnp.where(ratio > 0., ratio, 1.), hot)
     mass = (1.+ratio)*hot
     pair = incoming+ratio[..., None]*resident
@@ -218,25 +248,29 @@ def process(p, opt, s, book, cold, donors, duration, hot_mass):
     hit = path.enthalpy <= capture.goal(model.clouds.law, start, end)
     mass = jnp.where(hit, mass, 0.)
     after = matter.layers(cold[..., 5:], model.layers)
-    old = jnp.minimum(mass[..., None, None]*x, after[..., :ni])
+    old = mass[..., None, None]*x
+    if law.n_paths > 1:
+        # Keep roundoff in shared donors from producing negative ions.
+        total = collect(old)
+        old *= jnp.minimum(1., after[..., :ni]/jnp.where(total > 0., total, 1.))
+    else:
+        old = jnp.minimum(old, after[..., :ni])
     # Preserve each layer's inventory of each element, including depletion.
     a = path.ions@net.members
     y = path.ions/jnp.where(a > 0., a, 1.)[..., net.element]
     new = (old@net.members)[..., net.element]*y[..., None, :]
-    binding = ((new-old).sum(-2))@net.binding
-    record = after.at[..., :ni].set(after[..., :ni]-old+new).reshape(cold[..., 5:].shape)
+    binding = collect((new-old).sum(-2))@net.binding
+    ions = jnp.maximum(0., after[..., :ni]-collect(old))+collect(new)
+    record = after.at[..., :ni].set(ions).reshape(cold[..., 5:].shape)
     passage = None
     if grains is not None:
         hot = mass/(1.+ratio)
         record, passage = grain_passage.sputter(p, opt, donors, hot, ratio*hot, record, path.erosion)
     # Material stripped in the same step or lacking a partner cannot
     # donate ions. Keep the equilibrium spectrum for its mechanical loss.
-    spare = jnp.maximum(0., paid-mass*(start-path.enthalpy))
-    cie, _ = capture.spectrum(p, opt, s)
-    photons = mass[..., None]*path.photons+spare[..., None]*cie
-    if book.stirring is not None:
-        photons = jnp.stack((photons, reserve[..., None]*cie))
-    missed = jnp.maximum(book.grow-mass/(1.+ratio), 0.)
+    photons = _light(p, opt, s, paid, book.stirring,
+                     mass*(start-path.enthalpy), mass[..., None]*path.photons)
+    missed = jnp.maximum(book.grow-collect(mass/(1.+ratio)), 0.)
     book = book._replace(radiation=book.radiation-binding, photons=photons,
                          capture_unsampled=missed, passage=passage)
     return cold.at[..., 5:].set(record), book, jnp.max(peak)

@@ -52,6 +52,10 @@ The powers of the cooling time draw on [Fielding et al.](https://arxiv.org/abs/2
 
 ## Which cooling time?
 
+Start with one mixture. To test a distribution of hot fractions or an
+unresolved shock, see [Mixtures in a fast wind](cloud-mixtures.md).
+That example also shows how to inspect instantaneous rates in a snapshot.
+
 Let $\theta=P/\rho$ be the thermal pressure per unit density and $x=f_{\rm cool}/(f_{\rm cool}+f_{\rm mix}\sqrt{\theta_h/\theta_c})$ the hot mass fraction in a trial blend. With $c_p=\gamma/(\gamma-1)$, use starting enthalpy
 \[
 h_i=c_p[x\theta_h+(1-x)\theta_c]+\tfrac12 x(1-x)w^2.

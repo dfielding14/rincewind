@@ -1,12 +1,45 @@
 """Check whether pressure-confined clouds can neglect self-gravity and sound delays."""
 
+from functools import partial
+
+import jax
+import jax.numpy as jnp
 import numpy as np
 
+from .. import clouds
 from ..cloud_laws import tail_encounters
 from ..physics import GAMMA
-from . import response
+from . import events, interface, matter, response
 
 G = 6.6743e-8   # Newtonian constant of gravitation [cm³ g⁻¹ s⁻²]
+
+
+@partial(jax.jit, static_argnames="opt")
+def _rates(p, opt, g, state):
+    cfg, extra = opt.medium, state.medium
+    material = jnp.column_stack((state.ions, extra.grains))
+    record = matter.distribute(material, jnp.zeros(len(state.U)), cfg.layers)
+    hot = jnp.column_stack((state.U, record))
+    cooling = p.medium.collisions
+    fields = partial(interface.cooling_times, p, opt)
+    local, _ = events.conditions(g, hot, extra, cfg, cooling, fields)
+    moments = {key: getattr(extra, key) for key in clouds._moments(cfg.clouds)}
+    s = local(extra.cold, extra.cloud_K, extra.cloud_V, moments, state.time)
+    return s, clouds._rates(s, cfg.clouds, cooling)
+
+
+def cloud_rates(wind, state):
+    """Instantaneous local conditions and gross exchange rates in cgs units.
+
+    Return clouds.Local and clouds.Rates, before donor limits, collisions
+    and remnant destruction. Rates have axes (stream, radial cell). The
+    inverse cooling times in Local.inv_capture can have a leading path
+    axis. For the amounts transferred over time use wind.transfers(state).
+    """
+    cfg = wind.options.medium
+    if cfg is None or cfg.clouds is None or cfg.stripped is not None:
+        raise ValueError("Supply a cloudy wind without detached streams")
+    return _rates(wind.inputs, wind.options, wind.grid(state), state)
 
 
 def _binding(mass, radius):

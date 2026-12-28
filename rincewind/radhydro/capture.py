@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from .. import cloud_ratios
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, composition, line_cooling, matter
@@ -248,10 +249,8 @@ def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
     cold = matter.feed(s.passive_cold, model.layers, model.exchange_depth, ni)
     cold = jnp.where(s.present[..., None], cold, hot)
     T = s.temperature/(K_B*(cold @ (net.weight+net.electrons)))
-    # Use the same hot and cold feed rates as MixingParcel.
     clouds = model.clouds
-    norm = clouds.f_cool + clouds.f_mix*jnp.sqrt(s.temperature_ratio)
-    f = (clouds.f_cool/jnp.where(norm > 0., norm, 1.) if hot_fraction is None
+    f = (cloud_ratios.hot_fraction(s, clouds) if hot_fraction is None
          else jnp.broadcast_to(hot_fraction, s.M.shape))
     mixed = f[..., None]*hot + (1.-f[..., None])*cold
     abundance = mixed @ net.members if composition.variable(p) else None
@@ -262,7 +261,8 @@ def _mixture(p, opt, s, hot_fraction=None, *, sputtering=False):
         mixed = mixed.at[..., -1].set(0.)
         abundance = mixed @ net.members
     first = CP*(f*(s.pressure/s.rho)+(1.-f)*s.temperature)
-    first += .5*model.slip_heat*f*(1.-f)*s.slip**2
+    b = cloud_ratios.speed_ratio(s, clouds.law)
+    first += .5*model.slip_heat*f*(1.-b*b*f)*s.slip**2
     if model.capture_eddy_heat:
         first += f*eddy_heat(model, s)
     if opt.mode == "nei":
@@ -316,8 +316,11 @@ def goal(law, first, last):
 def fields(p, opt, s, *, hot_fraction=None):
     """Time to reach the cloud kinetic temperature and optional escaped heat."""
     clouds, grid = opt.medium.clouds, p.medium.capture
-    T, supported, first, last, energy, rate, *_ = _mixture(p, opt, s, hot_fraction)
     law = clouds.law
+    if hot_fraction is None and getattr(law, "n_paths", 1) > 1:
+        fractions = cloud_ratios.hot_fraction(s, clouds)
+        return jax.lax.map(lambda f: fields(p, opt, s, hot_fraction=f), fractions)
+    T, supported, first, last, energy, rate, *_ = _mixture(p, opt, s, hot_fraction)
     escape = None
     if hot_fraction is None and getattr(law, "partial_cooling", False):
         escape = law.escape_rate(s, clouds)/s.pressure
@@ -383,17 +386,11 @@ def window(p, opt, s, live):
     return jax.lax.cond(jnp.any(live>0.), evaluate, lambda: (zero, zero))
 
 
-def spectrum(p, opt, s, full=1., partial=0.):
-    """Band photons and unassigned energy for two prompt heat budgets [erg].
-
-    Supply full cooling of condensed gas and partial cooling of escapers
-    separately. Unassigned energy has no accessible trajectory. Radiation
-    outside the transported bands also contributes to the bolometric loss.
-    """
+def _spectrum(p, opt, s, full, partial, hot_fraction=None):
     bands = p.medium.capture.bands
     if bands is None:
         raise ValueError("Build the cooling table with spectrum=True")
-    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s)
+    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s, hot_fraction)
     clouds = opt.medium.clouds
     law = clouds.law
     escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None
@@ -414,3 +411,38 @@ def spectrum(p, opt, s, full=1., partial=0.):
         by_element = by_element.reshape((*coeff.shape[:-1], *bands.shape[1:]))
         photons = (by_element*abundance[..., None]).sum(-2)
     return photons, jnp.maximum(full+partial-heat.sum(-1), 0.)
+
+
+def combine(p, opt, s, budgets):
+    """Photons and assigned heat for a separate budget per cooling path.
+
+    The leading axis is the mixture. There can be separate prompt and
+    reserved budgets for each mixture. Evaluate one spectrum at a time.
+    """
+    f = cloud_ratios.hot_fraction(s, opt.medium.clouds)
+
+    def emit(i, total):
+        photons, missing = _spectrum(p, opt, s, 1., 0., f[i])
+        return (total[0]+budgets[i][..., None]*photons,
+                total[1]+budgets[i]*(1.-missing))
+
+    empty = jnp.zeros((*budgets.shape[1:], len(p.plasma.photon))), jnp.zeros_like(budgets[0])
+    return jax.lax.fori_loop(0, len(f), emit, empty)
+
+
+def spectrum(p, opt, s, full=1., partial=0.):
+    """Band photons and unassigned energy for two prompt heat budgets [erg].
+
+    Supply full cooling of condensed gas and partial cooling of escapers
+    separately. Unassigned energy has no accessible trajectory. Radiation
+    outside the transported bands also contributes to the bolometric loss.
+    """
+    clouds = opt.medium.clouds
+    if getattr(clouds.law, "n_paths", 1) == 1:
+        return _spectrum(p, opt, s, full, partial)
+    if s.inv_capture is None:
+        s = s._replace(**fields(p, opt, s))
+    # Each captured gram pays the same mechanical cost. Apportion the
+    # photons by captured mass.
+    photons, assigned = combine(p, opt, s, clouds.law.shares(s))
+    return jnp.asarray(full)[..., None]*photons, full*jnp.maximum(1.-assigned, 0.)+partial
