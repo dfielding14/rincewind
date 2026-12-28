@@ -18,6 +18,13 @@ class MixedSizes(unittest.TestCase):
         self.model = dust.mixture(self.net, optics=([1.e-5], k, k, k),
                                   mixing=True, depletion=1.)
 
+    def test_underflowed_mass_has_zero_area(self):
+        m = self.model
+        g = dust.GrainState(np.zeros_like(m.size), np.full_like(m.size, 1.e-301))
+        r, area = jax.jit(dust.surface)(m, g)
+        assert_array_equal(r, 0.)
+        assert_array_equal(area, 0.)
+
     def test_linear_distribution(self):
         m = self.model
         lo, hi = m.edges[:-1], m.edges[1:]
