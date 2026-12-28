@@ -26,7 +26,7 @@ class Sources(NamedTuple):
 
 
 def optics(p, model, a, extra):
-    """Geometry and grain optics remain fixed during a chemistry solve."""
+    """Cloud geometry, grain absorption by band and scattering by transfer group."""
     area = jnp.zeros((*a.mass.shape, len(p.plasma.photon)))
     scatter = None
     if p.medium.grains is not None:
@@ -35,6 +35,8 @@ def optics(p, model, a, extra):
         area = cross.absorption
         if model.scattering:
             scatter = cross.transport
+            if p.medium.molecular is not None:
+                scatter = scatter[..., p.medium.molecular.parent]
     volume, radius = matter.cloud_volumes(a, extra, model.layers)
     paths = None
     if model.clouds is not None and len(model.layers) > 1:
@@ -154,18 +156,24 @@ def field(p, opt, g, chords, a, extra, fixed, dt, stars, stored, y, ne, at, *, i
         emitted += interface.sum(0)
     ledger = jnp.stack((stars+outer, emitted, counts.sum((0, 1)), light.escaped))
     shielded = 0. if screen is None else (screen*light.path).sum(0)
-    dust_power = grains*radiant*photon
     boundary = light.boundary
     if groups is not None:
-        rates = (field @ groups.moments).reshape(-1, 4)
+        if scatter is None:
+            rates = field @ groups.moments
+        else:
+            # Photon counts set the yields. Absorbed power reflects work
+            # done by earlier scatterings in the same subgroup.
+            rates = jnp.concatenate((field @ groups.moments[:, :2],
+                                     radiant @ groups.moments[:, 2:]), axis=-1)
         lw_force = (impulse @ groups.moments[:, 0]).ravel()
-        pumping = jnp.column_stack((rates, lw_force))
+        pumping = jnp.column_stack((rates.reshape(-1, 4), lw_force))
         field, ledger = groups.join(field, k), groups.join(ledger, k)
-        dust_power = fixed[0]*field*net.photon
+        radiant = field if scatter is None else groups.join(radiant, k)
         if screen is not None:
             shielded = groups.join(shielded, k)
         if boundary is not None:
             boundary = groups.join(boundary, k)
+    dust_power = fixed[0]*radiant*net.photon
     return coupling.Field(field.reshape(-1, k), source.lost,
                           power.ravel(), force.ravel(), ledger, light.stored,
                           shielded, boundary, dust_power,

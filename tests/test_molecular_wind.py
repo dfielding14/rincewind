@@ -85,7 +85,7 @@ class MolecularWind(unittest.TestCase):
             resumed = self.wind.resume(path)
             assert_array_equal(resumed.medium.h2_total, self.end.medium.h2_total)
         model = self.wind.options.medium
-        for options in (dict(implicit=False), dict(scattering=True), dict(clouds=None)):
+        for options in (dict(implicit=False), dict(clouds=None)):
             with self.assertRaises(ValueError):
                 replace(model, **options)
         for options in (dict(fraction=-.1), dict(efficiency=1.1), dict(formation_heat=5.*EV)):
