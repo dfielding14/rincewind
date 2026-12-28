@@ -418,8 +418,12 @@ def profile(p, model, g, s):
     if model.clouds is not None and model.clouds.stretching:
         spheres = sphere_measure(s.medium.cold)
         shape = jnp.maximum(1., s.medium.surface/jnp.where(spheres > 0., spheres, 1.))
+    lengths = {}
     if s.medium.retained_mass is not None and hasattr(model.clouds.law, "mixing_area"):
         fraction = retained_fraction(s.medium.cold, s.medium.retained_mass)
+        if isinstance(model.clouds.law, CloudTail):
+            lengths["cloud_head_radius"] = radius*jnp.cbrt(fraction)
+            lengths["cloud_tail_length"] = 2.*radius*(shape-1.)
         shape = model.clouds.law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
                   ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
@@ -427,6 +431,7 @@ def profile(p, model, g, s):
                   cloud_radius=radius, interface_area=area*shape,
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
+    fields.update(lengths)
     if s.medium.retained_mass is not None:
         fields["cloud_retained_mass"] = s.medium.retained_mass
     if model.internal is not None:

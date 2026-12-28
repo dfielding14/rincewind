@@ -72,3 +72,23 @@ The complete cooling time diverges if the loss rate approaches zero linearly at 
 For a user law, set `retained_mass=True` to obtain the instantaneous fraction `s.retained`. In the [local kernel](cloud-api.md), initialize `retained_mass=C[..., 0]` and pass `ledger.retained_mass` to the next exchange. Uniform stripping is an assumption about the surviving label, even when the model strips an irradiated skin. Wind and chemical tracers continue to follow the selected layers.
 
 The [sectional model](cloud-bins.md) splits this surviving material with the parent mass. Mergers conserve the sum of the surviving masses. [Sorting by velocity and mass](velocity-bins.md) can pool several histories. A pooled bin has the mass-weighted mean $Z$, which approximates a distribution of head radii by a single head. The raw area moment has at least the value for the new spherical inventory. Vary the bin count before interpreting any enhancement of growth. The [independent-stream exclusions](radiating-clouds.md) for cloud pressure response and internal turbulence still apply.
+
+## Does the interface still fit in the local flow?
+
+Even when the clouds occupy little volume, a long tail can run into another cloud or cross a large pressure gradient. The exchange law assigns its entire surface to the conditions at the cloud's position. In the coupled solver, `wind.phases(state)` reports `cloud_head_radius` and `cloud_tail_length` in cm. Try
+
+~~~python
+import numpy as np
+from rincewind.radhydro import cloud_checks
+
+checks = cloud_checks(wind, state)
+poor = ((checks["tail_pressure_change"] > 1.) |
+        (checks["tail_encounters"] > 1.) |
+        (checks["tail_radius_ratio"] > 1.))
+mass = np.asarray(state.medium.cold[..., 0])
+print("Cloud mass to inspect [g]", mass[poor].sum())
+~~~
+
+Each check is an array indexed by stream and shell. The first estimates $L|\partial_r\ln P|$ from the **local** gradient of total diffuse pressure. It can miss a shock farther along the tail. The second estimates the number of intersections with other clouds, assuming uncorrelated positions at the local number densities $n_j$. A tail of radius $R_h$ sweeps out $\pi L\sum_j n_j(R_h+R_j)^2$ expected encounters, where $R_j$ is the equal-volume radius from class $j$. The third is $L/r$, with height above the midplane for a disk. The ratios are undefined without a head.
+
+Values near one warrant inspection. Check tail lengths against the scale of variation of the radiation field and tube area as well. Compare results with `stretch=0.` and vary the cloud masses. Good energy conservation and spatial convergence alone cannot validate a local source acting over a very long distance.
