@@ -144,7 +144,7 @@ from rincewind.radhydro import reacting
 
 x = np.array([.95, .05])
 path = reacting.follow(net, 1.e-9, x, 6.e13, 8.e12, change=.04, stages=(0, 1))
-assert path.enthalpy <= 8.e12
+assert path.reached(8.e12)
 e = path.exposure
 counts = np.einsum("ti,tig->g", e.pairs, net.bands)
 np.testing.assert_allclose(counts, path.photons, rtol=1.e-12)

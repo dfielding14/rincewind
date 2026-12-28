@@ -29,6 +29,13 @@ class Path(NamedTuple):
     erosion: jax.Array | None  # lost grain radii [cm]
     exposure: Exposure | None = None
 
+    def reached(self, goal):
+        """Did the mixture reach the requested positive thermal enthalpy?"""
+        # Fusing the endpoint arithmetic in a subsequent rate calculation
+        # can round the same target differently from the cooling loop.
+        eps = jnp.finfo(self.enthalpy.dtype).eps
+        return self.enthalpy <= goal*(1.+8.*eps)
+
 
 def _deposit(table, at, sample):
     """Split each integral with exactly the atomic interpolation weights."""
@@ -183,7 +190,7 @@ def rate(p, opt, s):
     start = end+jnp.where(s.active, f*(paid+capture.eddy_heat(model, s)), 0.)
     goal = capture.goal(model.clouds.law, start, end)
     path = follow(net, blend.pressure, ions, start, goal, change=model.capture_nei, light=False)
-    hit = s.active & (path.enthalpy <= goal) & (path.time > 0.)
+    hit = s.active & path.reached(goal) & (path.time > 0.)
     return jnp.where(hit, 1./jnp.where(hit, path.time, 1.), 0.)
 
 
@@ -241,7 +248,7 @@ def process(p, opt, s, book, cold, donors, duration, hot_mass):
     start = end+jnp.where(mass > 0., paid/jnp.where(full > 0., full, 1.), 0.)
     grains = p.medium.grains if model.capture_dust else None
     path = follow(net, blend.pressure, initial, start, end, change=model.capture_nei, grains=grains)
-    hit = path.enthalpy <= capture.goal(model.clouds.law, start, end)
+    hit = path.reached(capture.goal(law, start, end))
     mass = jnp.where(hit, mass, 0.)
     after = matter.layers(cold[..., 5:], model.layers)
     old = mass[..., None, None]*x
