@@ -241,12 +241,17 @@ def _mixture(p, opt, s, hot_fraction=None):
     f = (clouds.f_cool/jnp.where(norm > 0., norm, 1.) if hot_fraction is None
          else jnp.broadcast_to(hot_fraction, s.M.shape))
     mixed = f[..., None]*hot + (1.-f[..., None])*cold
+    abundance = mixed @ net.members if composition.variable(p) else None
+    if model.molecular is not None:
+        # Freeze molecules on this unresolved path. Their binding cancels
+        # between its endpoints. Only the remaining atomic gas assumes CIE.
+        paired = mixed[..., -1:]
+        mixed = mixed.at[..., -1].set(0.)
+        abundance = mixed @ net.members
     first = CP*(f*(s.pressure/s.rho)+(1.-f)*s.temperature)
     first += .5*model.slip_heat*f*(1.-f)*s.slip**2
     if opt.mode == "nei":
         first += mixed @ net.binding
-
-    abundance = mixed @ net.members if composition.variable(p) else None
 
     def sum_elements(values):
         if abundance is None:
@@ -254,6 +259,8 @@ def _mixture(p, opt, s, hot_fraction=None):
         return abundance @ values.T
 
     theta = sum_elements(grid.theta)
+    if model.molecular is not None:
+        theta += paired*net.weight[-1]*K_B*10.**grid.logT
     energy = CP*theta
     if opt.mode == "nei":
         energy += sum_elements(grid.binding)
@@ -261,9 +268,15 @@ def _mixture(p, opt, s, hot_fraction=None):
     # H and He share one multiplier per gram. Neutral excitation counts
     # both the target atom and its H or He collision partner.
     H = 1. if abundance is None else abundance[..., :1]
+    colliders = abundance
+    if model.molecular is not None:
+        # These pretabulated neutral rates combine H and He. Use total H
+        # nuclei as their common proxy on the capture path only.
+        H = H+paired
+        colliders = abundance.at[..., :1].set(H)
     loss = sum_elements(grid.power)*electrons + H*sum_elements(grid.neutral)
     if grid.lines is not None:
-        loss += line_cooling.emission(grid.lines, s.pressure, theta, electrons, abundance)
+        loss += line_cooling.emission(grid.lines, s.pressure, theta, electrons, colliders)
     if p.curve is not None:
         loss = net.nuclei[0]**2*jnp.interp(grid.logT, *p.curve, left=0.)
     # Specific radiated power is rho * loss = P * loss / theta.
@@ -275,7 +288,7 @@ def _mixture(p, opt, s, hot_fraction=None):
         last = (1.-w)*e[..., 0]+w*e[..., 1]
     supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
     supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
-    return T, supported, first, last, energy, loss/theta, electrons, loss, abundance
+    return T, supported, first, last, energy, loss/theta, electrons, loss, abundance, net.nuclei[0]*H/theta
 
 
 def goal(law, first, last):
@@ -364,7 +377,7 @@ def spectrum(p, opt, s, full=1., partial=0.):
     bands = p.medium.capture.bands
     if bands is None:
         raise ValueError("Build the cooling table with spectrum=True")
-    _, supported, first, last, E, rate, electrons, loss, abundance = _mixture(p, opt, s)
+    _, supported, first, last, E, rate, electrons, loss, abundance, _ = _mixture(p, opt, s)
     clouds = opt.medium.clouds
     law = clouds.law
     escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None

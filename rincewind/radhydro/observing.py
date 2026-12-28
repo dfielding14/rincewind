@@ -38,6 +38,7 @@ def columns(wind, state, impact, *, view=None, by_phase=False):
     (x, y) sky points in cm and view=CircularLobe(...). Only that lobe
     contributes. The screen is excluded. For clouds this is the mean
     column over sightlines. Set by_phase=True for a middle phase axis.
+    With molecular chemistry the last column is H₂ molecules per cm².
     """
     g, net = wind.grid(state), wind.inputs.plasma
     _check_view(g, view)
@@ -146,12 +147,21 @@ def intensity(wind, state, impact, *, view=None, transmission=False):
         ds = lengths(sub, impact)
     else:
         ds, source = lengths(g, impact), g.source/g.volume
-    result = _intensity(ds, opacity, source[:, None]*stars, emitted, p.background, reverse=reverse)
+    groups = None if p.medium is None else p.medium.molecular
+    sky = p.background
+    if groups is not None:
+        stars, sky = groups.split(stars), groups.split(sky)
+    result = _intensity(ds, opacity, source[:, None]*stars, emitted, sky, reverse=reverse)
+    if groups is not None:
+        result = groups.join(result, len(net.photon))
     result = dict(zip(("stars", "wind", "background"), np.asarray(result)))
     if diffuse is not None:
         beam = _intensity(ds, opacity, diffuse[parent], emitted, p.background, reverse=reverse)
         result["scattered"] = np.asarray(beam[0])
     if transmission:
         depth = np.asarray(ds).T @ np.asarray(opacity)
-        result["transmission"] = np.exp(-depth if view is not None else -2*depth)
+        transmitted = np.exp(-depth if view is not None else -2*depth)
+        if groups is not None:
+            transmitted = np.asarray(groups.join(transmitted*groups.weight, len(net.photon)))
+        result["transmission"] = transmitted
     return result

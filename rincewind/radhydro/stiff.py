@@ -7,7 +7,7 @@ from .. import cloud_internal
 from ..dust.thermal import collisions
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, composition, exchange, internal, irradiance, matter, occupied, reactions, response
+from . import charge, composition, exchange, internal, irradiance, matter, occupied, pairing, reactions, response
 from . import interface_cx as cx
 
 
@@ -143,8 +143,16 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         if net.exchange is not None:
             field = field._replace(lost=field.lost+prompt)
         rates = charge.photo(net, field.flux)
+        pair = None
+        if model.molecular is not None:
+            molecules = pairing.rates(p, model.molecular, b, y, ne, T, field.h2)
+            pair = molecules[0], sum(molecules[1:4])
         z = charge.advance(net, x0, ne, at, rates, dt, other,
-                           depleted=variable, survive=survive)
+                           depleted=variable, survive=survive, pair=pair)
+        if pair is not None:
+            events, escape, offset, h2_slope = pairing.radiation(
+                model.molecular, m*net.weight[-1], y, z, molecules, field.h2)
+            field = field._replace(lost=field.lost+escape, h2=events)
         if extra.cx_rate is not None:
             z, moved, cx_error = cx.finish(
                 p, opt, a.mass, dt, surface, y, z, rates, survive, weight)
@@ -155,6 +163,8 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         if field.cx is not None:
             radiant += dt*moved*(net.binding[1]/net.weight[1])
         slope = dt*_slope(net, at[0], ne, z)
+        if pair is not None:
+            slope += dt*h2_slope/safe
         if grains is not None:
             states = z.reshape(*a.mass.shape, -1)
             bands = field.flux.reshape(*a.mass.shape, -1)
@@ -193,6 +203,12 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         delta = dt*(z-y)*net.weight
         correction = (delta*(absorbed-emitted)).sum(1)
         dose = (abs(delta)*(absorbed+emitted)).sum(1)/capacity
+        if pair is not None:
+            correction += dt*offset/safe
+            dose += dt*abs(offset)/(safe*capacity)
+            # Resolve the photon yield even for a small molecular absorber.
+            mismatch = abs(z[:, -1]-y[:, -1])/jnp.maximum(z[:, -1], 1.e-20)
+            dose = jnp.maximum(dose, jnp.where(molecules[1]+molecules[2] > 0., mismatch, 0.))
         error = jnp.maximum(jnp.maximum(abs(balance), dose), abs(z-y).max(1))
         ions = z-y
         if net.exchange is not None:
@@ -226,6 +242,10 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         # skin. Fall back locally if it leaves less than 5% of the H I
         # from the implicit rate equation. This changes only the guess.
         guess = jnp.where(guess[:, :1] < .05*z[:, :1], x[0]+r[0], guess)
+        if model.molecular is not None:
+            molecular = z[:, -1]*scale[-1]
+            guess = guess.at[:, -2].set(
+                jnp.where(guess[:, -2] < .05*molecular, molecular, guess[:, -2]))
         if field.cx is not None:
             # Adding the iterate and residual can erase trace H I.
             neutral = z[:, 0]*scale[0]

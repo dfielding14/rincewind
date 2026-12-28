@@ -80,7 +80,7 @@ def photo(net, flux):
     return (flux @ (net.sigma-net.double).T, flux @ net.double.T)
 
 
-def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False, survive=None):
+def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False, survive=None, pair=None):
     ion, auger = light
     up = ne[:, None]*linear(net.impact, at) + ion
     down = ne[:, None]*linear(net.alpha, at)
@@ -92,7 +92,16 @@ def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False, survive=No
         # Outgoing gas rates act on N_end = survive N*. The sum of N*
         # still counts every nucleus, including those deposited on solids.
         up, down, auger = up*survive, down*survive, auger*survive
-    result = solve(x, up, down, auger, dt)
+    if pair is None:
+        result = solve(x, up, down, auger, dt)
+    else:
+        # Order the H chain H₂ ↔ H I ↔ H II within the positive solve.
+        # All three populations count H nuclei and none deposit on grains.
+        form, breakup = pair
+        down = down.at[:, 0].set(form)
+        up = up.at[:, -1].set(breakup)
+        rows = (jnp.roll(a, 1, axis=1) for a in (x, up, down, auger))
+        result = jnp.roll(solve(*rows, dt), -1, axis=1)
     if depleted or survive is not None:
         # Preserve the number of nuclei still in the gas phase.
         total = result @ net.members
@@ -106,12 +115,17 @@ def advance(net, x, ne, at, light, dt, extra=None, *, depleted=False, survive=No
 STEADY = 1.e80
 
 
+def neutral(net):
+    """Atomic neutral stages. Bound H₂ has negative binding energy."""
+    return (net.electrons == 0.) & (net.binding >= 0.)
+
+
 @jax.jit
 def equilibrium(net, temperature, nH, flux):
     """Solve charge neutrality for given T, nH and scalar flux [photons/cm²/s]."""
     at = interval(net.logT, temperature)
     light = photo(net, flux)
-    x = jnp.broadcast_to(net.electrons == 0., (len(nH), len(net.weight))).astype(float)
+    x = jnp.broadcast_to(neutral(net), (len(nH), len(net.weight))).astype(float)
     rho = nH/net.nuclei[0]
     ceiling = (net.members.T @ net.electrons).sum()/net.nuclei[0]
 

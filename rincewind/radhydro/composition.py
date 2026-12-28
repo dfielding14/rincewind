@@ -42,8 +42,10 @@ def variable(p):
 
 
 def hydrogen(p, density, x):
-    """H nuclei per cm³ from the two hydrogen stages per local gram."""
+    """H nuclei per cm³, including any paired hydrogen."""
     n = density*p.plasma.nuclei[0]
+    if p.enrichment is not None and p.medium is not None and p.medium.molecular is not None:
+        return n*(x[..., :2].sum(-1)+x[..., -1])
     return n if p.enrichment is None else n*x[..., :2].sum(-1)
 
 

@@ -7,7 +7,7 @@ from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import buoyancy, charge, composition, grain_budget, internal, irradiance, matter, medium
-from . import interface_cx, multifluid, occupied, response
+from . import interface_cx, multifluid, occupied, pairing, response
 
 
 def _illumination(p, opt, g, chords, a, extra, dt, stars, flux, stored):
@@ -77,6 +77,9 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release, graphite=None):
         deposit = (1.-model.charging.gas_heat)*returned
         local = deposit if local is None else local+deposit
     nH = composition.hydrogen(p, a.density, y)
+    if p.medium.molecular is not None:
+        # Count one grain impact at the H₂ thermal speed per molecule.
+        nH += (2.**-.5-2.)*a.density*y[..., -1]*net.weight[-1]
     heat, ir = dust.exchange(model, solids, power, flux, ne, nH, T, work,
                              line_dust=local)
     extra = medium.record(extra, dust_absorbed=dt*power, dust_heat=dt*heat,
@@ -195,6 +198,13 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
         change = jnp.maximum(change, motion)
     if transient:
         nuclei = net.nuclei.sum() if p.enrichment is None else y @ net.weight
+        if field.h2 is not None:
+            extra = pairing.record(extra, field.h2, dt)
+            if p.enrichment is not None:
+                nuclei += y[..., -1]*net.weight[-1]
+            paired = abs(number[..., -1]-old[..., -1])
+            total = number[..., 0]+number[..., 1]+number[..., -1]
+            change = jnp.maximum(change, paired/jnp.where(total > 0., total, 1.))
         electrons = abs((number-old) @ net.electrons)/nuclei
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
     change *= stiff.weights(m, opt.medium)
