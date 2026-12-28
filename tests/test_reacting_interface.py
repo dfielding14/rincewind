@@ -79,6 +79,10 @@ class ReactingInterface(unittest.TestCase):
         self.check_inventory(CloudTail(cooling_fraction=.98, postshock=True,
                                        ratios=MixingRatios.lognormal(1.3, 4)))
 
+    def test_oblique_shocks_and_ions_share_the_grain_budget(self):
+        self.check_inventory(CloudTail(cooling_fraction=.98, postshock=True,
+                                       annuli=3, shock_pressure=True))
+
     def check_inventory(self, law):
         net = plasma()
         net = net._replace(alpha=net.alpha.copy())
@@ -107,7 +111,12 @@ class ReactingInterface(unittest.TestCase):
         # The resident inventory here limits the mixture throughput.
         sampled = b["growth"]-b["capture_unsampled"]
         self.assertGreater(sampled, 0.)
-        self.assertLess(sampled, .1*b["growth"])
+        if law.shock_pressure:
+            # Shorter residence lets the same skin process more gas.
+            self.assertGreater(sampled, .1*b["growth"])
+            self.assertLess(sampled, b["growth"])
+        else:
+            self.assertLess(sampled, .1*b["growth"])
         self.assertGreater(b["dust_capture_eroded"].sum(), 0.)
         self.assertLess(peak, 1.)
         # Many of the swept cold H atoms return as H+, storing binding energy.

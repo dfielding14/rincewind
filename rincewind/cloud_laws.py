@@ -259,7 +259,9 @@ class CloudTail:
     set Medium(slip_heat=1.) to include shear heat in the cooling time.
     Requires a retained mass per stream. Optional ratios divide the
     donors among cooling paths. With postshock=True the hot donor
-    passes through an unresolved normal shock. See docs/cloud-growth.md.
+    passes through an unresolved shock. Use annuli > 1 to integrate
+    oblique shocks on a spherical head and shock_pressure=True to cool
+    before the mixture decompresses. See docs/cloud-mixtures.md.
     """
 
     stretch: float = 1.
@@ -269,6 +271,8 @@ class CloudTail:
     overlap: str = "none"
     postshock: bool = False
     ratios: MixingRatios = MixingRatios()
+    annuli: int = 1
+    shock_pressure: bool = False
     retained_mass = True
     cooling_path = True
 
@@ -290,10 +294,18 @@ class CloudTail:
         if (not isinstance(self.ratios, MixingRatios)
                 or min(self.ratios.hot + self.ratios.cold) <= 0.):
             raise ValueError("CloudTail needs positive fractions of both donors in each mixture")
+        if type(self.annuli) is not int or self.annuli < 1:
+            raise ValueError("annuli must be a positive integer")
+        if not isinstance(self.shock_pressure, bool):
+            raise ValueError("shock_pressure must be True or False")
+        if (self.annuli > 1 or self.shock_pressure) and not self.postshock:
+            raise ValueError("Annuli and shock pressure require postshock=True")
+        if self.annuli > 1 and len(self.ratios.hot) > 1:
+            raise ValueError("Choose annuli or a distribution of mass ratios")
 
     @property
     def n_paths(self):
-        return len(self.ratios.hot)
+        return max(len(self.ratios.hot), self.annuli)
 
     @staticmethod
     def mixing_area(retained, shape, mach2=None):
@@ -348,7 +360,7 @@ class CloudTail:
         norm = wind+s.chi*core*cool
         escaped = wind/jnp.where(norm > 0., norm, 1.)
         if self.n_paths > 1:
-            hot, cold = self.ratios.weights(s.M.ndim)
+            hot, cold = cloud_ratios.weights(s, self)
             speed, escaped = hot*speed, cold*escaped
         return speed, escaped
 
@@ -364,12 +376,11 @@ class CloudTail:
         cool = s.inv_capture
         if cool is None:
             # The blended parcel keeps bulk speed b*x*slip in the cloud frame.
-            x = cloud_ratios.hot_fraction(s, model)
-            b = cloud_ratios.speed_ratio(s, self)
+            x, b, pressure = cloud_ratios.blends(s, model)
             peak = s.temperature*(1.+x*(s.temperature_ratio-1.))
             peak += .5*(GAMMA-1.)/GAMMA*x*(1.-b*b*x)*s.slip**2
             stop = s.temperature+(1.-self.cooling_fraction)*(peak-s.temperature)
-            travel = isobaric_time(stop, peak, s.pressure, cooling)
+            travel = isobaric_time(stop, peak, pressure, cooling)
             cool = 1./jnp.where(travel > 0., travel, jnp.inf)
 
         speed, escaped = self.contributions(s, cool)

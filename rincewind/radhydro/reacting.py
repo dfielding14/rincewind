@@ -165,12 +165,6 @@ def follow(net, pressure, ions, start, stop, *, change=.06, light=True, grains=N
     return jax.tree.map(lambda a: a.reshape(shape+a.shape[1:]), path)
 
 
-def _ratio(model, s):
-    """Resident grams per gram of hot gas."""
-    f = cloud_ratios.hot_fraction(s, model.clouds)
-    return (1.-f)/f
-
-
 def rate(p, opt, s):
     """Inverse time to release the required fraction of excess thermal enthalpy."""
     model, net = opt.medium, p.plasma
@@ -179,7 +173,8 @@ def rate(p, opt, s):
     ni = len(net.weight)
     hot = matter.layers(s.passive_hot, model.layers)[..., :ni].sum(-2)
     cold = matter.feed(s.passive_cold, model.layers, model.exchange_depth, ni)
-    f = cloud_ratios.hot_fraction(s, model.clouds)
+    blend = cloud_ratios.blends(s, model.clouds)
+    f = blend.hot
     ions = f[..., None]*hot+(1.-f[..., None])*cold
     end = CP*s.temperature
     paid = CP*(s.pressure/s.rho-s.temperature)+.5*s.slip**2
@@ -187,7 +182,7 @@ def rate(p, opt, s):
         paid -= model.internal.capture_work(s, s.slip, 1.)
     start = end+jnp.where(s.active, f*(paid+capture.eddy_heat(model, s)), 0.)
     goal = capture.goal(model.clouds.law, start, end)
-    path = follow(net, s.pressure, ions, start, goal, change=model.capture_nei, light=False)
+    path = follow(net, blend.pressure, ions, start, goal, change=model.capture_nei, light=False)
     hit = s.active & (path.enthalpy <= goal) & (path.time > 0.)
     return jnp.where(hit, 1./jnp.where(hit, path.time, 1.), 0.)
 
@@ -218,7 +213,8 @@ def process(p, opt, s, book, cold, donors, duration, hot_mass):
         net = net._replace(fine_structure=None)
     ni = len(net.weight)
     supplied, remaining, incoming, resident, protected = donors
-    ratio = _ratio(model, s)
+    blend = cloud_ratios.blends(s, model.clouds)
+    ratio = (1.-blend.hot)/blend.hot
     supplied = jnp.where(cold[..., 0] > 0., supplied, 0.)
     cycles = duration*s.inv_capture
     law = model.clouds.law
@@ -244,7 +240,7 @@ def process(p, opt, s, book, cold, donors, duration, hot_mass):
     end = CP*s.temperature
     start = end+jnp.where(mass > 0., paid/jnp.where(full > 0., full, 1.), 0.)
     grains = p.medium.grains if model.capture_dust else None
-    path = follow(net, s.pressure, initial, start, end, change=model.capture_nei, grains=grains)
+    path = follow(net, blend.pressure, initial, start, end, change=model.capture_nei, grains=grains)
     hit = path.enthalpy <= capture.goal(model.clouds.law, start, end)
     mass = jnp.where(hit, mass, 0.)
     after = matter.layers(cold[..., 5:], model.layers)

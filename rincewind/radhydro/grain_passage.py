@@ -69,10 +69,10 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
     return time, released, length
 
 
-def _returned(p, opt, s, available, hot_fraction=None):
+def _returned(p, opt, s, available, blend=None):
     """Radius loss for the same trajectory and composition as capture.fields."""
     _, active, first, last, energy, rate, _, _, nH = capture._mixture(
-        p, opt, s, hot_fraction, sputtering=True)
+        p, opt, s, blend, sputtering=True)
     grid = p.medium.capture
     goal = capture.goal(opt.medium.clouds.law, first, last)
     # Stop at the capture criterion or when the paid heat runs out.
@@ -147,16 +147,17 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
     if cfg.internal is not None and cfg.internal.capture:
         cost = cost-cfg.internal.capture_work(s, slip, 1.)
     paid = (1.-cfg.skin_heat)*cost + capture.eddy_heat(cfg, s)
-    f = cloud_ratios.hot_fraction(s, cfg.clouds)
+    blend = cloud_ratios.blends(s, cfg.clouds)
+    f = blend.hot
     ratio = (1.-f)/f
     cycles = duration*s.inv_capture
     if getattr(law, "n_paths", 1) > 1:
         sampled, cycled, fraction = _path_pairs(
             supplied, remaining, ratio, cycles, hot_mass, law.shares(s))
-        shift = jax.lax.map(lambda x: _returned(p, opt, s, paid*x, x), f)
+        shift = jax.lax.map(lambda x: _returned(p, opt, s, paid*x.hot, x), blend)
     else:
         sampled, cycled, fraction = _pairs(supplied, remaining, ratio, cycles, hot_mass)
-        shift = _returned(p, opt, s, paid*f)
+        shift = _returned(p, opt, s, paid*f, blend)
     donors = supplied, remaining, hot, cold, protected
     new, passage = sputter(p, opt, donors, sampled, cycled, after, shift)
     return new, passage, fraction
