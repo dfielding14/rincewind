@@ -95,7 +95,7 @@ def impedance(ratio, xp=jnp):
 
 
 def duration(model, a, extra, pressure):
-    """Share one adjustment time, using the volume-averaged cloud pressure."""
+    """Cloud adjustment time, optionally with a separate exposed layer."""
     weights = model.layers
     M = a.mass
     V = extra.cloud_V
@@ -108,7 +108,18 @@ def duration(model, a, extra, pressure):
     sound = jnp.sum(jnp.diff(radii, axis=-1, prepend=0.)*inv_speed, -1, keepdims=True)
     total = pv.sum(-1, keepdims=True)
     ratio = (GAMMA-1.)*energy.sum(-1, keepdims=True)/jnp.where(total>0., total, 1.)
-    return model.response*sound*impedance(ratio)
+    lag = model.response*sound*impedance(ratio)
+    if model.beam is not None and model.beam.surface_response:
+        # A thin layer can expand from its outer face before sound has
+        # crossed the core. Its own 3 V/A replaces the full radius.
+        size = radii[..., -1]*pv[..., -1]/jnp.where(total[..., 0] > 0., total[..., 0], 1.)
+        outside = pv[..., -1]
+        stress = (GAMMA-1.)*energy[..., -1]/jnp.where(outside > 0., outside, 1.)
+        local = model.response*size*inv_speed[..., -1]*impedance(stress)
+        active = model.beam.active(len(V))[:, None] > 0.
+        local = jnp.where(active, local, lag[..., 0])
+        lag = jnp.broadcast_to(lag, V.shape).at[..., -1].set(local)
+    return lag
 
 
 def prepare(model, a, extra, dt, pressure):

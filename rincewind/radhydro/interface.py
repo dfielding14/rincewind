@@ -318,6 +318,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                           capture_unsampled=0. if book.capture_unsampled is None else book.capture_unsampled)
     if extra.cx_growth is not None:
         extra = extra._replace(cx_growth=book.grow.T/dt)
+    if extra.beam_reserve is not None:
+        slip = abs(book.hstar-book.cstar)
+        reserved = abs(book.drag)/jnp.where(slip > 0., slip, jnp.inf)
+        extra = extra._replace(beam_reserve=reserved.T/dt)
     ni = len(net.weight)
     if skin is None and gap is None:
         cold = matter.partition(g, cold, weights)

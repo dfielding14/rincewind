@@ -32,6 +32,7 @@ Masses are in solar masses. They include the photoionized skins. The change on t
 | Grain growth and erosion | Build `dust.mixture(net, sizes=8, mixing=True)` with a metal network. Pass the result as `dust` in `Medium`. The initial depletion factors `ambient_dust`, `wind_dust` and `cloud_dust` default to 0, 0 and 1. |
 | Scattering | `scattering=True` includes [transport scattering by dust](dust-scattering.md) and tracks the work of the force on each phase. |
 | Charge and heat | `mode="nei"` follows charge in time. `Medium(implicit=True)` solves for heat, charges and the radiation field at the end of each chemistry step. Use `Wind(change=.05)` to check the default `.1`. |
+| Stopping ions | [An ion beam](beam.md) couples surface encounters to momentum and heat, with optional exchange between cloud layers. Use `beam=Beam()` with an `InterfaceCX` table. |
 | Returning oxygen | [Interface charge exchange](interface-cx.md) follows diffuse O through finite neutral surface columns. Supply `interface_cx=InterfaceCX(...)` with H-donor cross sections and cascade yields. |
 
 **Check the units of cloud temperature.** `Clouds.temperature` is $P/\rho$ in erg/g at injection. For gas fractions $x$ this equals `K_B*T*(x @ (net.weight + net.electrons))`. Use `Medium(cloud_ions=...)` to change the initially neutral stage distribution. `CloudSeed.temperature`, `Medium.cloud_floor` and the temperatures in `wind.phases` are in kelvin. `CloudSeed.density` is stream mass divided by shell volume.

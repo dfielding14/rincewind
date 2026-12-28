@@ -139,7 +139,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             prompt = m/rho*other[2]
         if down is not None:
             other = (0., down) if other is None else (other[0], other[1]+down)
-        if extra.cx_rate is not None:
+        if extra.cx_rate is not None and model.beam is None:
             if delayed and model.turbulence is not None:
                 KL = cascade.adiabatic(extra.KL, b.density[:, 0]/a.density[:, 0])
                 motion = motion._replace(KL=KL)
@@ -156,7 +156,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             pair = molecules[0], sum(molecules[1:4])
         z = charge.advance(net, x0, ne, at, rates, dt, other,
                            depleted=variable, survive=survive, pair=pair)
-        if extra.cx_rate is not None:
+        if extra.cx_rate is not None and model.beam is None:
             z, moved, cx_error = cx.finish(
                 p, opt, a.mass, dt, surface, x0, y, z, rates, survive, weight, pair)
             field = field._replace(cx=(surface.rates, surface.geometry))

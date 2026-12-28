@@ -162,9 +162,9 @@ def _finish(p, opt, s, dt, rates, hydro):
         added, out, boost, element_out = budget
     else:
         move = _motion(p, opt, s.U, mass)
-        mix = opt.medium.internal is not None and opt.medium.internal.mixing > 0.
+        mix = interior.active(opt.medium)
         initial = s
-        if mix:
+        if mix and opt.medium.beam is None:
             extra, start_mix, prediction = interior.step(g, s.U, s.ions, extra, opt.medium, .5*dt)
             initial = s._replace(medium=extra)
         g, good, U, ions, added, out, boost, extra, lost, peak, heating, element_out = multifluid.hydro(
@@ -221,12 +221,22 @@ def _finish(p, opt, s, dt, rates, hydro):
                 g, net, U, ions, opt.temperature_floor, enriched=enriched)
             floor_heat += heat.sum()
     else:
+        if opt.medium.beam is not None:
+            from . import beam
+            U, ions, extra, supplied, strength = beam.step(p, opt.medium, g, U, ions, extra, dt, s.flux)
+            heating = heating+supplied
+            peak = jnp.maximum(peak, strength)
+            if mix:
+                # Expose newly mixed material to the whole radiation step.
+                # End-of-step mixing can swamp short-lived surface H I.
+                extra, moved, _ = interior.step(g, U, ions, extra, opt.medium, dt)
+                peak = jnp.maximum(peak, moved/opt.medium.clouds.step_fraction)
         U, ions, extra, field, change, budget, heat, error, count, ok = reactions.apply(
             p, opt, g, chords, U, ions, extra, dt, stars, s.flux, stored, heating=heating)
         if opt.medium.breakup is not None:
             extra, opening = multifluid.disperse(g, U, ions, extra, opt.medium, s.time+.5*dt, .5*dt)
             peak = jnp.maximum(peak, opening)
-        if mix:
+        if mix and opt.medium.beam is None:
             extra, end_mix, _ = interior.step(g, U, ions, extra, opt.medium, .5*dt, predict=prediction)
             peak = jnp.maximum(peak, (start_mix + end_mix)/opt.medium.clouds.step_fraction)
         budget = budget.at[0].add(lost)

@@ -63,6 +63,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Could gradual heating let more gas cool? | [Bound the shortest cooling time](cooling-bounds.md) |
 | When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
 | Can a passing oxygen ion light up a neutral cloud? | [Charge exchange in the cloud skin](interface-cx.md) |
+| Can the surface supply neutral gas as incoming ions heat it? | [Renewal, stopping and momentum exchange](beam.md) |
 | Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |
 | How much Lyα escapes an opaque cloud, and which grains absorb it? | [Resonant transfer inside a cloud](lyman.md) |
 | Will the grains survive and form molecules? | [Grain sizes and growth](dust-evolution.md), [electric charge](grain-charge.md), [closed reacting cloud](molecular.md) and [H₂ in the wind](molecular-wind.md) |

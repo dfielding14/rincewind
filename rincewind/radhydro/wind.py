@@ -11,7 +11,7 @@ import numpy as np
 from .. import bands, cascade, checkpoint, cloud_registry, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
-from . import (charge, composition, electrons, entropy_mixing, gas, grain_budget, material, matter,
+from . import (beam, charge, composition, electrons, entropy_mixing, gas, grain_budget, material, matter,
                interface_cx, medium as components, occupied, pairing, pores, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
@@ -202,6 +202,9 @@ class Wind:
         if injected is not None:
             injected = fractions(plasma, injected, 1)[0]
         ejecta = composition.ejecta(plasma, enrichment)
+        if medium is not None and medium.beam is not None and ejecta is None:
+            # Stopped H and O change the elemental ratios even at solar injection.
+            ejecta = np.ones(len(plasma.nuclei))
         curve = None
         if cie_curve is not None:
             if ejecta is not None:
@@ -517,6 +520,8 @@ class Wind:
         if state.medium.cx_total is not None:
             table = self.inputs.medium.interface_cx
             result.update(interface_cx.budget(table, np.asarray(state.medium.cx_total)))
+        if state.medium.beam_total is not None:
+            result.update(beam.budget(np.asarray(state.medium.beam_total)))
         if state.medium.h2_total is not None:
             result.update(zip(("h2_"+k for k in pairing.TOTALS), np.asarray(state.medium.h2_total)))
         for key, value in grain_budget.transfers(np.asarray(state.medium.dust_budget)).items():
@@ -654,6 +659,8 @@ class Wind:
                 optional["retained_mass"] = model.clouds if model.clouds and model.clouds.retained_mass else None
                 for key in ("cx_growth", "cx_geometry", "cx_rate", "cx_total"):
                     optional[key] = self.inputs.medium.interface_cx
+                for key in ("beam_reserve", "beam_column", "beam_motion", "beam_rate", "beam_total"):
+                    optional[key] = model.beam
                 optional["h2_rate"] = optional["h2_total"] = model.molecular
                 optional["opening"] = model.breakup
                 optional["separation_work"] = model.breakup.binding if model.breakup else None
