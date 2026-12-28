@@ -27,6 +27,8 @@ class Paths(NamedTuple):
     source: rays.SourceGrid | None = None
     faces: np.ndarray | None = None
     twin: tuple | None = None   # cap, through for inward rays from a symmetric lobe
+    pieces: np.ndarray | None = None   # cm [cell, piece, angle, through / other]
+    target: float | None = None        # requested travel time per piece [s]
 
 
 def emission_faces(edge, emitted, radius, count=2, *, quantiles=(.95,)):
@@ -253,10 +255,29 @@ def _segments(through, to_face, to_wall):
     return area, chord
 
 
+def subdivide(paths, target, max_pieces):
+    """Split fixed chords from each beam's inlet at intervals of c * target.
+
+    The last piece can be shorter. If more than max_pieces are needed,
+    use max_pieces equal lengths. Zero lengths fill unused slots.
+    """
+    if np.ndim(target) or np.asarray(target).dtype.kind not in "iuf" or not 0. < target < np.inf:
+        raise ValueError("The target light travel time must be finite and positive [s]")
+    if (isinstance(max_pieces, (bool, np.bool_)) or not isinstance(max_pieces, (int, np.integer))
+            or max_pieces < 1):
+        raise ValueError("max_pieces must be a positive integer")
+    length = paths.length[:, None]
+    width = jnp.minimum(length, jnp.maximum(rays.C*float(target), length/max_pieces))
+    index = jnp.arange(max_pieces)[None, :, None, None]
+    pieces = jnp.clip(length-index*width, 0., width)
+    return paths._replace(pieces=pieces, target=float(target))
+
+
 def isotropic(paths, background):
     """Inward and outward photon counts for an unattenuated isotropic sky.
 
     Each array has axes (radiation cell, angle, path, photon group).
+    Subdivided chords add a piece axis immediately after the cell.
     The last two paths go from the wall to a face and out to the wall.
     """
     sky = 4*jnp.pi*paths.weight[:, None]*background
@@ -265,7 +286,10 @@ def isotropic(paths, background):
         start, end, through = _faces(paths, reverse)
         area, chord = _segments(through, (end-through).sum(-1),
                                 (start-through).sum(-1)+paths.wall)
-        volume = area*paths.length[..., chord]
+        if paths.pieces is None:
+            volume = area*paths.length[..., chord]
+        else:
+            volume = area[:, None]*paths.pieces[..., chord]
         return volume[..., None]*(sky[:, None]/rays.C)
 
     return counts(True), counts(False)
@@ -274,13 +298,30 @@ def isotropic(paths, background):
 def inventory(stored):
     """Total photons in flight per group in one lobe."""
     down, up = stored
-    return (up+down).sum(axis=(0, 1, 2))
+    return (up+down).sum(axis=tuple(range(up.ndim-1)))
 
 
 def momentum(paths, stored):
     """Signed axial count per group. Multiply by photon energy / c for momentum."""
     down, up = stored
-    return paths.mu @ (up-down).sum(axis=(0, 2))
+    axes = (0, 2) if paths.pieces is None else (0, 1, 3)
+    return paths.mu @ (up-down).sum(axis=axes)
+
+
+def _cross_pieces(pieces, chord, k, inlet, per_cm, previous, dt):
+    """Advance the inlet along each chord, adding the photon paths in cm/s."""
+    def cross(state, piece):
+        beam, path = state
+        length, old = piece
+        coeff = rays.weights(length[..., None]*k)
+        ds = length[:, chord, None]
+        out, mean, count = rays.segment(ds, k, beam, ds*per_cm, old, dt,
+                                        tuple(x[:, chord] for x in coeff))
+        return (out, path+(ds*mean).sum(1)), count
+
+    start = inlet, jnp.zeros_like(inlet[:, 0])
+    (out, path), count = jax.lax.scan(cross, start, (pieces, previous))
+    return out, path, count
 
 
 @jax.jit
@@ -297,34 +338,41 @@ def transport(paths, opacity, emitted, background, stored=None, dt=None):
     mu, weight = paths.mu, paths.weight
     sky = 4*jnp.pi*weight[:, None]*background
     cap = paths.cap
+    pieces = None if stored is None else paths.pieces
     # Both sweeps use the same optical depths. Limit the cache to 96 MiB.
     coeff = None
-    if paths.length.size*opacity.shape[1] <= 2**22:
+    if pieces is None and paths.length.size*opacity.shape[1] <= 2**22:
         coeff = rays.weights(paths.length[..., None]*opacity[:, None, None, :])
-    layers = paths.wall, paths.length, paths.volume, opacity, emitted, coeff
+    layers = paths.wall, paths.length, paths.volume, opacity, emitted, coeff, pieces
 
     def cross(beam, layer):
-        start, end, through, wall, length, volume, k, photons, coeff, previous = layer
+        start, end, through, wall, length, volume, k, photons, coeff, pieces, previous = layer
         leave, enter = start-through, end-through
         a, b = leave.sum(-1), enter.sum(-1)
         # Angular photon rates per projected area, for through and side paths.
         ds = length[..., None]
-        born = ds*(weight[:, None, None]*photons/jnp.where(volume > 0., volume, 1.))
-        p, e, local = rays.weights(ds*k) if coeff is None else coeff
+        source = weight[:, None, None]*photons/jnp.where(volume > 0., volume, 1.)
+        if pieces is None:
+            born = ds*source
+            p, e, local = rays.weights(ds*k) if coeff is None else coeff
         if previous is not None:
             area, chord = _segments(through, b, a+wall)
             spill = (leave[..., None]*beam).sum(1)
             side = jnp.stack((b[:, None]*sky, spill+wall[:, None]*sky), axis=1)
             inlet = jnp.concatenate((through[..., None]*beam, side), axis=1)
-            out, mean, count = rays.segment(
-                ds[:, chord], k, inlet, born[:, chord]*area[..., None], previous, dt,
-                tuple(x[:, chord] for x in (p, e, local)))
+            if pieces is None:
+                out, mean, count = rays.segment(
+                    ds[:, chord], k, inlet, born[:, chord]*area[..., None], previous, dt,
+                    tuple(x[:, chord] for x in (p, e, local)))
+                path = (ds[:, chord]*mean).sum(1)
+            else:
+                out, path, count = _cross_pieces(
+                    pieces, chord, k, inlet, source*area[..., None], previous, dt)
             # Only the wall-to-face beam is shared across marked apertures.
             share = enter/jnp.where(b > 0., b, 1.)[:, None]
             outgoing = out[:, :-2]+share[..., None]*out[:, -2:-1]
             intensity = outgoing/jnp.where(end > 0., end, 1.)[..., None]
             escape = out[:, -1]
-            path = (ds[:, chord]*mean).sum(1)
             return intensity, (path.sum(0), mu @ path, escape.sum(0), mu @ escape, count)
 
         glow = e*born

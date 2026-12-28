@@ -98,6 +98,8 @@ class Wind:
     polar angles per hemisphere for an open circular lobe.
     In NEI, light_travel=True approximates delays in a fixed lobe or
     spherical shells. Check arrival times by refining cells and max_step.
+    In a lobe, light_grid=(target_seconds, max_pieces) splits each chord
+    without changing the gas grid. See docs/radhydro-tube.md.
     With individually tracked material_cells, material_substeps > 1 allows
     several hydrodynamic steps per radiation and chemistry update.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
@@ -107,7 +109,7 @@ class Wind:
                  age=0., background=0., potential=None, injected=None, enrichment=None,
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
-                 light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
+                 light_travel=False, light_grid=None, max_step=np.inf, screen=None, temperature_floor=0.,
                  material_face=None, material_cells=0, material_substeps=1, focus=None,
                  reservoir=None, pressure_sink=False,
                  geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None,
@@ -127,6 +129,11 @@ class Wind:
             raise ValueError("Check CFL, maximum thermal change and field tolerance")
         if light_travel and mode != "nei":
             raise ValueError("Evolving photon inventories requires time-dependent ionization")
+        if light_grid is not None:
+            if not light_travel or geometry is None:
+                raise ValueError("light_grid requires light_travel=True and a fixed lobe")
+            if not isinstance(light_grid, (tuple, list)) or len(light_grid) != 2:
+                raise ValueError("Give light_grid=(target_seconds, max_pieces)")
         if not 0. <= temperature_floor < np.inf:
             raise ValueError("The temperature floor must be finite and nonnegative")
         if not max_step > 0.:
@@ -163,6 +170,8 @@ class Wind:
                 tube_faces = faces if faces.size else None
             annuli = []
             chords = None if mode == "cie" else lobe.paths(g, geometry, int(tube), tube_faces)
+            if light_grid is not None:
+                chords = lobe.subdivide(chords, *light_grid)
         mesh = None
         if material_face is not None:
             if screen is not None:

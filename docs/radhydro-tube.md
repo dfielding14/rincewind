@@ -152,6 +152,24 @@ How large can this error be? In an open cylinder of radius 50 pc, let the first 
 
 Reduce the cell width and `max_step` together and check the early fraction as well as the mean delay. The gas and chemistry can force shorter steps than `max_step`. Unequal steps can shift even the mean delay of transmitted light. Resolve the absorption length, especially inside sources and where a bright initial sky meets opaque gas. Also refine angles and marked heights. The sides still use mean chords, and a curved wall changes the through lengths. The [snapshot spectrum](#look-through-the-lobe) omits travel time to the observer.
 
+### Resolve a flash on the same gas grid
+
+To store several photon counts along each chord in a fixed lobe, choose a target crossing time in seconds and a positive integer limit on the number of pieces. For the 5 pc cells in the cluster example, try
+
+```python
+step = 1.25*pc/2.99792458e10
+wind = cluster(geometry=flared, tube=16, light_travel=True,
+               max_step=step, light_grid=(step, 8))
+```
+
+Starting from each beam's inlet, the solver divides a chord into lengths $c\,\text{step}$ and a possible shorter remainder. If this takes more than eight pieces, it uses eight equal ones instead. All pieces share the cell's opacity and emission per volume. Their lengths stay fixed even when the actual time step changes. The gas grid, angular groups and mean chords are unchanged. In a standalone sweep, call `p = tube.subdivide(p, step, 8)` before `tube.isotropic(p, sky)`.
+
+At fixed opacity and constant steps equal to the target, each full piece shifts transmitted light by exactly one step. The shorter remainder adds at most $\Delta t^2/4$ to the variance. Capping long chords and varying the step can each broaden the signal further. In the absorbing cylinder above with 16 downstream cells, set the target and step to $100\,{\rm pc}/(64c)$. With one count per chord, 29.3% of the light reaching the far end arrives early. With eight slots per chord, none arrives early. Alternating the step by ±5% around the same target brings the early fraction to 1.7%. **Check the pulse shape as you refine.** Reduce both times together and increase the cap so the paths of interest have enough pieces.
+
+**Scattering can send light ahead of the front even if every piece matches the step.** Light scattered at one end of a gas cell is re-emitted throughout it. Heating and changes in opacity also affect the whole cell. Refine the gas grid wherever these processes matter.
+
+Omit `light_grid` to keep one count per chord. The cap multiplies the memory for photon counts and the number of segment updates, including slots of zero length. The example adds an axis of length eight after the cell axis in both `state.stored` arrays. The [budget checks](#check-the-budgets) work with either layout. Keep the target and cap unchanged on restart.
+
 ### Periodic illumination at fixed opacity
 
 Suppose the stars brighten and dim together every 3,000 years. How much of this variation reaches the far end, and when does it peak? Freeze a gas snapshot and use [`echo.harmonic`](../rincewind/radhydro/echo.py). It needs no time steps. Here the only absorber is neutral hydrogen and the sky and gas emission stay constant.
