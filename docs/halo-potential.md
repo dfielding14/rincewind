@@ -55,15 +55,12 @@ The [concentration fit of Dutton & Macciò (2014), eq. 8](https://arxiv.org/pdf/
 Compute the residual collisionless mass **after** assigning gas to the extended component. In the flat-potential example the total mass gradient is $M/R$. Here the stellar and extended mass gradients both vary with radius.
 
 ```python
-from scipy.integrate import trapezoid
+from study.halo_budget import halo_budget
 
 r = np.geomspace(edge[0], R, 4097)
-density = flow(r)[:, 0]
-gas_per_cm = 4*np.pi*r**2*density
-extended, stellar = model.mass_slopes(r)
-print((gas_per_cm*R/h.mass/extended).max())
-gas = trapezoid(gas_per_cm, r)
-print((gas/h.mass + model.stellar_fraction)/FB)
+budget = halo_budget(h, r, flow(r), gravity=model)
+print(budget["extended_shell_fraction"].max())
+print(budget["gas_plus_stars_fraction"][-1])
 ```
 
 The largest ratio of gas density to extended density is 0.191. Stars and modeled gas use 53.2 percent of the reference baryon allotment. A ratio above one in the first test would require negative density in the remaining gravitating matter. The second test leaves out central gas and any unmodeled baryons. The sink removes gas without updating the potential. Check the integrated sink flux against the enclosed mass there before treating it as stored gas.

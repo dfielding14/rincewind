@@ -9,7 +9,8 @@ from rincewind.physics import GAMMA as g
 from rincewind.radhydro import cooling_flow, hydrogen
 from study.halo_flow import build
 from study.halo_potential import NFWStars
-from study.halo_scales import Halo
+from study.halo_scales import FB, Halo
+from study.halo_budget import halo_budget
 
 
 H = Halo(1.e12)
@@ -95,6 +96,18 @@ class GravityTests(unittest.TestCase):
         self.assertEqual(meta["stellar_fraction"], .02)
         with self.assertRaisesRegex(ValueError, "same halo"):
             build(Halo(1.e11), net, .01, "dark", gravity=gravity)
+
+    def test_gas_and_stellar_budget(self):
+        model = NFWStars(H)
+        r = np.geomspace(INNER, R, 4097)
+        halo_mass, stars = model.mass_fractions(r)
+        density = .1 * H.mass / R * model.mass_slopes(r)[0] / (4*np.pi*r**2)
+        gas = np.column_stack((density, np.full_like(r, -V), density * V**2))
+        b = halo_budget(H, r, gas, gravity=model)
+        assert_allclose(b["extended_shell_fraction"], .1)
+        assert_allclose(b["total_mass"][-1], H.mass)
+        expected = (.1 * (halo_mass - halo_mass[0]) + stars) / FB
+        assert_allclose(b["gas_plus_stars_fraction"], expected, rtol=2.e-6)
 
     def test_invalid_inputs(self):
         for kw in [dict(stellar_fraction=-.1), dict(concentration=0.), dict(half_mass_ratio=.9)]:
