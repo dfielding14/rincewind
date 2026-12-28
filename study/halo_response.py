@@ -41,3 +41,25 @@ def rate_matrix(plasma, atomic_number, temperature, ne, flux):
     matrix[..., q[:-1], q[1:]] = down[..., 1:]
     matrix[..., q[2:], q[:-2]] = jump[..., :-2]
     return matrix
+
+
+def thermal_rates(plasma, atomic_number, temperature, ne, flux):
+    """Return the reaction matrix and a vector of net thermal losses [erg/g/s].
+
+    Inputs and ordering match `rate_matrix`. For a vector of charge fractions
+    x, loss @ x is the cooling by this element per gram of total gas.
+    Negative values mean heating. Include photon absorption and the changing
+    energy stored in the ions, even before the charges reach equilibrium.
+    Use the low-density atomic tables without additional line processes.
+    """
+    Q = rate_matrix(plasma, atomic_number, temperature, ne, flux)
+    if plasma.neutral_lines is not None or plasma.fine_structure is not None:
+        raise ValueError("Use atomic plasma without extra line cooling")
+    ions = np.asarray(plasma.atomic_numbers)[plasma.element] == atomic_number
+    T, ne, flux = (np.asarray(a, float) for a in (temperature, ne, flux))
+    emission = np.stack([np.interp(np.log10(T), plasma.logT, p)
+                         for p in plasma.power.T[ions]], axis=-1)
+    absorbed = (flux * plasma.photon) @ plasma.sigma[ions].T
+    radiated = (emission * ne[..., None] - absorbed) * plasma.weight[ions]
+    stored = plasma.binding[ions] @ Q
+    return Q, radiated + stored

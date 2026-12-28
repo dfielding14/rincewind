@@ -42,6 +42,46 @@ sightline. This prediction omits changes in the gas and radiation
 caused by the tracer itself. Advection across steep gradients can also
 spoil a comparison at fixed radius.
 
+## Does the light slow the cooling?
+
+Photons can heat the gas directly. They can also remove ions that would
+otherwise be efficient coolants. For the same oxygen and the same parcel
+as above, try
+
+```python
+from study.halo_response import thermal_rates
+
+T, ne = gas["temperature"][i], gas["ne"][i]
+_, dark = thermal_rates(plasma, 8, T, ne, np.zeros_like(flux))
+_, light = thermal_rates(plasma, 8, T, ne, flux)
+direct_heating = (dark - light) @ x10
+lost_cooling = dark @ (x - x10)
+```
+
+Suppose `x` was initially in collisional equilibrium. The sum of the two
+terms is the reduction in net thermal losses by oxygen after 10 Myr, in
+erg per gram of gas per second. For an initial state out of equilibrium,
+advance `x` with the dark reaction matrix too and use the resulting
+fractions in place of `x` in the last line.
+
+For one element, the gas loses thermal energy at a rate equal to emitted
+minus absorbed photon power **plus** the rate at which it stores energy
+in ionization. If $b_q$ is the ionization energy held per gram of gas
+when all nuclei of that element have charge $q$, the latter rate is
+$b^T Q x$. This term vanishes in ionization balance. It prevents
+counting the full energy of a newly absorbed ionizing photon as heat.
+The calculation assumes low-density atomic emission and omits neutral
+collisions, molecular processes and charge exchange.
+
+To estimate the early gas response, sum the saved losses over all
+elements and multiply by gas density. Call the result
+$\Delta{\cal L}(r,t)$. Before the gas moves appreciably, its extra
+pressure is approximately $(\gamma-1)\int_0^t \Delta{\cal L}\,dt'$.
+An outward decline of this extra pressure slows an inflow. Check that
+the time is short compared to cooling and sound travel across the
+pressure gradient. Predicting the late central accretion rate requires
+following the changing gas and the light.
+
 ## Account for the missing neutral hydrogen
 
 For H let $A=Q_{0,1}$ be the recombination rate per proton and
