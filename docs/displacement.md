@@ -39,9 +39,43 @@ The example uses very small parcels to allow fast pressure equilibration. Repeat
 
 The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. With the same initial densities, temperatures and rms speeds, displacement preserves the common pressure and reduces the diffuse mass. To match the masses instead, multiply the initial diffuse hydrogen density in each shell by $1+f$, where $f$ is that shell's initial dilute filling fraction. The common pressure rises by the same factor and the new filling fraction is $f/(1+f)$. Start each run with the desired volume assumption.
 
-This option supports independent FB22 classes and [multiple stripped mixtures](stripped-gas.md), whole-cloud exchange, layers, internal motions, isotropic eddies, grains, and fixed or moving cells. [Line trapping](line-trapping.md) requires one layer. The separate `capture_lines` option requires a [cooling-path law](parcel-cooling.md) that displacement does not support.
+This option supports independent streams with FB22, [CloudTail](cloud-growth.md) or [MixingParcel](interface-law.md), including surface exchange, internal motions, isotropic eddies, grains, and fixed or moving cells. [Multiple stripped mixtures](stripped-gas.md) use a separate whole-cloud exchange model. [Line trapping](line-trapping.md) requires one layer. The separate `capture_lines` option requires a [cooling path](parcel-cooling.md) and a fine-structure table.
 
-Displacement also excludes flux memory, anisotropic wake stress, delayed [cloud pressure response](cloud-response.md), surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
+Displacement excludes flux memory, anisotropic wake stress, delayed [cloud pressure response](cloud-response.md) and sectional populations. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
+
+## Follow a growing cloud
+
+Try two layers of hydrogen in each cloud. Material enters and leaves through the outer 20% by mass. Let that layer keep 10% of the available heat from capture. Transport the [prompt light](interface-light.md) from gas cooling along the interface.
+
+```python
+import numpy as np
+from rincewind import radhydro as rh
+from rincewind.cloud_laws import CloudTail
+from rincewind.clouds import Clouds
+
+R = 3.e18                          # source radius [cm]
+clouds = Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(cooling_fraction=.98))
+medium = rh.Medium(clouds=clouds, displacement=rh.Displacement(1.e25),
+                   implicit=True, layers=2, exchange_depth=.2, skin_heat=.1,
+                   slip_heat=1., interface_light="path")
+wind = rh.Wind(np.linspace(0., 2*R, 7), R, rh.hydrogen(), medium=medium,
+               material_face=4, photons=1.e43)
+seed = rh.CloudSeed(3.e-23, velocity=1.e6, temperature=1.e4)
+s0 = wind.initial(1., 1.e6, 3.e7, ions=[0., 1.], clouds=seed)
+s = wind.advance(s0, 1.e9)          # 31.7 years
+a = wind.phases(s)
+print("Peak filling", float(s.medium.peak_filling))
+print("Fraction of cloud mass from surviving heads",
+      a["cloud_retained_mass"].sum()/a["mass"][:, 1:].sum())
+print("Largest volume error", np.max(abs((a["mass"]/a["density"]).sum(1)/wind.grid(s).volume-1)))
+print("Energy error", wind.residuals(s)["energy"]/s.initial[2])
+```
+
+Expect a peak filling fraction near 0.090, a surviving fraction near 0.9992 and both errors below $10^{-12}$ with 64-bit arithmetic. These are checks on a short integration. Repeat with a smaller step and different viscosities.
+
+The radius comes from the cloud volume at the **total** confining pressure. Cooling uses the diffuse **thermal** pressure. The ram force acts on the surviving head. The tail can enlarge the cooling area without adding extra volume. Viscosity changes velocities and heats each phase. It leaves the surviving mass and the ratio of the stretched area to the sphere area unchanged. The physical area still varies as the cloud expands or contracts. Stripping removes launch material in proportion to its share of the **whole** cloud, even when the chemical composition of the shed gas comes from the skin.
+
+For an alternative that allows escaping gas to radiate, import `MixingParcel` and use `law=MixingParcel(partial_cooling=True)`. Omit the printout of surviving heads, which this law does not track. Neither model resolves the spatial distribution of emission along a tail. Cloud optics use isolated spheres. Check whether the tail length exceeds the pressure scale height and whether the implied surface motion is subsonic before interpreting a long tail in a region of rapidly falling pressure.
 
 ## Which energy is conserved?
 
@@ -55,7 +89,20 @@ $$
 
 Adding the stream energies to $B$ counts each phase's **internal** energy exactly once. The pressure-supporting part sums to $PV/(\gamma-1)$. In the dilute model this sum is $PV(1+\gamma f)/(\gamma-1)$, which gives the pressure error in the opening example. Charge populations still account for ionization energy separately. Reactions use intrinsic densities. Opacity on the wind grid uses the absorbing area per full cell volume.
 
+This pressure formula assumes balance. With independent cloud pressures $P_i$ and volumes $V_i$, multiplying the total internal energy by $(\gamma-1)/V$ would give the volume average $(1-f)P_h+\sum_i P_i V_i/V$. The pressure acting on the cloud surfaces is $P_h$. Using $B$ alone to recover $P_h$ would require division by $V-\gamma V_c$, which vanishes at $f=0.6$. A finite response in occupied volumes would need a separate calculation of the wind pressure and the work done by moving cloud surfaces. The solver excludes this combination.
+
 Consider comoving thermal gas condensing onto a colder stream at a rate $\dot M$. If the diffuse and cold specific enthalpies are $h_h$ and $h_c$, prompt cooling removes $(h_h-h_c)\dot M$. At fixed volume, this gives $\dot P=-(\gamma-1)(h_h-h_c)\dot M/V$. Once $h_h=h_c$, the net cooling vanishes and exchange alone leaves the pressure unchanged. A detached stream can also retain and radiate its own heat.
+
+With no other sources, both donor and receiving skin keep their entropy during pure condensation. Their specific enthalpies scale as $P^\beta$. Capturing mass $G$ therefore gives
+
+$$
+\frac{P_2}{P_1}
+=\left[1-\frac{\beta (h_{h,1}-h_{c,1})G}{P_1 V}\right]^\gamma.
+$$
+
+For example, start at $f_1=h_{c,1}/h_{h,1}=0.001$ and prescribe capture of 99.9% of the diffuse mass. Then $P_2/P_1=(1-0.999^3)^\gamma=6.23\times10^{-5}$ and $f_2\simeq2/3$. The relative pressure errors in the [closed-cell test](../tests/test_displacement.py) are $3.0\times10^{-4}$ after 256 steps and $7.4\times10^{-5}$ after 512. Even with accurate volume accounting, cooling can remove almost all pressure support. Whether a wind can actually capture this much gas depends on the supply and the cooling area.
+
+Conversely, comoving stripping at the donor's actual enthalpy leaves the common pressure unchanged. The midpoint predictor carries the stripped layer's heat into the wind, compresses the surviving layers, and updates the diffuse volume. It uses the entire shell for the spatial distribution of clouds. If peeling exposes a layer close to the wind temperature, reduce `Clouds.step_fraction` to check the abrupt switch in the rates. The occupied-volume step samples that switch at the midpoint.
 
 The energy flux per unit area of the diffuse gas through a face moving at $w$ is $(B/V)(u_h-w)+Pu_h$. Each stream transports its own enthalpy plus mechanical energy. Its pressure force is $-V_i\nabla P$, and the change in its energy from pressure at a fixed radius is $V_i\,\partial_tP$. The gas receives the opposite transfers. The code solves the ordinary Euler flux problem with pressure calculated from $B+H$, then subtracts the displaced enthalpy flux. Clouds use first-order spatial transport. Check `stream_loss` and `gravity_error`, especially at stream crossings.
 
@@ -75,7 +122,7 @@ To try isotropic [eddies and wakes](cascade.md), import `Cascade` from `rincewin
 
 The wind profile distinguishes thermal `pressure` from `total_pressure`, which includes $(\gamma-1)K/V_h$ from eddies of energy $K$ in the remaining volume $V_h=V-V_c$. Under adiabatic compression each population has $K/M_h\propto\rho_h^{2/3}$ and $L\propto\rho_h^{-1/3}$. The same volume enters advection, both temperature floors and the implicit radiation solve. Check `wind.residuals(s)["turbulent_energy"]` alongside total energy.
 
-Entrained wind gas carries its actual $K/M_h$ into a detached stream. This becomes internal motion if [cloud turbulence](cloud-internal.md) is enabled and heat otherwise. Prompt condensation radiates the donor's eddy enthalpy $\gamma K/M_h$ per gram. The surviving wind eddies expand or contract from the volume left after withdrawal. Spreading them over the remaining wind volume is a mixing assumption.
+Entrained wind gas carries its actual $K/M_h$ into a detached stream. This becomes internal motion if [cloud turbulence](cloud-internal.md) is enabled and heat otherwise. Prompt condensation radiates the donor's eddy enthalpy $\gamma K/M_h$ per gram at the midpoint. The `dropout` budget counts the kinetic energy removed from the wind eddies. Even with full skin heating, both the eddy enthalpy and the partial cooling of escaping parcels are prompt losses. Only the excess thermal enthalpy and dissipated slip energy of captured material can feed cloud stirring or skin heat. The surviving wind eddies expand or contract from the volume left after withdrawal. Spreading them over the remaining wind volume is a mixing assumption.
 
 For radial diffusion, assume the fraction of open face area equals the smaller of the two neighboring diffuse volume fractions. The same energy crosses the face for both shells. In each shell let $I_h=PV_h/(\gamma-1)$, $\eta=(V_{h,1}/V_{h,2})^{\gamma-1}$, and $Q$ be the net energy received. If $Q_K$ enters one eddy population, constant transfer rates give
 
