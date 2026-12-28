@@ -15,7 +15,7 @@ from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.population import Sectional
 from rincewind.radhydro import CloudSeed, Medium, Wind, grain_budget, grain_passage, interface, matter
-from rincewind.radiation.atoms import K_B
+from rincewind.radiation.atoms import K_B, M_H
 
 
 @partial(jax.jit, static_argnames="opt")
@@ -265,6 +265,30 @@ class Passages(unittest.TestCase):
         full = replace(m, skin_heat=1.)
         kept = step(w.inputs, replace(w.options, medium=full), start, 1.e9)[0]
         assert_array_equal(w.transfers(kept)["dust_capture_eroded"], 0.)
+
+    def test_enriched_wind_and_dusty_skin(self):
+        base, _ = self.wind(law=CloudTail(cooling_fraction=.98))
+        net = base.inputs.plasma
+        # The synthetic cooling rate stays large even below 10,000 K.
+        model = replace(base.options.medium, dust=base.inputs.medium.grains,
+                        implicit=True, exchange_depth=.25, skin_heat=.1, cloud_floor=1.e4)
+        x = np.asarray(model.cloud_ions)
+        w = Wind([0., 1.e18, 2.e18], 1.e18, net, medium=model, self_light=False,
+                 mass=1.e22, power=1.e38, injected=x, enrichment={8: 3., 26: .5})
+        seed = CloudSeed(1.e-22, 0., 1.e4)
+        start = w.initial(100., 1.e7, 6.e7, ions=x, clouds=seed)
+        end = w.advance(start, 1.e9)
+        q, b = w.phases(end), w.transfers(end)
+        self.assertTrue(np.all(b["dust_capture_eroded"] > 0.))
+        local = q["elements"]/q["mass"][..., None]
+        self.assertGreater(local[0, 2, 2], 1.+1.e-7)  # oxygen in the skin
+        self.assertLess(local[0, 2, -1], 1.-1.e-7)    # iron in the skin
+        grams = net.nuclei*net.atomic_weight*M_H
+        assert_allclose(local @ grams, 1., rtol=2.e-12)
+        err = w.residuals(end)
+        assert_allclose(err["element_mass"]/(start.initial[0]*grams), 0., atol=2.e-12)
+        assert_allclose(err["energy"]/start.initial[2], 0., atol=2.e-12)
+        assert_allclose(err["dust_mass"]/b["dust_initial"], 0., atol=2.e-12)
 
     def test_validate_path(self):
         with self.assertRaisesRegex(ValueError, "deterministic"):
