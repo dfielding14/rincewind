@@ -26,6 +26,18 @@ def frozen():
 
 
 class ReservoirFlow(unittest.TestCase):
+    def test_closed_sink_pressure_follows_rarefaction(self):
+        rho, p = 1.4*M_H, 1.1*K_B*1.e4
+        flow = [rho, -3.e5, p]
+        w = Wind(EDGES, EDGES[1], frozen(), reservoir=Reservoir(flow, flow, NEUTRAL))
+        g = w.inputs.grid
+        for mach, scale in [(.3, 1.), (.3, 1.+1.e-13), (3.5, 1.)]:
+            v = mach*np.sqrt((5./3.)*scale*p/rho)
+            s = w.initial(1., scale*1.e4, v, ions=NEUTRAL)
+            F, _ = gas.fluxes(g, s.U, w.inputs.reservoir)
+            pressure = scale*p*max(1.-mach/3., 0.)**5
+            assert_allclose(F[0]/g.area[0], [0., pressure, 0., 0.], rtol=1.e-13)
+
     def test_supersonic_sink_carries_full_mass_flux(self):
         edges = np.geomspace(1.e18, 3.e18, 9)
 
