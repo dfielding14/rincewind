@@ -175,10 +175,18 @@ def _line_fractions(mass, width, left, right):
     change = .5*(jnp.sign(a)+jnp.sign(b))*jnp.minimum(bound, abs(centered))
     delta = jnp.zeros_like(q).at[1:-1].set(change)/jnp.where(q > 0., q, 1.)
     lo, hi = left/width, right/width
-    # Each face can take at most its half of the reconstructed profile.
-    # Motion or newly populated cells can exceed the predicted Courant limit.
-    delta = jnp.where(jnp.maximum(lo, hi) <= .5, delta, 0.)
-    return lo*(1.-delta), hi*(1.+delta)
+    ok = jnp.all(((lo+hi) <= 1.) | (mass == 0.))
+
+    def take(distance, excess):
+        # Each face density can represent half the donor's width. A
+        # larger sweep on a shrinking mesh also draws from the far half.
+        near = jnp.minimum(distance, .5)
+        return near*(1.+excess) + (distance-near)*(1.-excess)
+
+    # Protect against roundoff and keep rejected trials nonnegative.
+    lo = jnp.minimum(take(lo, -delta), 1.)
+    hi = jnp.minimum(take(hi, delta), 1.-lo)
+    return lo, hi, ok
 
 
 def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis, faces=False):
@@ -221,12 +229,12 @@ def _transport(C, grid, next_grid, dt, src, hc, sink, area, phis, faces=False):
         back = jnp.maximum(dx[:-1]-dt*v, 0.)
         ahead = jnp.maximum(dt*v-dx[1:], 0.)
         if area is None:
-            lo, hi = _line_fractions(state[:, 0], jnp.diff(cells.edge), back, ahead)
+            lo, hi, ok = _line_fractions(state[:, 0], jnp.diff(cells.edge), back, ahead)
         else:
             lo = area[:-1]*back/cells.volume
             hi = area[1:]*ahead/cells.volume
+            ok = jnp.all(((lo+hi) <= 1.) | (state[:, 0] == 0.))
         stay = 1.-(lo+hi)
-        ok = jnp.all((stay >= 0.) | (state[:, 0] == 0.))
         # Both donors can cross the same face. Keep their momenta distinct
         # until averaging all incoming and retained streams in each shell.
         left, right = lo[:, None]*state, hi[:, None]*state
