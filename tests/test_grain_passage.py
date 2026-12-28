@@ -11,7 +11,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from dust_inputs import plasma
 from rincewind import dust
-from rincewind.cloud_laws import MixingParcel
+from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.radhydro import CloudSeed, Medium, Wind, grain_budget, grain_passage, interface, matter
 from rincewind.radiation.atoms import K_B
@@ -70,7 +70,7 @@ class Passages(unittest.TestCase):
             assert_allclose(q, -np.expm1(-t), rtol=1.e-13)
             assert_allclose(w@power, q, rtol=1.e-13)
 
-    def wind(self, enabled=True, weights=(.3, .7)):
+    def wind(self, enabled=True, weights=(.3, .7), law=None):
         n = plasma()
         impact, alpha = np.zeros_like(n.impact), np.zeros_like(n.alpha)
         impact[:, 0], alpha[:, 1] = 1.e-12, 1.e-12
@@ -79,7 +79,7 @@ class Passages(unittest.TestCase):
         x = (n.electrons == 0.).astype(float)
         x[:2] = .5
         theta = 1.e4*K_B*(x@(n.weight+n.electrons))
-        law = MixingParcel(cooling_path=True, deterministic=True, residence=12.)
+        law = law or MixingParcel(cooling_path=True, deterministic=True, residence=12.)
         sizes = Sizes([1.e33, 1.e34], [.3, .7])
         clouds = Clouds(0., 0., sizes, theta, law=law, f_cool=.15, f_mix=.015)
         grains = dust.mixture(n, sizes=4, mixing=True)
@@ -151,6 +151,25 @@ class Passages(unittest.TestCase):
         assert_array_equal(shifts[0], 0.)
         self.assertTrue(np.all(shifts[1] > 0.))
         self.assertTrue(np.all(shifts[1] < shifts[2]))
+
+    def test_finite_reservoirs(self):
+        # Two streams with an overlapping demand on the hot donor.
+        sampled = grain_passage._sample(
+            np.array([2., 1.]), np.array([4., 20.]), 2., np.array([.5, .25]), 3.)
+        assert_allclose(sampled, [.5, .5])
+        assert_allclose(sampled[0]/.5 + sampled[1]/.25, 3.)
+        stalled = grain_passage._sample(np.ones(2), np.ones(2), 1., np.zeros(2), 1.)
+        assert_array_equal(stalled, 0.)
+
+    def test_tail_criterion(self):
+        w, start = self.wind(law=CloudTail(cooling_fraction=.98))
+        state, _, error = step(w.inputs, w.options, start, 1.e10)
+        self.assertLess(error, 1.)
+        t = w.transfers(state)
+        self.assertTrue(np.all(t["dust_capture_eroded"] > 0.))
+        assert_allclose(grain_budget.residual(w.inputs, state.medium)/t["dust_initial"],
+                        0., atol=2.e-13)
+        self.assertTrue(np.all(state.medium.retained_mass <= state.medium.cold[..., 0]))
 
     def test_step_refinement(self):
         w, start = self.wind()

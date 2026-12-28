@@ -71,9 +71,9 @@ def _returned(p, opt, s, available):
     """Radius loss for the same trajectory and composition as capture.fields."""
     _, active, first, last, energy, rate, _, _, supply = capture._mixture(p, opt, s)
     grid = p.medium.capture
-    # The equilibrium endpoint may require more energy than the
-    # transfer removed. Credit only the paid part of the path.
-    last = jnp.maximum(last, first-jnp.maximum(available, 0.))
+    goal = capture.goal(opt.medium.clouds.law, first, last)
+    # Stop at the capture criterion or when the paid heat runs out.
+    last = jnp.maximum(goal, first-jnp.maximum(available, 0.))
     # Specific power and density both scale with pressure. The pressure
     # cancels in the radius integral, except through line quenching.
     nH = p.plasma.nuclei[0]/(supply @ grid.theta.T)
@@ -81,16 +81,29 @@ def _returned(p, opt, s, available):
     return jnp.where(active[..., None], shift, 0.)
 
 
-def erode(p, opt, s, supplied, remaining, cost, hot, cold, after):
+def _sample(supplied, remaining, ratio, cycles, hot_mass):
+    """Limit simultaneous passages to the cold and shared hot inventories."""
+    queued = supplied/jnp.where(cycles > 0., cycles, 1.)
+    paired = ratio*queued
+    bound = jnp.where(paired > remaining, remaining/jnp.where(paired > 0., paired, 1.), 1.)
+    bound = jnp.where(cycles > 0., bound, 0.)
+    # Each stream has its own cooling time but shares a diffuse donor.
+    shared = (bound*queued).sum(0)
+    common = jnp.minimum(1., hot_mass/jnp.where(shared > 0., shared, 1.))
+    return supplied*bound*common
+
+
+def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *, duration, hot_mass):
     """Process the surviving mixed parcel, separately by donor and layer."""
     m, net, cfg = p.medium.grains, p.plasma, opt.medium
     ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
     shift = _returned(p, opt, s, cost/(1.+ratio))
-    requested = ratio*supplied
+    sampled = _sample(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
+    requested = ratio*sampled
     fraction = requested/jnp.where(remaining > 0., remaining, 1.)
     cycled = jnp.minimum(requested, remaining)
-    untouched = (remaining-cycled)[..., None]*cold
-    before = jnp.stack((supplied[..., None]*hot, cycled[..., None]*cold))
+    untouched = (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
+    before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))
     # The last layer field holds gas enthalpy. Preserve it. Only change
     # the grain sizes and place the sputtered nuclei in neutral stages.
     ni = len(net.weight)
@@ -102,6 +115,6 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after):
     exposed = grain_budget._materials(p, grains.mass.sum((1, 2, 3)))
     loss = grain_budget._materials(p, grains.mass-solids.mass)
     loss = jnp.maximum(loss, 0.).sum((1, 2, 3))
-    changed = (supplied > 0.) & jnp.any(shift > 0., -1)
+    changed = (sampled > 0.) & jnp.any(shift > 0., -1)
     new = jnp.where(changed[..., None], new.reshape(after.shape), after)
     return new, jnp.stack((exposed, loss)), fraction

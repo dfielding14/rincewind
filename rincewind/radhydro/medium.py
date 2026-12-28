@@ -32,7 +32,7 @@ class Medium:
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
     capture_dust erodes solids in both donors of parcels that cool and
-    return. It requires a deterministic MixingParcel cooling path.
+    return along a CloudTail or deterministic MixingParcel path.
     interface_light="path" integrates prompt emission along that path.
     True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
@@ -156,8 +156,9 @@ class Medium:
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
         if self.capture_dust:
-            if not isinstance(law, MixingParcel) or not capture.enabled(law) or not law.deterministic:
-                raise ValueError("capture_dust requires a deterministic MixingParcel cooling path")
+            if not (isinstance(law, CloudTail) or
+                    isinstance(law, MixingParcel) and capture.enabled(law) and law.deterministic):
+                raise ValueError("capture_dust requires CloudTail or a deterministic MixingParcel path")
             if skin or self.clouds.sectional or self.stripped is not None:
                 raise ValueError("capture_dust requires independent whole cloud streams")
         if (not 0. <= self.slip_heat <= 1. or

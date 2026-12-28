@@ -456,8 +456,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         mass = C[..., 0]
         ac = mass+jnp.sqrt(safe)*jnp.sqrt(jnp.maximum(mass, 0.))
         received = G*(ac/jnp.where(ac+L > 0., ac+L, 1.))
-        new, passage, fraction = erode(mid, received, mass-received, cost,
-                                       hot_donor, c, C[..., 5:])
+        new, passage, fraction = erode(mid, received, mass-received, cost, hot_donor, c,
+                                       C[..., 5:], duration=dt*used, hot_mass=hm)
         C = C.at[..., 5:].set(new)
         peak = jnp.maximum(peak, jnp.max(fraction))
 
@@ -609,8 +609,9 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     losses at each substep. emit(None, empty_ledger) initializes counts.
     stir(midpoint, ledger) marks a portion of radiation the caller may
     redirect into a surviving cloud's internal energy. emit sees this mark.
-    erode(midpoint, supplied, remaining, cost, hot, cold, after) can
+    erode(midpoint, supplied, remaining, cost, hot, cold, after, **limits) can
     process grains in the two contributions to the final cold inventory.
+    Limits supply the substep duration and midpoint diffuse mass.
     Cost is the energy removed per captured hot mass. The callback
     returns the passive record, grain budgets and mass fraction cycled.
 
