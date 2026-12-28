@@ -7,7 +7,7 @@ from pathlib import Path
 import jax
 import numpy as np
 
-from .. import cascade, checkpoint, flux_memory
+from .. import bands, cascade, checkpoint, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
 from . import (charge, composition, gas, grain_budget, material, matter,
@@ -221,6 +221,7 @@ class Wind:
         The default charges balance the optically thin external background.
         The initial gas has zero wind tracer. Injection starts on advance().
         With separate wakes, initial eddies (rms cm/s, length cm) join stellar eddies.
+        With cascade delay they share energy equally among the three stages.
         """
         net, g = self.inputs.plasma, self.inputs.grid
         n = len(g.center)
@@ -315,6 +316,8 @@ class Wind:
         Ionic densities [cm⁻³] equal density[:, None]*fractions*plasma.weight.
         With separate wakes, k [erg/g] and energy-weighted length [cm]
         also appear with _stellar and _wake suffixes.
+        Cascade delay adds k_stages, length_stages and cascade_rates [erg/g/s]
+        indexed by shell, source and stage. Only the last rate heats the gas.
         Flux memory adds instantaneous signed face powers and caps [erg/s],
         a per-cell flux ratio and a flag for clipping at the current state.
         """
@@ -331,6 +334,9 @@ class Wind:
             p = p-(GAMMA-1.)*cascade.energy(KL)/g.volume
             other["k"], other["length"] = cascade.fields(mass, KL)
             other["sigma"] = (2.*other["k"]/3.)**.5
+            if state.medium.stages is not None:
+                other["k_stages"], other["length_stages"], other["cascade_rates"] = bands.fields(
+                    self.options.medium.turbulence, mass, KL, state.medium.stages)
             if KL.shape[1] == 4:
                 other["k_stellar"], other["length_stellar"] = cascade.fields(mass, KL[:, :2])
                 other["k_wake"], other["length_wake"] = cascade.fields(mass, KL[:, 2:])
@@ -491,6 +497,7 @@ class Wind:
                 optional = dict(cloud_K=model.internal, stripped=model.stripped,
                                 cloud_V=model.response, viscous_heat=model.displacement)
                 optional["axial"] = model.stress if model.stress and model.stress.return_time else None
+                optional["stages"] = model.turbulence if model.cascade_delay else None
                 optional["retained_mass"] = model.clouds if model.clouds and model.clouds.retained_mass else None
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}

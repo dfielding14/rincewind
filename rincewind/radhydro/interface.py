@@ -5,7 +5,7 @@ from functools import partial
 
 import jax.numpy as jnp
 
-from .. import cascade, cloud_skin, cloud_sources, flux_memory
+from .. import bands, cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import (buoyancy, capture, charge, composition, coupling, events, gas, grain_budget,
@@ -88,7 +88,9 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     material = jnp.concatenate((ions, extra.grains), axis=-1)
     state = stripped.State(U, material, extra.cold, extra.KL, extra.cloud_K, extra.cloud_V)
     new, b, received, peak, *source = stripped.transfer(
-        g, model, state, dt, track, wake_source=extra.axial is not None)
+        g, model, state, dt, track, wake_source=extra.axial is not None or model.cascade_delay)
+    if model.cascade_delay:
+        extra = extra._replace(stages=bands.deposit(extra.stages, new.KL, source[0], -1))
     if extra.axial is not None:
         axial = stress.deposit(model.stress, extra.axial, new.hot[:, 0], new.KL, source[0], dt)
         extra = extra._replace(axial=axial)
@@ -204,9 +206,12 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         processed, lost = book.passage
         extra = grain_budget.record(extra, capture_processed=processed, capture_eroded=lost)
         extra = grain_budget.record(extra, phase=1, eroded=lost.sum(0))
-    if extra.axial is not None:
+    if extra.axial is not None or model.cascade_delay:
         removed = book.grow.sum(0)/(U[:, 0]+.5*book.loss.sum(0))
         source = book.wake_energy.sum(0)*(1.-.5*removed)
+    if model.cascade_delay:
+        extra = extra._replace(stages=bands.deposit(extra.stages, book.KL, source, -1))
+    if extra.axial is not None:
         axial = stress.deposit(model.stress, extra.axial, after[:, 0], book.KL, source, dt)
         extra = extra._replace(axial=axial)
     if KL is not None and model.turbulence.flux_memory:

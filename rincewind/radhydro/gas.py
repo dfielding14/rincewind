@@ -219,13 +219,15 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
     If supplied, append the RK integral of tally(source, flux) for passives.
     With wake=(KL, axial_fraction), use directional pressures in both
     stages and append the new wake state and eddy exports to stages.
+    An optional third wake entry carries the cascade stage fractions.
     """
-    initial = None if wake is None else stress.tensor(grid, U, *wake)
+    initial = None if wake is None else stress.tensor(grid, U, *wake[:2])
+    labels = None if wake is None or len(wake) == 2 else wake[2]
 
     def stage(g, u, populations, original=None, previous=None):
         kw = {}
         if wake is not None:
-            kl, axial = wake if original is None else previous[:2]
+            kl, axial = wake[:2] if original is None else previous[:2]
             kw["tensor"] = initial if original is None else stress.tensor(g, u, kl, axial)
         proxy = u
         if streams is not None:
@@ -242,9 +244,10 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
             ref, start = initial[0], None
             if original is not None:
                 ref = previous[3]
-                start = grid, U[:, 0]+dt*mass_rate*g.source, *wake, initial[0]
+                start = grid, U[:, 0]+dt*mass_rate*g.source, *wake[:2], initial[0]
+            f = labels if original is None or labels is None else previous[4]
             F, eddies = stress.advect(g, u[:, 0], kl, axial, ref, h, F, dt, start,
-                                      reservoir=reservoir is not None)
+                                      reservoir=reservoir is not None, stages=f, initial_stages=labels)
         source = g.source[:, None] * jnp.array([mass_rate, 0., power, mass_rate])
         source = source.at[:, 2].add(source[:, 0]*g.phi)
         if carriers is None:
@@ -278,7 +281,7 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
     result = (h, first & second, .5*(U+b), .5*(ions+y),
               .5*dt*(src+src2), .5*dt*(out+out2), .5*dt*(boost+boost2))
     if stages:
-        extra = () if wake is None else (s2[0], s2[1], .5*(s1[2]+s2[2]))
+        extra = () if wake is None else (s2[0], s2[1], .5*(s1[2]+s2[2]), *s2[4:])
         result += ((g, a, f, f2, *extra),)
     if tally is not None:
         result += (jax.tree.map(lambda x, y: .5*dt*(x+y), rates, rates2),)
