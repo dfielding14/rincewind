@@ -1,6 +1,6 @@
 """Evolving comoving grains. All quantities are in cgs units."""
 
-from .model import GrainModel, GrainState, grains, mixture, radius
+from .model import AreaState, GrainModel, GrainState, grains, mixture, radius
 from .change import evolve, growth, sputtering
 from .charging import charged, impacts
 from .coupling import erode, exchange, react, seed, solid

@@ -113,7 +113,7 @@ def rates(p, model, a, y, ne, T, light):
     rho = a.density.ravel()
     formed = jnp.zeros_like(T)
     if p.medium.grains is not None:
-        grains = matter.unpack(net, a.material)[1]
+        grains = matter.unpack(net, a.material, p.medium.grains)[1]
         area = dust.surface(p.medium.grains, grains)[1].sum(-1).ravel()
         volume = a.mass.ravel()/rho
         t = T/100.

@@ -37,7 +37,7 @@ def _grains(p, a, dt, flux, implicit):
     model, net = p.medium.grains, p.plasma
     if model is None:
         return a, 0., None
-    ions, grains = matter.unpack(net, a.material)
+    ions, grains = matter.unpack(net, a.material, model)
     x = matter.fractions(net, a)
     _, T = matter.thermal(net, a, x)
     nH = composition.hydrogen(p, a.density, x)
@@ -69,7 +69,7 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release, graphite=None):
         s = field.scattering
         extra = medium.record(extra, scattering_work=dt*s.work,
                               escaped_light=dt*s.escaped, shielded_light=dt*s.shielded)
-    _, solids = matter.unpack(net, a.material)
+    _, solids = matter.unpack(net, a.material, model)
     ne, T = matter.thermal(net, a, y)
     local = field.line_dust
     if graphite is not None:
@@ -153,7 +153,7 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     binding = (number-old) @ net.binding
     material = a.material.at[..., :ni].set(number)
     if graphite is not None:
-        _, solids = matter.unpack(net, material)
+        _, solids = matter.unpack(net, material, p.medium.grains)
         grains = dust.charging.deposit(p.medium.grains, net, number, solids, dt, graphite)
         material = jnp.concatenate((number, *grains), axis=-1)
     if p.medium.grains is not None:

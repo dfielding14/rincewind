@@ -395,6 +395,8 @@ def setup(model, net, radius, g, curve):
             raise ValueError("Use dust.Collisions with cloud streams")
         if grains is None or grains.edges is None:
             raise ValueError("Grain collisions require dust.mixture(..., mixing=True)")
+        if grains.area_optics is not None:
+            raise ValueError("Grain collisions cannot yet transport grain area")
         if model.grain_collisions.plasma and model.internal is not None:
             yield_table = model.grain_collisions.photo_yield*plasma_drag.table(grains)
     surface = None if model.interface_cx is None else cx.setup(model.interface_cx, net)
@@ -589,7 +591,7 @@ def profile(p, model, g, s):
     volume, radius = matter.cloud_volumes(a, s.medium, model.layers)
     x = matter.fractions(net, a)
     ne, T = matter.thermal(net, a, x)
-    ions, grains = matter.unpack(net, a.material)
+    ions, grains = matter.unpack(net, a.material, p.medium.grains)
     flux = jnp.concatenate((s.flux[:, None], s.medium.flux), axis=1)
     area = 4.*jnp.pi*radius**2*s.medium.cold[..., 4]
     shape = 1.
@@ -617,6 +619,8 @@ def profile(p, model, g, s):
                   filling=volume.sum(axis=(0, 2))/g.volume,
                   elements=matter.elements(net, p.medium.grains, a.material))
     fields.update(cloud_shape)
+    if p.medium.grains is not None and p.medium.grains.area_optics is not None:
+        fields["grain_area"] = grains.area
     if model.molecular is not None:
         fields["nH2"] = jnp.where(a.mass > 0., a.density*x[..., -1]*net.weight[-1], 0.)
         fields.update({"h2_"+k: s.medium.h2_rate[..., i] for i, k in enumerate(pairing.EVENTS)})

@@ -97,7 +97,7 @@ def broadening(p, model, a, extra, T, dx):
     width = jnp.sqrt(K_B*T[:, None]/mass+width2)
     dust = 0.
     if grains is not None:
-        _, state = matter.unpack(net, a.material)
+        _, state = matter.unpack(net, a.material, grains)
         surface = dx*state.mass.sum(-1).ravel()/jnp.where(volume > 0., volume, 1.)
         dust = surface[:, None, None]*grains.ir_kappa*(.05*lines.energy/HC)**grains.ir_beta
     return width, dust

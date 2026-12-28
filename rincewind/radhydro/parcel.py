@@ -182,6 +182,8 @@ def follow(net, pressure, sample, *, target, limit, flux=0., grains=None,
         raise ValueError("Sputtering requires grains")
     if grains is not None:
         model, population = jax.device_get(grains)
+        if sputter and model.area_optics is not None:
+            raise ValueError("Independent grain area is unsupported by parcel sputtering")
         if (not np.array_equal(model.photon, net.photon)
                 or any(np.shape(a) != model.size.shape or not np.isfinite(a).all()
                        or np.min(a) < 0. for a in population)):

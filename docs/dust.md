@@ -26,7 +26,9 @@ Use seconds, H nuclei per cm³ and K. The last axis indexes ions, elements or gr
 
 **Choose how grain histories mix.** The default follows one radius per seed size. This is accurate for isolated grains sharing a common exposure. Use `mixing=True` when injection, phase exchange or advection continually blends fresh and eroded grains. It resolves the distribution of current radii within each material. Try 8 and 16 sizes per material. [Check the error near complete destruction](dust-evolution.md#mixing-fresh-and-eroded-grains).
 
-Each cohort carries solid mass and grain count. Advect both with their phase and apply the **same donor fractions** to ions and grains whenever gas changes phase. The hydro mass includes solids. Each column of `total` counts nuclei in units of the network's nuclei per gram. For reference abundances each equals the phase mass. Derive the gas pressure, cooling, absorption and electron inventory from the **remaining gas**. Renormalizing the gas alone to the phase mass would create nuclei.
+**For continuous opacity across bin edges**, add [`track_area=True`](grain-area.md) to `mixing=True`. This option carries projected area independently. With integer `sizes` it integrates the MRN distribution in each bin and adds an empty interval below 5 nm for eroded grains.
+
+Each cohort carries solid mass and grain count, and optionally projected area. Advect these with their phase and apply the **same donor fractions** to ions and grains whenever gas changes phase. The hydro mass includes solids. Each column of `total` counts nuclei in units of the network's nuclei per gram. For reference abundances each equals the phase mass. Derive the gas pressure, cooling, absorption and electron inventory from the **remaining gas**. Renormalizing the gas alone to the phase mass would create nuclei.
 
 Sputtering releases neutral atoms. Growth removes gas ions in proportion to their populations and requires $T\le300$ K, seeds and a nonzero shielded fraction `cold`. In a transient network, transfer the removed ionization energy `released` [erg] to the escaping IR ledger. The model neglects solid binding energies and the work of sputtering.
 

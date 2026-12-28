@@ -1,8 +1,8 @@
 """Conserved carriers of gas ions, grain material and cloud enthalpy.
 
 In transport each cloud stream carries [M, p, E, M_wind, N] followed
-by one record [ions, dust mass, grain count, H] per layer. In radiation
-the diffuse gas and all cloud layers index one array of phases.
+by one record [ions, dust mass, grain count, (grain area), H] per layer.
+In radiation the diffuse gas and all cloud layers index one array of phases.
 """
 
 from typing import NamedTuple
@@ -25,16 +25,17 @@ def seed(net, grains, x, amount):
     return jnp.concatenate((ions, *state), axis=-1)
 
 
-def unpack(net, carriers):
-    """Return ionic gram equivalents, grain mass [g] and grain count."""
+def unpack(net, carriers, grains=None):
+    """Return ionic gram equivalents and the model's conserved grain moments."""
     i = len(net.weight)
-    solid, count = jnp.split(carriers[..., i:], 2, axis=-1)
-    return carriers[..., :i], dust.GrainState(solid, count)
+    kind = dust.GrainState if grains is None else grains.state_type
+    parts = jnp.split(carriers[..., i:], len(kind._fields), axis=-1)
+    return carriers[..., :i], kind(*parts)
 
 
 def elements(net, grains, carriers):
     """Total gram equivalents of each element, summed over gas and solid."""
-    ions, state = unpack(net, carriers)
+    ions, state = unpack(net, carriers, grains)
     total = ions @ net.members
     if grains is not None:
         total += dust.solid(grains, net, state)
@@ -96,7 +97,7 @@ class Phases(NamedTuple):
     heat: jax.Array          # thermal energy in diffuse gas, thermal enthalpy in clouds
     pressure: jax.Array      # thermal part of each phase pressure
     density: jax.Array       # intrinsic to each phase
-    material: jax.Array      # extensive, ions followed by grain masses and counts
+    material: jax.Array      # extensive, ions followed by the model's grain moments
 
 
 def phases(g, U, ions, medium, weights, displacement=False):

@@ -30,7 +30,7 @@ def optics(p, model, a, extra):
     area = jnp.zeros((*a.mass.shape, len(p.plasma.photon)))
     scatter = None
     if p.medium.grains is not None:
-        _, state = matter.unpack(p.plasma, a.material)
+        _, state = matter.unpack(p.plasma, a.material, p.medium.grains)
         cross = dust.opacities(p.medium.grains, state)
         area = cross.absorption
         if model.scattering:

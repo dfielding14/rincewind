@@ -14,8 +14,11 @@ def grain_area(phases, model):
     mass = np.asarray(phases["mass"])
     if model is None:
         return np.zeros_like(mass)
-    grains = dust.GrainState(phases["dust_mass"], phases["grain_count"])
-    area = np.asarray(dust.surface(model, grains)[1]).sum(axis=-1)
+    if model.area_optics is not None:
+        area = np.asarray(phases["grain_area"]).sum(axis=-1)
+    else:
+        grains = dust.GrainState(phases["dust_mass"], phases["grain_count"])
+        area = np.asarray(dust.surface(model, grains)[1]).sum(axis=-1)
     # Divide by the H inventory in this phase, using its intrinsic density.
     nuclei = mass*phases["nH"]/np.where(mass > 0., phases["density"], 1.)
     return np.divide(area, nuclei, out=np.zeros_like(area), where=mass > 0.)

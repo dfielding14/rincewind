@@ -170,7 +170,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
             bands = field.flux.reshape(*a.mass.shape, -1)
             _, ir = reactions._infrared(p, b, states, field, v, bands, extra, dt, 0., graphite)
             radiant -= ir.ravel()
-            solids = matter.unpack(net, a.material)[1]
+            solids = matter.unpack(net, a.material, grains)[1]
             power = collisions(grains, solids, ne.reshape(a.mass.shape),
                                composition.hydrogen(p, b.density, states), T.reshape(a.mass.shape))
             slope += jnp.minimum(dt*power, (4.+grains.ir_beta)*ir).ravel()/safe
