@@ -27,6 +27,8 @@ class StrippedGas:
     launch mass stripped. ratios apportions newly mixed gas among
     streams that can cool and accelerate independently. Use surface
     to limit their formation by the available turbulent stress.
+    residence gives mean times [s] for passing from one age bin
+    to the next. The last bin can hold gas of any older age.
     """
 
     dispersal: float = .3
@@ -38,8 +40,13 @@ class StrippedGas:
     breakup: float = 0.
     ratios: MixingRatios = MixingRatios()
     surface: SurfaceFeed | None = None
+    residence: tuple = ()
 
     def __post_init__(self):
+        times = tuple(float(v) for v in self.residence)
+        if not all(isfinite(v) and v > 0. for v in times):
+            raise ValueError("Mean residence times must be positive and finite (seconds)")
+        object.__setattr__(self, "residence", times)
         if not isinstance(self.ratios, MixingRatios):
             raise ValueError("Supply ratios as a MixingRatios instance")
         if not all(isfinite(v) and v >= 0. for v in (self.dispersal, self.recovery)):
@@ -51,12 +58,17 @@ class StrippedGas:
         if not 0. <= self.capture <= 1. or not 0. <= self.breakup < float("inf"):
             raise ValueError("Choose capture in [0, 1] and a finite nonnegative breakup rate")
 
+    @property
+    def groups(self):
+        """Order streams first by age, then mixture, then parent."""
+        return self.ratios._streams(len(self.residence))
+
     def check(self, model):
         clouds = model.clouds
         if clouds is None or not isinstance(clouds.mass, Sizes):
             raise ValueError("Use Sizes with unforced streams for each parent")
         w = clouds.mass.weights
-        if any(w[self.ratios.parents(len(w)):]):
+        if any(w[self.groups.parents(len(w)):]):
             raise ValueError("Detached streams must have zero launch weights")
         if clouds.population != "fixed" or clouds.law != "fb22":
             raise ValueError("StrippedGas replaces the default mass exchange law on fixed classes")
@@ -125,7 +137,7 @@ def _rates(g, model, state, hh, *, details=False, axial=None):
     """Parent and hot feed, return to parent and escape into diffuse gas."""
     law, clouds = model.stripped, model.clouds
     U, C, KL = state.hot, state.cold, state.KL
-    groups = law.ratios
+    groups = law.groups
     n = groups.parents(len(C))
     # In a dilute transport tail the count can underflow before the mass.
     # Leave its inventories for cloud_sources to return to the diffuse gas.
@@ -164,7 +176,7 @@ def _rates(g, model, state, hh, *, details=False, axial=None):
         wind, sound = law.surface.support(U[:, 0], hh, KL, axial)
         cold = (GAMMA-1.)*state.cloud_K[:n].sum(-1)/_safe(m[:n])
         slip = U[:, 1]/U[:, 0]-v[:n]
-        offer = law.surface.offer(clouds, groups, chi[:n], sound,
+        offer = law.surface.offer(clouds, law.ratios, chi[:n], sound,
                                   slip, wind, cold, radius[:n]*mix[:n])
         area_rho = jnp.where(active, 3.*m[:n]/(chi[:n]*_safe(radius[:n])), 0.)
         peel = area_rho*offer.cloud
@@ -209,7 +221,7 @@ def _stage(g, model, state, dt, track, pressure=None, axial=None):
     """One conservative forward Euler stage. All donor fluxes are extensive."""
     U, material, C, KL, K, V = state
     weights, law = model.layers, model.stripped
-    groups = law.ratios
+    groups = law.groups
     n = groups.parents(len(C))
     core, tail = C[:n], C[n:]
     M = U[:, 0]
@@ -338,7 +350,7 @@ def _stage(g, model, state, dt, track, pressure=None, axial=None):
 
 def _finish(g, model, state, book):
     """Distribute the last piece by stripped mass when a parent disappears."""
-    groups = model.stripped.ratios
+    groups = model.stripped.groups
     n = groups.parents(len(state.cold))
     core, tail = state.cold[:n], state.cold[n:]
     size = jnp.asarray(model.clouds.mass.masses)[:, None]
@@ -378,9 +390,51 @@ def _heat(g, C, weights, kinetic=None):
     return C.at[..., 5:].set(row.reshape(C[..., 5:].shape))
 
 
+def _age(g, model, state, dt, reverse=False, initial=None):
+    """Move material between age bins. Each pair has an exact positive update."""
+    law = model.stripped
+    if not law.residence:
+        return state
+    n = law.groups.parents(len(state.cold))
+    width = n*len(law.ratios.cold)
+    order = range(len(law.residence))
+    if state.cloud_V is None and model.displacement and initial is None:
+        initial = occupied.common_energy(g, state.hot, state.cold)
+    for i in reversed(order) if reverse else order:
+        birth = n+i*width
+        young = slice(birth, birth+width)
+        old = slice(birth+width, birth+2*width)
+        loss = -jnp.expm1(-dt/law.residence[i])
+
+        def move(x):
+            if x is None:
+                return None
+            parcel = loss*x[young]
+            return x.at[young].add(-parcel).at[old].add(parcel)
+
+        C = move(state.cold)
+        heat = None
+        if state.cloud_V is not None:
+            heat = _joined(loss*state.cold[young], state.cold[old])
+        elif initial is not None:
+            lost = _joined(loss*state.cold[young], state.cold[old])
+            work = occupied.merge_work(g, state.hot, state.cold, lost, initial)
+            C = C.at[old, :, 2].add(-work)
+            state = state._replace(hot=state.hot.at[:, 2].add(work.sum(0)))
+        C = C.at[old].set(_heat(g, C[old], model.layers, heat))
+        state = state._replace(cold=C, cloud_K=move(state.cloud_K), cloud_V=move(state.cloud_V))
+    return state
+
+
 def transfer(g, model, state, dt, track=None, *, wake_source=False, axial=None):
     """Two positive stages with a common clock and a conservative average."""
     pressure = None if state.cloud_V is None else buoyancy.pressure(g, state.hot)
+    law = model.stripped
+    start = state.cold
+    thermal = None
+    if law.residence and model.displacement and state.cloud_V is None:
+        thermal = occupied.common_energy(g, state.hot, start)
+    state = _age(g, model, state, .5*dt, initial=thermal)
     first, a, peak = _stage(g, model, state, dt, track, pressure, axial)
     last, b, change = _stage(g, model, first, dt, track, pressure, axial)
     average = lambda x, y: .5*(x+y)
@@ -391,6 +445,21 @@ def transfer(g, model, state, dt, track=None, *, wake_source=False, axial=None):
         new = new._replace(cold=_heat(g, new.cold, model.layers, kinetic))
     book, received = jax.tree_util.tree_map(average, a, b)
     new, book = _finish(g, model, new, book)
+    if law.residence:
+        before = new.cold
+        new = _age(g, model, new, .5*dt, reverse=True, initial=thermal)
+        # A small transfer at high relative speed can change the pressure
+        # appreciably. Also limit residence clocks where gas was present.
+        if thermal is not None:
+            end = occupied.common_energy(g, new.hot, new.cold)
+            peak = jnp.maximum(peak, jnp.max(jnp.abs(end/thermal-1.)))
+        n = law.groups.parents(len(new.cold))
+        width = n*len(law.ratios.cold)
+        active = ((start[n:-width, :, 0] > 0.) | (before[n:-width, :, 0] > 0.)
+                  | (new.cold[n:-width, :, 0] > 0.))
+        active = active.reshape(len(law.residence), -1).any(1)
+        clock = jnp.max(jnp.where(active, dt/jnp.asarray(law.residence), 0.))
+        peak = jnp.maximum(peak, clock)
     result = new, book, received, jnp.maximum(peak, change)
     if wake_source:
         # Part of the first stage's stirring may leave gas in the second.
@@ -411,7 +480,7 @@ def stripped_rates(wind, state):
     if cfg is None or cfg.stripped is None:
         raise ValueError("Use a wind with StrippedGas")
     left = State(state.U, None, x.cold, x.KL, x.cloud_K, x.cloud_V)
-    groups = cfg.stripped.ratios
+    groups = cfg.stripped.groups
     n = groups.parents(len(x.cold))
     g = wind.grid(state)
     region, gas = occupied.intrinsic(g, state.U, x.cold, cfg.displacement)
@@ -427,6 +496,10 @@ def stripped_rates(wind, state):
     drift = .5*total*((f-groups.repeat(mean))*u)**2
     values = dict(stripped=peel, entrained=feed, returned=back, dispersed=lost,
                   hot_fraction=f, slip_energy=heat, shear_energy=heat, drift_energy=drift)
+    if cfg.stripped.residence:
+        width = n*len(cfg.stripped.ratios.hot)
+        rates = [1./t for t in cfg.stripped.residence] + [0.]
+        values["aging"] = x.cold[n:, :, 0]*jnp.repeat(jnp.asarray(rates), width)[:, None]
     if offer is not None:
         values.update(direct=feed*groups.repeat(offer.direct/_safe(offer.wind)),
                       shear_energy=heat*groups.repeat(offer.tangential))

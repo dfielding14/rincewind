@@ -391,7 +391,7 @@ def deposit_heat(heating, C, model):
     heat = matter.streams(heating[:, 1:], model.layers)
     gone = C[..., :1] == 0.
     if model.stripped is not None:
-        ratios = model.stripped.ratios
+        ratios = model.stripped.groups
         n = ratios.parents(len(C))
         moved = jnp.where(gone[:n], heat[:n], 0.)
         heat = jnp.concatenate((heat[:n]-moved, heat[n:]+ratios.share(moved)))
