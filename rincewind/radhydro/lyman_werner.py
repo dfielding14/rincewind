@@ -6,6 +6,7 @@ and mean yield from Sternberg et al. (2014), §§2–3
 (https://arxiv.org/pdf/1404.5042#page=5).
 """
 import numpy as np
+from scipy.special import exprel
 
 
 DRAINE_RATE = 5.8e-11   # unshielded dissociations per molecule per second
@@ -29,17 +30,30 @@ def _lines(x, b):
     return rate, 1 - absorbed
 
 
-def shielding(NH2, b=2.):
+def shielding(NH2, b=2., *, step=None):
     """Dissociation rate relative to its thin value behind NH2 molecules/cm².
 
     Supply Doppler width b in km/s and apply dust attenuation separately.
-    This is the local rate at the end of a ray through cold H₂.
+    With step, average the rate over the next step molecules/cm² of cold
+    H₂. The illuminating spectrum and continuum attenuation are held fixed.
     """
     NH2, b = np.broadcast_arrays(NH2, b)
     if (np.any(~np.isfinite(NH2) | (NH2 < 0.))
             or np.any(~np.isfinite(b) | (b <= 0.))):
         raise ValueError("Need finite NH2 >= 0 and b > 0")
-    return _lines(NH2/_N0, b)[0]/(_K*(.965 + _WING))
+    x = NH2/_N0
+    if step is None:
+        return _lines(x, b)[0]/(_K*(.965 + _WING))
+    d = np.asarray(step)/_N0
+    if np.any(~np.isfinite(d) | (d < 0.)):
+        raise ValueError("Need a finite nonnegative H₂ column increment")
+    # Integrate the two terms of the fit. d/span is the change in √(1+x)
+    # without cancellation for a small increment after a large column.
+    u = np.sqrt(1. + x)
+    span = u + np.sqrt(1. + x + d)
+    core = .965*(b/(b+x))*(b/(b+x+d))
+    wing = 2*_WING*np.exp(-_A*(u-1.))*exprel(-_A*d/span)/span
+    return (core + wing)/(.965 + _WING)
 
 
 def competition(NH2, tau, b=2., *, internal=False):

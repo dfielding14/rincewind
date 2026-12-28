@@ -66,8 +66,13 @@ desorption on grain temperature and surface composition](https://arxiv.org/pdf/1
   spectrum. The [CO table](https://arxiv.org/pdf/0906.3699#page=11)
   assumes excitation at 5 K and Doppler width 0.3 km/s. Interpolation
   is logarithmic except in column below the first nonzero node.
-  A ray endpoint gives a poor estimate of the whole cloud's dissociation
-  rate if the front is unresolved. Check the [photon budget](molecular.md).
+  If a cell spans an H₂ front, replace its endpoint factor by
+  `lyman_werner.shielding(NH2, b=3., step=dN)` from `rincewind.radhydro`.
+  Here `NH2` is the foreground column and `dN` is the molecular column
+  inside the cell, both in molecules/cm². This average integrates the
+  line fit exactly for constant continuum intensity. Subdivide the cell
+  if dust absorption varies appreciably across it. Check the
+  [photon budget](molecular.md).
 
 ## Which reactions and approximations matter?
 

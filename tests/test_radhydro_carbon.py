@@ -3,11 +3,28 @@ import unittest
 
 import numpy as np
 from numpy.testing import assert_allclose
+from scipy.integrate import quad
 
-from rincewind.radhydro import carbon as c, h2
+from rincewind.radhydro import carbon as c, h2, lyman_werner as lw
 
 
 class CarbonTests(unittest.TestCase):
+    def test_molecular_shielding_through_a_front(self):
+        # Resolve the surface independently by integration in log column.
+        N, N0 = 2.e21, 5.e14
+        def integrand(u):
+            return lw.shielding(N0*np.expm1(u))*np.exp(u)
+        integral = quad(integrand, 0., np.log1p(N/N0))[0]*N0/N
+        assert_allclose(lw.shielding(0., step=N), integral, rtol=1.e-10)
+        self.assertGreater(integral, 2*lw.shielding(N/2))
+        # The dissociation count must be independent of the partition.
+        edge = np.array([0., 1.e15, 1.e18, N])
+        d = np.diff(edge)
+        assert_allclose(d @ lw.shielding(edge[:-1], step=d)/N, integral)
+        assert_allclose(lw.shielding(N, step=[0., 1.]), lw.shielding(N))
+        with self.assertRaises(ValueError):
+            lw.shielding(N, step=-1.)
+
     def test_shielding_on_one_ray(self):
         assert_allclose(c.shielding(0., 0., 0.), 1.)
         # Visser et al. Table 5 and geometric interpolation across a decade.
