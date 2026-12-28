@@ -1,9 +1,12 @@
 """Cooling-flow gravity, sonic regularity and the varying force in the cold core."""
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose
+from scipy.integrate import solve_bvp
 
 from rincewind.physics import GAMMA as g
 from rincewind.radhydro import cooling_flow, hydrogen
@@ -108,6 +111,34 @@ class GravityTests(unittest.TestCase):
         assert_allclose(b["total_mass"][-1], H.mass)
         expected = (.1 * (halo_mass - halo_mass[0]) + stars) / FB
         assert_allclose(b["gas_plus_stars_fraction"], expected, rtol=2.e-6)
+
+    def test_retry_after_failed_exterior_solve(self):
+        args = (INNER, R, V, RS, hydrogen(), CURVE)
+        model = NFWStars(H)
+        name = "rincewind.radhydro.inflow.solve_bvp"
+        with patch(name, wraps=solve_bvp) as solve:
+            original, rate = cooling_flow(*args, gravity=model)
+            solve.assert_called_once()
+
+        # Emulate exhausting the mesh for the first Newton seed.
+        failed = SimpleNamespace(success=False, p=[.82])
+
+        def retry(fun, bc, x, y, p, **kw):
+            if p == [.82]:
+                return failed
+            self.assertEqual(p, [1.])
+            return solve_bvp(fun, bc, x, y, p, **kw)
+
+        with patch(name, side_effect=retry) as solve:
+            profile, other = cooling_flow(*args, gravity=model)
+            self.assertEqual(solve.call_count, 2)
+        r = np.geomspace(INNER, R, 75)
+        assert_allclose(other, rate, rtol=1.e-8)
+        assert_allclose(profile(r), original(r), rtol=1.e-7)
+        with patch(name, return_value=failed) as solve:
+            with self.assertRaisesRegex(ValueError, "Could not match zero outer Bernoulli"):
+                cooling_flow(*args, gravity=model)
+            self.assertEqual(solve.call_count, 2)
 
     def test_invalid_inputs(self):
         for kw in [dict(stellar_fraction=-.1), dict(concentration=0.), dict(half_mass_ratio=.9)]:

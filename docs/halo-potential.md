@@ -106,6 +106,8 @@ $$
 
 The lower limit follows from positive cooling. The upper one follows from $B(R_s)<0$. For a pure point mass with $\Phi(R_s)=-V_s^2$ these limits exclude a radiating transonic solution with $B(\text{rout})=0$. They are necessary conditions. Solving for the subsonic exterior also determines $a$.
 
+The initial guess for $a$ is 0.82. With a rising rotation curve the solution may have $c_s(R_s)>V_s$. If the boundary solver fails to converge with a supplied gravity model, it retries from $a=1$ when this guess is bound and above the temperature floor. Both attempts use the same conditions on the solution.
+
 The force slope enters the regular derivative $y=(d\ln u/d\ln r)_s$. Define $m=(d\ln v_c^2/d\ln r)_s$, $\alpha=d\ln\Lambda_\rho/d\ln(P/\rho)$ at the sonic point, $\delta=2-1/a$, $b_1=\gamma\delta-2(\gamma-1)$ and $d=2-\alpha\delta$. Differentiating the singular velocity equation using the energy equation gives
 
 $$
