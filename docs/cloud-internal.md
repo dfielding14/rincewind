@@ -25,7 +25,7 @@ turb = CloudTurbulence(dispersion=(1.e5, 8.e5, 1.5e6), drag=0.02)
 medium = replace(medium, internal=turb)
 ~~~
 
-Here the dispersions are in cm/s, ordered by launch stream. A single dispersion applies to every stream. The prescribed dispersions affect injection and the optional initial cloud seed. Newly injected material carries additional enthalpy $\gamma K=5 m s^2/2$. The default wind has no internal turbulence. Independent streams, including multi-layer clouds and surface exchange, are supported. Conservative redistribution between mass bins would require transferring $K$ through the individual collision and projection events and is currently disallowed.
+Here the dispersions are in cm/s, ordered by launch stream. A single dispersion applies to every stream. The prescribed dispersions affect injection and the optional initial cloud seed. Newly injected material carries additional enthalpy $\gamma K=5 m s^2/2$. The default wind has no internal turbulence. If clouds [split and merge across bins](cloud-collisions.md), each daughter or product inherits $K$ layer by layer. Set `CloudTurbulence(collision=0.5)` to put half the resolved kinetic energy released in each merger into stirring.
 
 ## Energy transfers
 

@@ -75,6 +75,10 @@ class PairLaw(unittest.TestCase):
         np.testing.assert_array_equal(k[0, 0], 0.)
         np.testing.assert_allclose(k[0, 1], geometric[0, 1]*np.array(
             [.5, 1./(1.+2.**(1/3)), 0., .5]))
+        # At half the face density the post-shock cooling time doubles.
+        supported = self.s._replace(cold_pressure=.5*self.s.confining)
+        np.testing.assert_allclose(rule(supported, self.model, cool)[1][0, 1, 0],
+                                   geometric[0, 1, 0]/3.)
         for table in (None, Cooling.power_law(amplitude, 1., 1.1)):
             np.testing.assert_array_equal(rule(self.s, self.model, table)[1], 0.)
 
