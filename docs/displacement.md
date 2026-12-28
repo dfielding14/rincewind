@@ -39,7 +39,7 @@ The example uses very small parcels to allow fast pressure equilibration. Repeat
 
 The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed gives mass per full shell volume. With the same initial densities, temperatures and rms speeds, displacement preserves the common pressure and reduces the diffuse mass. To match the masses instead, multiply the initial diffuse hydrogen density in each shell by $1+f$, where $f$ is that shell's initial dilute filling fraction. The common pressure rises by the same factor and the new filling fraction is $f/(1+f)$. Start each run with the desired volume assumption.
 
-This option supports independent FB22 classes and [multiple stripped mixtures](stripped-gas.md), whole-cloud exchange, layers, internal motions, isotropic eddies, grains, and fixed or moving cells. [Line trapping](line-trapping.md) requires one layer. The separate `capture_lines` option requires a [cooling-path law](parcel-cooling.md) that displacement does not support.
+This option supports independent FB22 classes and [multiple stripped mixtures](stripped-gas.md), whole-cloud exchange, layers, internal motions, isotropic eddies, grains, and fixed or moving cells. [Line trapping](line-trapping.md) works within uniform and layered spheres. The separate `capture_lines` option requires a [cooling-path law](parcel-cooling.md) that displacement does not support.
 
 Displacement also excludes flux memory, anisotropic wake stress, delayed [cloud pressure response](cloud-response.md), surface exchange and sectional collisions. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 

@@ -8,14 +8,14 @@ luminosity alone can therefore underestimate gas cooling.**
 ## Use in a wind
 
 Supply [paired fine-structure data](cold-lines.md) for the original plasma
-and enable trapping on a `Medium` with uniform clouds. For example,
+and enable trapping on a `Medium` with clouds. For example,
 `line_width=1.e5` adds 1 km/s of internal one-dimensional rms speed.
 At `line_width=0.` the width still includes thermal broadening and
 any [evolved internal motions](cloud-internal.md). A dispersion in the
 velocities of cloud centers broadens the observed spectrum and should
 be applied after computing escape. The default `None` keeps the
 optically thin thermal treatment. Use non-equilibrium or photoionized
-gas and one layer per cloud.
+gas. For multiple layers also set `line_samples` as described below.
 
 ```python
 # Use the actual index of C+ in the network. Here H, He and C come first.
@@ -41,7 +41,7 @@ coefficients as well. Pressures, losses and depletion can all change
 if a coefficient is held fixed outside its range. The density and
 velocity used for transfer are local to an individual cloud.
 
-## Transfer inside a cloud
+## A uniform cloud
 
 Treat each cloud as a static sphere with uniform level populations,
 uniformly mixed dust and complete frequency redistribution. For
@@ -69,6 +69,68 @@ enters grain equilibrium and reduces the net transfer `dust_heat`
 to the gas. Both leave the transported photon groups unchanged.
 The symmetric internal field gives no net recoil.
 
+## A core and an illuminated skin
+
+```python
+from rincewind.radhydro import Medium
+
+medium = Medium(clouds=source, layers=(.8, .2), exchange_depth=.2,
+                implicit=True, line_width=1.e5, line_samples=(3, 16))
+```
+
+Here the inner 80% and outer 20% of each cloud's mass have their own
+ions, grains, pressure, temperature and line width. Their volumes set
+the shell radii. The relative bulk velocity is zero. The sample counts
+give rays per projected annulus and positive velocity offsets. Negative
+offsets contribute equally. The one-layer calculation above ignores the
+sample counts.
+
+**Sum `line_cooling` over transitions for the signed gas loss per
+ion species in each layer.** Cascades can exchange energy between
+transitions.
+A warm skin can excite ions in a cold core, which then heat the gas by
+collisions. A layer with no emitting ions can still absorb line power
+on its grains. `line_escaped` labels the last emitter and
+`line_destroyed` labels the receiving grains. To find the actual
+depth along a diameter, multiply each reported depth by the layer's
+radial thickness divided by the cloud radius and sum over layers.
+In the final temperature interval of a truncated table, only the
+tapered fraction of each layer's ions participates in both emission
+and line opacity. All its grains can absorb. The uniform model
+applies the taper to power after computing escape.
+
+For one transition let $S_i=h\nu A N_{u,i}$ be the spontaneous power
+of the upper-level ions in layer $i$. For light born there,
+$\beta_i$ measures escape, $D_{ij}$ absorption by dust in layer $j$,
+and $P_{ij}$ net absorption by ions there, including stimulated emission.
+The [chord integrals](../rincewind/radhydro/shell_transfer.py) weight
+these fractions by the emitting layer's Gaussian velocity profile.
+The [level solver](../rincewind/radhydro/shell_lines.py) balances
+collisions and radiation in all layers together. The resulting
+gas loss $Q_i$ and grain heating $G_i$ are
+
+$$Q_i=S_i\beta_i+S_i\sum_jD_{ij}
+          +\sum_j(S_iP_{ij}-S_jP_{ji}),\qquad
+  G_i=\sum_j S_j D_{ji}.$$
+
+Sum $Q_i$ over transitions to obtain the net collisional cooling in
+layer $i$. Transfers between ions cancel in the cloud sum, so
+$\sum_i Q_i=\sum_i(S_i\beta_i+G_i)$. The wind replaces the original
+sub-band power by $Q_i-G_i$ and sends $G_i$ through the receiving
+layer's grain balance. See [coupled escape probabilities in slabs](https://arxiv.org/abs/astro-ph/0510616)
+and [the spherical construction](https://pages.astro.umd.edu/~jpha/sp_notes.pdf).
+
+Start with two layers. Check angular and spectral convergence by
+repeating with `line_samples=(6, 48)`, especially for unequal widths
+or very opaque lines. Then vary the number and masses of the layers.
+Budget closure alone cannot test either resolution. The calculation
+couples every pair of layers in each wind chemistry sweep.
+It uses a [quasi-Newton iteration](../rincewind/radhydro/shell_lines.py)
+starting at optically thin equilibrium. Failure to converge or a
+local line-center depth below $-0.826(1+\tau_d)$ invalidates the step.
+The [layer tests](../tests/test_radhydro_shell_lines.py) include a cold
+absorber and an ion-free dusty surface.
+
 ## Limits
 
 Trapping matters most for opaque gas with frequent collisions.
@@ -82,8 +144,12 @@ self-gravity and molecular chemistry. The grain continuum escapes
 freely after reprocessing. At large continuum depth inspect the
 grain temperature and repeated absorption before interpreting a
 local line loss or an infrared spectrum.
+The reported line powers are integrated over frequency. For a
+resolved spectrum, weight each layer's intrinsic profile by its
+frequency-dependent escape fraction before projection. Long
+entrainment tails may radiate outside the assumed spherical volume.
 
-The [transfer weights](../rincewind/radhydro/line_transfer.py) are
+The [one-layer transfer weights](../rincewind/radhydro/line_transfer.py) are
 tabulated internally by Gaussian quadrature. A regression test compares
 both loss channels with direct integration to 0.1% over sampled line
 depths up to $10^5$ and continuum depths up to 50.

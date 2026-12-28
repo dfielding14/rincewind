@@ -39,6 +39,8 @@ class Medium:
     Use 1/3 to match the initial acoustic response of a uniform sphere.
     line_width enables line trapping in uniform clouds and specifies the
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
+    For multiple layers also set line_samples to a pair of counts giving
+    rays per annulus and positive velocity samples in each line profile.
     displacement gives gas and clouds complementary volumes at common
     pressure and requires an effective viscosity in cm²/s.
     stress splits diffuse wake energy into axial and transverse motions.
@@ -68,6 +70,7 @@ class Medium:
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
+    line_samples: tuple | None = field(default=None, kw_only=True)
     displacement: occupied.Displacement | None = None
     stress: WakeStress | None = None
 
@@ -133,9 +136,17 @@ class Medium:
         if skin and (len(weights) < 2 or not np.isclose(weights[-1], depth, rtol=1.e-12, atol=0.)):
             raise ValueError("The outermost layer mass fraction must equal exchange_depth")
         object.__setattr__(self, "layers", tuple(weights))
-        if self.line_width is not None and (self.clouds is None or len(weights) != 1
-                                            or not 0. <= self.line_width < np.inf):
-            raise ValueError("Line trapping requires single-layer clouds and a nonnegative width")
+        if self.line_samples is not None:
+            samples = np.asarray(self.line_samples)
+            if (self.line_width is None or samples.shape != (2,) or samples.dtype.kind not in "iu"
+                    or samples[0] < 2 or samples[1] < 8):
+                raise ValueError("Supply line_width and line_samples=(rays>=2, speeds>=8)")
+            object.__setattr__(self, "line_samples", tuple(map(int, samples)))
+        if self.line_width is not None:
+            if self.clouds is None or not 0. <= self.line_width < np.inf:
+                raise ValueError("Line trapping requires clouds and a nonnegative finite width")
+            if len(weights) > 1 and self.line_samples is None:
+                raise ValueError("Choose single-layer clouds or set line_samples for layered transfer")
         if self.cloud_ions is not None:
             object.__setattr__(self, "cloud_ions", tuple(self.cloud_ions))
         if self.wake is not None and (self.clouds is None or self.turbulence is None):
@@ -446,10 +457,19 @@ def profile(p, model, g, s):
     if model.line_width is not None:
         number = x.reshape(T.size, -1)*net.weight*a.density.ravel()[:, None]
         at = charge.interval(net.logT, T.ravel())
-        line, count = trapping.clouds(p, model, a, s.medium, 2.*radius, at, number, ne.ravel())
-        shape = (*T.shape, *line.depth.shape[1:])
+        args = p, model, a, s.medium, 2.*radius, at, number, ne.ravel()
+        shape = (*T.shape, *net.fine_structure.A.shape)
+        if len(model.layers) == 1:
+            line, count = trapping.clouds(*args)
+            continuum = line.continuum
+            escaped = count[..., None]*line.escaped
+            destroyed = count[..., None]*line.destroyed
+        else:
+            line, continuum, _ = trapping.layered(*args)
+            escaped, destroyed = line.escaped, line.destroyed
+            fields["line_cooling"] = line.cooling.reshape(shape)
         fields.update(line_depth=line.depth.reshape(shape),
-                      line_continuum=line.continuum.reshape(shape),
-                      line_escaped=(count[..., None]*line.escaped).reshape(shape),
-                      line_destroyed=(count[..., None]*line.destroyed).reshape(shape))
+                      line_continuum=continuum.reshape(shape),
+                      line_escaped=escaped.reshape(shape),
+                      line_destroyed=destroyed.reshape(shape))
     return jax.device_get(fields)
