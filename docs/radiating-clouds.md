@@ -70,6 +70,8 @@ With per-ion emission tables, `state.medium.interface` gives the prompt photon r
 
 The default estimates this spectrum at one mixed temperature. Set `interface_light="path"` with `CloudTail` or a `MixingParcel` cooling path to [integrate the band yields](parcel-cooling.md#which-photons-does-the-layer-emit) across the temperatures visited before capture or escape.
 
+For a complete wind using non-equilibrium ions during capture, see [returning the cooled ions](parcel-cooling.md#returning-the-cooled-ions). That option also changes the time to capture, the charges entering the cloud and the radiated energy.
+
 The optional [oxygen capture spectrum](interface-cx.md) has a separate budget. `interface_light` controls mixing emission only. `self_light` controls feedback from both sources.
 
 ## Close the budgets

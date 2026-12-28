@@ -8,8 +8,9 @@ import jax.numpy as jnp
 from .. import bands, cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import (buoyancy, capture, charge, composition, coupling, entropy_mixing, events, gas, grain_budget,
-               grain_passage, internal, matter, medium, occupied, response, stress, stripped)
+from . import (buoyancy, capture, charge, composition, coupling, entropy_mixing, events,
+               gas, grain_budget, grain_passage, internal, matter, medium, occupied,
+               reacting, response, stress, stripped)
 
 
 def _mixed(net, weights, p_over_rho, cold, hot_passives, cold_passives, depth=1.):
@@ -58,7 +59,9 @@ def cooling_times(p, opt, s):
         P = s.confining
     rates = dict(inv_cool=_cooling(p, T, s.pressure, x),
                  inv_cold=_cooling(p, Tc, P, y))
-    if p.medium.capture is not None:
+    if opt.medium.capture_nei:
+        rates["inv_capture"] = reacting.rate(p, opt, s)
+    elif p.medium.capture is not None:
         rates.update(capture.fields(p, opt, s))
     return rates
 
@@ -160,6 +163,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         emit = partial(_emit, p, opt)
     stir = model.internal.incident if model.internal and model.internal.capture else None
     erode = partial(grain_passage.erode, p, opt) if model.capture_dust and model.clouds.f_cool else None
+    react = partial(reacting.process, p, opt) if model.capture_nei else None
     clouds, fields = model.clouds, partial(cooling_times, p, opt)
     transfer = 0.
     if model.stripped is not None:
@@ -205,7 +209,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         cloud_density=density, volume_credit=gap, cell_volume=cell,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track,
         retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False,
-        erode=erode, selective=selective)
+        erode=erode, selective=selective, react=react)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
     if book.passage is not None:
@@ -267,7 +271,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                           projection_loss=book.projection_loss, wake=book.wake_energy,
                           dropout=book.dropout, skin_heat=retained,
                           capture_spread=0. if selective is None else book.capture_spread,
-                          capture_unsampled=0. if selective is None else book.capture_unsampled)
+                          capture_unsampled=0. if book.capture_unsampled is None else book.capture_unsampled)
     if extra.cx_growth is not None:
         extra = extra._replace(cx_growth=book.grow.T/dt)
     ni = len(net.weight)

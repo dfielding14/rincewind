@@ -176,6 +176,8 @@ class Wind:
                 raise ValueError("Scattering needs a radiation field")
             if medium.implicit and mode != "nei":
                 raise ValueError("Implicit temperature and charge evolution requires NEI")
+            if medium.capture_nei and mode != "nei":
+                raise ValueError("capture_nei requires evolving ions in the wind")
             if medium.source_fraction and mesh is not None:
                 raise ValueError("Implicit launch heating requires a fixed grid")
             model, setup = components.setup(medium, plasma, radius, g, curve)
