@@ -119,7 +119,7 @@ class ThinFront(unittest.TestCase):
         self.assertLess(error[-1], error[0]/10.)
 
     def test_heat_reaches_an_unlayered_cloud(self):
-        cl = clouds.Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(thin_front=1.))
+        cl = clouds.Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(thin_front=.75))
         cfg = rh.Medium(clouds=cl, slip_heat=1., implicit=True, interface_light="path",
                         skin_heat=.03, layer_support=1., internal=rh.CloudTurbulence(1.e6),
                         turbulence=Cascade(.1, 1.e17))
@@ -130,8 +130,12 @@ class ThinFront(unittest.TestCase):
         self.assertGreater(w.transfers(end)["skin_heat"], 0.)
         assert_allclose(w.residuals(end)["energy"]/end.initial[2], 0., atol=1.e-12)
         s, _ = rh.cloud_rates(w, end)
-        layer, = rh.shear_layers(w, end, 0, composition=None, to_cloud=.03)
+        layer, = rh.shear_layers(w, end, 0, composition=None, refine=1)
+        bound = rh.shear_limits(w, end, 0, composition=None)
         assert_allclose(layer.thin_time * s.inv_capture[0, 0], 1.)
+        assert_allclose(bound.thin_time, layer.thin_time)
+        self.assertEqual(layer.to_cloud, .03)
+        self.assertLessEqual(bound.cloud_time, layer.cloud_time)
         for options in (dict(skin_heat=1.), dict(internal=None), dict(layer_support=-.2)):
             with self.assertRaises(ValueError):
                 replace(cfg, **options)
