@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -208,7 +209,7 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
          reservoir=None, *, carriers=None, stages=False, tally=None, streams=None, wake=None):
     """Two Runge–Kutta stages; charge states use the actual hydro mass flux.
 
-    Ions hold shell mass times fraction within each element. The fifth
+    Ions hold gram equivalents of the reference mixture. The fifth
     budget entry tracks advected ionization potential energy. Inject mass
     at rest or comoving with the gas. 'power' specifies thermal injection.
     With a reservoir or a disk, return separate signed exports at the inner and
@@ -279,4 +280,6 @@ def step(grid, net, U, ions, dt, mass_rate, power, injected, comoving, move=None
     if stages:
         extra = () if wake is None else (s2[0], s2[1], .5*(s1[2]+s2[2]))
         result += ((g, a, f, f2, *extra),)
-    return result if tally is None else (*result, .5*dt*(rates+rates2))
+    if tally is not None:
+        result += (jax.tree.map(lambda x, y: .5*dt*(x+y), rates, rates2),)
+    return result

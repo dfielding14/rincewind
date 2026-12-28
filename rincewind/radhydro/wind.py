@@ -9,8 +9,9 @@ import numpy as np
 
 from .. import cascade, checkpoint, flux_memory
 from ..physics import GAMMA
-from ..radiation.atoms import K_B
-from . import charge, gas, grain_budget, rays, material, matter, medium as components, occupied
+from ..radiation.atoms import K_B, M_H
+from . import (charge, composition, gas, grain_budget, material, matter,
+               medium as components, occupied, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
 from .tube import paths as tube_paths
@@ -83,13 +84,15 @@ class Wind:
     Use radius and cell edges in cm, ages in s, mass injection in g/s and
     mechanical power in erg/s. photons gives the stars' group rates [1/s].
     background is an isotropic incident intensity [1/cm²/s/sr] per group.
+    enrichment={8: 3.} triples O/H in the hot source at fixed mass rate.
+    The initial gas, injected clouds and reservoir use plasma abundances.
     For a variable area, give a geometry and set tube to the number of
     polar angles per hemisphere for an open circular lobe.
     See docs/radhydro.md for the chemistry, boundaries and limitations.
     """
 
     def __init__(self, edges, radius, plasma, *, mass=0., power=0., photons=0.,
-                 age=0., background=0., potential=None, injected=None,
+                 age=0., background=0., potential=None, injected=None, enrichment=None,
                  annuli=None, mode="nei", self_light=None, cie_curve=None,
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
@@ -152,8 +155,11 @@ class Wind:
             raise ValueError("For CIE remove charge exchange or choose PIE with zero photons")
         if injected is not None:
             injected = fractions(plasma, injected, 1)[0]
+        ejecta = composition.ejecta(plasma, enrichment)
         curve = None
         if cie_curve is not None:
+            if ejecta is not None:
+                raise ValueError("Enrichment requires per-ion cooling")
             T, L = np.asarray(cie_curve, float)
             if (mode != "cie" or T.ndim != 1 or len(T) < 2
                     or not np.isfinite(T).all() or T[0] <= 0 or not np.all(np.diff(T) > 0)):
@@ -171,6 +177,13 @@ class Wind:
             if medium.source_fraction and mesh is not None:
                 raise ValueError("Implicit launch heating requires a fixed grid")
             model, setup = components.setup(medium, plasma, radius, g, curve)
+            if ejecta is not None:
+                if setup.collisions is not None:
+                    raise ValueError("Radiative sticking uses fixed abundances")
+                if setup.grains is not None:
+                    atom = M_H*plasma.atomic_weight
+                    if not np.allclose(setup.grains.atomic_mass, atom, rtol=1.e-12, atol=0.):
+                        raise ValueError("Use the same atomic weights in grains and plasma")
         if cloud_scale is not None:
             if model is None or model.clouds is None:
                 raise ValueError("A cloud source history requires clouds")
@@ -181,7 +194,7 @@ class Wind:
             reservoir = boundary(components.ambient(plasma, model, setup), g.edge, reservoir)
         self.inputs = jax.device_put(
             Inputs(g, plasma, chords, source, background, injected, curve, screen,
-                   mesh, reservoir, setup))
+                   mesh, reservoir, setup, ejecta))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor),
                                geometry=geometry, medium=model)
@@ -243,6 +256,7 @@ class Wind:
             boundary = np.zeros((rows, len(net.photon)))
         separate = self.inputs.reservoir is not None or g.midplane is not None
         return jax.device_put(State(
+            element_out=None if self.inputs.enrichment is None else np.zeros((2, len(net.nuclei))),
             light_boundary=boundary,
             medium=extra,
             contact_radius=np.float64(radius),
@@ -298,6 +312,7 @@ class Wind:
     def profile(self, state):
         """Cell averages and the photon field from the last accepted source step.
 
+        Ionic densities [cm⁻³] equal density[:, None]*fractions*plasma.weight.
         With separate wakes, k [erg/g] and energy-weighted length [cm]
         also appear with _stellar and _wake suffixes.
         Flux memory adds instantaneous signed face powers and caps [erg/s],
@@ -330,9 +345,11 @@ class Wind:
                 model = self.options.medium.turbulence
                 other.update(flux_memory.powers(model, g, state.U, KL, state.medium.J,
                                                 axial=state.medium.axial))
-        ne, T = charge.thermal(net, rho, p, x, depleted=state.medium is not None)
+        variable = state.medium is not None or self.inputs.enrichment is not None
+        ne, T = charge.thermal(net, rho, p, x, depleted=variable)
+        nH = composition.hydrogen(self.inputs, rho, x)
         return jax.device_get(dict(radius=g.center, density=rho, velocity=v, pressure=p,
-                                   temperature=T, wind=tracer, ne=ne, nH=rho*net.nuclei[0],
+                                   temperature=T, wind=tracer, ne=ne, nH=nH,
                                    fractions=x, flux=state.flux, **other))
 
     def phases(self, state):
@@ -402,6 +419,8 @@ class Wind:
         result = dict(mass=mass, momentum=momentum-impulse, wind=wind,
                       energy=energy+stored+radiated-absorbed-assigned-state.floor_heat,
                       photons=light)
+        if self.inputs.enrichment is not None:
+            result["element_mass"] = composition.residual(self.inputs, self.options.medium, state)
         if paired:
             result["light_energy"] = (stored_energy + absorbed + losses["escaped_light"]
                                       + losses["shielded_light"] - (external+emitted) @ net.photon)
@@ -460,6 +479,8 @@ class Wind:
             separate = self.inputs.reservoir is not None or self.inputs.grid.midplane is not None
             if separate and "boundary" not in data:
                 raise ValueError("Checkpoint lacks the gas boundary budget")
+            if self.inputs.enrichment is not None and "element_out" not in data:
+                raise ValueError("Checkpoint lacks the element boundary budget")
             if self.geometry is not None and self.options.mode != "cie" and "light_boundary" not in data:
                 raise ValueError("Checkpoint lacks the radiation boundary budget")
             values = {k: data[k] for k in State._fields if k in data}

@@ -14,7 +14,8 @@ from ..clouds import Clouds, retained_fraction, sphere_measure
 from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, capture, charge, coupling, grain_budget, matter, occupied, response, trapping
+from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
+               matter, occupied, response, trapping)
 from .stress import WakeStress
 from .stripped import Budget, StrippedGas
 
@@ -460,7 +461,7 @@ def profile(p, model, g, s):
                 cloud_shape["capture_area"] = area*exposed
         shape = law.mixing_area(fraction, shape)
     fields = dict(mass=a.mass, temperature=T, density=a.density, velocity=a.velocity,
-                  ne=ne, nH=a.density*net.nuclei[0], fractions=x, flux=flux,
+                  ne=ne, nH=composition.hydrogen(p, a.density, x), fractions=x, flux=flux,
                   ions=ions, dust_mass=grains.mass, grain_count=grains.number,
                   cloud_radius=radius, interface_area=area*shape,
                   filling=volume.sum(axis=(0, 2))/g.volume,

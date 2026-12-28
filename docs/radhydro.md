@@ -64,13 +64,39 @@ Give `Wind` edges in cm and a source radius within the grid. Emission and inject
 | `mass`, `power` | Gas injection [g/s], thermal injection [erg/s]. Constant or one rate per age |
 | `photons` | Stars [photons/s] in each group. Shape `(groups,)` or `(ages, groups)` |
 | `background` | Incoming isotropic photon intensity [cm⁻² s⁻¹ sr⁻¹] in each group |
-| `injected` | Ion fractions of ejecta. Defaults to the local mixture |
+| `injected` | Charge fractions of the ejecta, summing to one for each element. Defaults to the local charge distribution |
+| `enrichment` | Multipliers of metal/H number ratios by atomic number for the hot source |
 | `reservoir` | Gas profile function or `Reservoir(inner, outer, ions)`. Enables an inner sink and outer gas supply |
 | `screen` | Optional stationary absorption coefficient [cm⁻¹] with shape `(shells, groups)` |
 
 Source histories are piecewise linear and constant beyond the first and last ages. Steps end at history knots. A scalar photon rate is repeated in **every** group. Initial hydrogen density $n_{\rm H}$ [cm⁻³], temperature [K] and radial velocity [cm/s] may each vary by shell. Supply `ions` to prescribe initial ionic fractions. Otherwise the initial state balances electron impact, recombination and the unattenuated background at the chosen temperature. Stars, wind light and charge exchange enter on the first step.
 
 The mass source normally injects **at rest**. `comoving=True` adds momentum $v\,dM$ and kinetic energy $v^2dM/2$ to the specified thermal power. This changes the wind solution and the total source power. `state.boost` holds the two additions. Both conventions charge the source for the potential and ionization energy of added mass.
+
+### Change the composition of the hot ejecta
+
+For a plasma containing oxygen and iron, `Wind(..., enrichment={8: 3., 26: .5})` triples O/H and halves Fe/H **by number** in the injected wind. These ratios include atoms seeded into grains. Hydrogen, helium and unlisted elements retain their ratios to one another. The atmosphere, reservoir and new clouds have the original plasma abundances. A cloud can acquire ejecta as it grows.
+
+The mass injection rate stays fixed. Let $X_j$ be the plasma mass fraction of element $j$ and $r_j$ the input multiplier, one for unlisted elements. The ejecta mass fraction is
+
+$$ X_{j,\mathrm{wind}} = X_j r_j / \sum_i X_i r_i. $$
+
+In this example each gram contains slightly less hydrogen if the gain in oxygen mass exceeds the loss of iron. To prescribe mass fractions for selected metals, first multiply every unlisted fraction by the same factor so all fractions sum to one. Divide each selected metal’s mass enhancement by this common factor to obtain its input multiplier.
+
+The solver transports ionic populations and grain masses. It reconstructs the total supply of each element at each face, subtracts the solids and distributes the rest over the ion stages. If this would remove more of a species than the cell holds, the flux uses the cell average. Reactions, radiation, temperature and the cooling trajectory of mixed material use the local composition. **Use the populations to infer abundances.** Stripping can return an enriched skin to the diffuse gas even though the wind tracer samples the whole cloud.
+
+**Reading the output.** `fractions` gives ionic populations relative to the number of nuclei of that element in a reference gram. Values can exceed one. Use the same conversion for `wind.profile(state)` and `wind.phases(state)`.
+
+~~~python
+net = wind.inputs.plasma
+q = wind.profile(state)
+n = q["density"][..., None] * q["fractions"] * net.weight  # ions/cm³
+ionized = n[..., 1] / q["nH"]                              # H II / all H
+~~~
+
+With a medium, `wind.phases(state)["elements"]` includes grains. Multiply it by `rincewind.radhydro.composition.mass_fractions(net)` to obtain grams of each element. Their sum should equal the mass in each shell and layer. When an ejecta multiplier differs from one, `state.element_out` gives cumulative signed exports in grams by boundary (inner, outer) and element, including clouds. Inflow is negative. `wind.residuals(state)["element_mass"]` compares remaining plus exported material with the initial supply and both mass sources.
+
+Choose nonnegative multipliers for metals present in the plasma. He/H is fixed. Use per-ion emission in all three modes. A supplied `cie_curve` and the radiative sticking model for cloud collisions both assume fixed abundances and are incompatible with enriched ejecta. The [chemistry tests](../tests/test_radhydro_enrichment.py) compare an enriched flow with an independently prepared mixture. The [transport tests](../tests/test_radhydro_metal_transport.py) follow oxygen across a cloud surface.
 
 ## Follow the edge of the bubble
 

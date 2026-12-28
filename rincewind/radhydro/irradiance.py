@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from .. import dust
 from ..radiation.clouds import sphere_weights
-from . import charge, coupling, layers, matter, rays, scattered, trapping
+from . import charge, composition, coupling, layers, matter, rays, scattered, trapping
 
 
 class Sources(NamedTuple):
@@ -143,7 +143,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored):
     x = matter.fractions(net, a).reshape(-1, len(net.weight))
     rho, pressure = a.density.ravel(), a.pressure.ravel()
     volume = a.mass.ravel()/rho
-    depleted = p.medium.grains is not None
+    depleted = composition.variable(p)
     if opt.mode == "cie":
         return coupling.dark(g, net, rho, pressure, x, p.curve,
                              volume=volume, depleted=depleted)

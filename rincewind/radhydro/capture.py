@@ -15,7 +15,7 @@ import numpy as np
 
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, line_cooling, matter
+from . import charge, composition, line_cooling, matter
 
 CP = GAMMA/(GAMMA-1.)
 
@@ -245,7 +245,7 @@ def _mixture(p, opt, s):
     if opt.mode == "nei":
         first += mixed @ net.binding
 
-    abundance = None if p.medium.grains is None else mixed @ net.members
+    abundance = mixed @ net.members if composition.variable(p) else None
 
     def sum_elements(values):
         if abundance is None:
@@ -257,14 +257,17 @@ def _mixture(p, opt, s):
     if opt.mode == "nei":
         energy += sum_elements(grid.binding)
     electrons = sum_elements(grid.electrons)
-    loss = sum_elements(grid.power)*electrons + sum_elements(grid.neutral)
+    # H and He share one multiplier per gram. Neutral excitation counts
+    # both the target atom and its H or He collision partner.
+    H = 1. if abundance is None else abundance[..., :1]
+    loss = sum_elements(grid.power)*electrons + H*sum_elements(grid.neutral)
     if grid.lines is not None:
         loss += line_cooling.emission(grid.lines, s.pressure, theta, electrons, abundance)
     if p.curve is not None:
         loss = net.nuclei[0]**2*jnp.interp(grid.logT, *p.curve, left=0.)
     # Specific radiated power is rho * loss = P * loss / theta.
     i, w = charge.interval(grid.logT, T)
-    if p.medium.grains is None:
+    if abundance is None:
         last = (1.-w)*energy[i]+w*energy[i+1]
     else:
         e = jnp.take_along_axis(energy, jnp.stack((i, i+1), -1), axis=-1)

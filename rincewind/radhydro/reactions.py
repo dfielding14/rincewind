@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from .. import dust
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import buoyancy, charge, grain_budget, internal, irradiance, matter, medium
+from . import buoyancy, charge, composition, grain_budget, internal, irradiance, matter, medium
 from . import multifluid, occupied, response
 
 
@@ -36,10 +36,12 @@ def _grains(p, a, dt, flux, implicit):
     if model is None:
         return a, 0., None
     ions, grains = matter.unpack(net, a.material)
-    _, T = matter.thermal(net, a, matter.fractions(net, a))
+    x = matter.fractions(net, a)
+    _, T = matter.thermal(net, a, x)
+    nH = composition.hydrogen(p, a.density, x)
     cold = 0. if T.shape[1] == 1 else (jnp.arange(T.shape[1]) > 0).astype(float)
     ions, grains, release, rates = dust.coupling._react(
-        model, net, ions, grains, dt, a.density*net.nuclei[0], T, cold, flux, implicit)
+        model, net, ions, grains, dt, nH, T, cold, flux, implicit)
     material = jnp.concatenate((ions, *grains), axis=-1)
     return a._replace(material=material), release.sum(), rates
 
@@ -74,7 +76,8 @@ def _infrared(p, a, y, field, v, flux, extra, dt, release, graphite=None):
         returned = a.mass*((y*(graphite.down+graphite.sink)) @ net.binding)
         deposit = (1.-model.charging.gas_heat)*returned
         local = deposit if local is None else local+deposit
-    heat, ir = dust.exchange(model, solids, power, flux, ne, a.density*net.nuclei[0], T, work,
+    nH = composition.hydrogen(p, a.density, y)
+    heat, ir = dust.exchange(model, solids, power, flux, ne, nH, T, work,
                              line_dust=local)
     extra = medium.record(extra, dust_absorbed=dt*power, dust_heat=dt*heat,
                           infrared=dt*ir.sum()+release)
@@ -187,7 +190,8 @@ def apply(p, opt, g, chords, U, ions, extra, dt, stars, flux, stored, *, heating
     if rate is not None:
         change = jnp.maximum(change, motion)
     if transient:
-        electrons = abs((number-old) @ net.electrons)/net.nuclei.sum()
+        nuclei = net.nuclei.sum() if p.enrichment is None else y @ net.weight
+        electrons = abs((number-old) @ net.electrons)/nuclei
         change = jnp.maximum(change, electrons/jnp.where(m > 0., m, 1.))
     change *= stiff.weights(m, opt.medium)
     assigned = 0. if transient else binding.sum()
