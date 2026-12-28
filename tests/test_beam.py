@@ -87,6 +87,24 @@ class BeamTests(unittest.TestCase):
         assert_allclose(fractions.sum(-2), 1.)
         assert_allclose(fractions @ np.array(layers), V)
 
+    def test_core_renewal(self):
+        layers = (.6, .25, .14, .01)
+        V = np.array(layers)[None, None, :]
+        sigma = np.array([1., 1., .1, 1.])[None, None, :]
+        law = rh.CloudTurbulence(mixing=.5)
+        beam_law = rh.Beam(renewal=1., renewal_from="core")
+        args = law, layers, V, np.ones((1, 1)), sigma
+        ordinary = np.asarray(interior.rates(*args))[0, 0]
+        rates = np.asarray(interior.rates(*args, beam_law))[0, 0]
+        self.assertGreater(rates[0, -1], ordinary[0, -1])
+        # A quiet intermediate layer limits the direct current.
+        flux = np.array([rates[:k, k:].sum() for k in (1, 2, 3)])
+        cap = 3.*np.cumsum(layers)[:-1]**(2./3.)*np.array([1., .1, .1])/np.sqrt(2.*np.pi)
+        self.assertTrue(np.all(flux <= cap*(1.+1.e-12)))
+        assert_allclose(np.max(flux/cap), 1.)
+        assert_allclose(rates, rates.T)
+        assert_allclose(rates[1:3], ordinary[1:3])
+
     def test_exposure(self):
         x = beam.face_neutral(7., 3., 5., 8., 1., .2)
         ne = 12.-x
@@ -98,7 +116,8 @@ class BeamTests(unittest.TestCase):
     def test_options(self):
         for opts in (dict(face='cloud'), dict(oxygen_return=1.01), dict(path_nodes=0),
                      dict(speed_nodes=1.5), dict(coulomb_log=np.inf), dict(streams=(-1,)),
-                     dict(renewal=1.01), dict(geometry="flat"), dict(electron_heat=1.2)):
+                     dict(renewal=1.01), dict(geometry="flat"), dict(electron_heat=1.2),
+                     dict(renewal_from="wind")):
             with self.assertRaises(ValueError):
                 rh.Beam(**opts)
 
