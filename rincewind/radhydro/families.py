@@ -8,7 +8,7 @@ import numpy as np
 from ..clouds import Sizes, sphere_measure
 from ..cold_flow import velocity
 from ..physics import GAMMA
-from . import matter
+from . import gravity, internal, matter
 
 
 @dataclass(frozen=True)
@@ -18,11 +18,14 @@ class FamilyBreakup:
     Each pair gives two indices in Sizes. Their launch mass ratio sets
     the number of daughters per parent. Coherence is the fraction of the
     transverse rms internal speed available for separation after start [s].
+    Set binding="escape" to pay the work of complete separation from
+    those motions, or "stretch" to pay up to a finite transverse extent.
     """
 
     pairs: tuple = ((0, 1),)
     coherence: float = 1.
     start: float = 0.
+    binding: str | None = None
 
     def __post_init__(self):
         pairs = np.asarray(self.pairs)
@@ -33,6 +36,8 @@ class FamilyBreakup:
         object.__setattr__(self, "pairs", tuple(tuple(row) for row in pairs.tolist()))
         if not (0. <= self.coherence <= 1. and 0. <= self.start < np.inf):
             raise ValueError("Choose coherence in [0, 1] and a nonnegative start time")
+        if self.binding not in (None, "stretch", "escape"):
+            raise ValueError('Choose binding=None, "stretch" or "escape"')
 
     def check(self, model):
         clouds = model.clouds
@@ -40,6 +45,8 @@ class FamilyBreakup:
                 or not isinstance(clouds.mass, Sizes) or model.internal is None
                 or model.stripped is not None):
             raise ValueError("Family breakup requires fixed cloud streams and internal motions")
+        if self.binding and model.displacement and model.response is None:
+            raise ValueError("Separation work with displacement requires finite pressure response")
         sizes = clouds.mass
         for parent, daughter in self.pairs:
             if max(parent, daughter) >= len(sizes.masses):
@@ -73,14 +80,19 @@ def advance(g, gas, ions, extra, model, time, dt):
     cold = extra.cold
     mass, number = cold[parent, :, 0], cold[parent, :, 4]
     phases = matter.phases(g, gas, ions, extra, model.layers, model.displacement)
-    _, radius = matter.cloud_volumes(phases, extra, model.layers)
+    volume, radius = matter.cloud_volumes(phases, extra, model.layers)
     radius = radius[parent]
-    sigma2 = (GAMMA-1.)*extra.cloud_K[parent].sum(-1)/jnp.where(mass > 0., mass, 1.)
+    reserve = extra.cloud_K[parent]
+    sigma2 = (GAMMA-1.)*reserve.sum(-1)/jnp.where(mass > 0., mass, 1.)
     elapsed = jnp.clip((time-law.start)+dt, 0., dt)
     distance = law.coherence*jnp.sqrt(2.*sigma2)*elapsed
     # The pairwise overlap of distant opaque disks sets a separation
     # scale. Place halfway exposure there: (1+x) exp(-x) = 1/2.
     half = .5*jnp.sqrt(area-1.)*(1.+1./area+1./area**2)
+    if law.binding:
+        cost = gravity.separation(mass, number, volume[parent], model.layers, area, half, law.binding)
+        speed2 = 2.*jnp.maximum(law.coherence**2*sigma2-cost, 0.)
+        distance = jnp.sqrt(speed2)*elapsed
     x = 1.67834699001666*distance/(jnp.where(radius > 0., radius, 1.)*half)
     opened = extra.opening[parent]/jnp.where(number > 0., number, 1.)
     moved, opening = probabilities(jnp.clip(opened, 0., 1.), x)
@@ -101,6 +113,12 @@ def advance(g, gas, ions, extra, model, time, dt):
     new = new.at[child, :, 4].add(splits).at[child, :, 2].add(-loss)
     extra = extra._replace(cold=new, cloud_K=transfer(extra.cloud_K),
                            opening=extra.opening.at[parent].set(new[parent, :, 4]*opening))
+    if law.binding:
+        K = moved[..., None]*reserve
+        H = moved[..., None]*matter.layers(cold[parent, :, 5:], model.layers)[..., -1]
+        # Only moving parents pay. All layers spend the same fraction of K.
+        fraction = (GAMMA-1.)*jnp.minimum(cost, sigma2)/jnp.where(sigma2 > 0., sigma2, 1.)
+        extra = internal.separate(extra, child, K, H, K*fraction[..., None], model.layers)
     if model.clouds.stretching:
         surface = transfer(extra.surface, area)
         extra = extra._replace(surface=jnp.maximum(surface, sphere_measure(new)))

@@ -26,6 +26,21 @@ def shift(C, energy, weights, *, fixed_volume=False):
     return C.at[..., 5:].set(layers.reshape(C[..., 5:].shape))
 
 
+def separate(extra, child, K, H, debit, weights):
+    """Pay binding work using only the newly released layers' internal motions."""
+    fixed = extra.cloud_V is not None
+    change = -debit
+    if not fixed:
+        # At fixed pressure, removing enthalpy compresses the layer.
+        # Preserve its thermal adiabat and account for the work on K.
+        change = cloud_internal.stirring_gain(K, H, -debit)
+        extra = medium.record(extra, internal_work=change+debit)
+    streams = shift(extra.cold[child], -debit, weights, fixed_volume=fixed)
+    return extra._replace(cold=extra.cold.at[child].set(streams),
+                          cloud_K=extra.cloud_K.at[child].add(change),
+                          separation_work=extra.separation_work+debit.sum())
+
+
 def pressure(extra, new, weights):
     """Preserve the partition during reversible pressure work."""
     H = matter.layers(extra.cold[..., 5:], weights)[..., -1]

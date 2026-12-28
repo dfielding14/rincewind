@@ -74,7 +74,8 @@ class Medium:
     cloud_advection="linear" reconstructs cloud mass per radial length
     to reduce spreading of dilute streams.
     breakup releases exposed fragments into separate cloud streams at
-    a rate set by lateral motions within the compact parents.
+    a rate set by lateral motions within the compact parents, optionally
+    paying the gravitational work from those motions.
     """
 
     clouds: Clouds | None = None
@@ -390,6 +391,7 @@ class Components(NamedTuple):
     h2_total: jax.Array | None = None       # integrated by diffuse gas and clouds
     opening: jax.Array | None = None        # families beginning to separate [stream, cell]
     compression_bias: jax.Array | None = None  # wind work above adiabatic compression after heating [erg]
+    separation_work: jax.Array | None = None  # cumulative increase in gravitational energy [erg]
 
 
 def record(medium, **values):
@@ -547,6 +549,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
         extra = extra._replace(retained_mass=C[..., 0])
     if model.breakup is not None:
         extra = extra._replace(opening=jnp.zeros_like(C[..., 4]))
+        if model.breakup.binding:
+            extra = extra._replace(separation_work=jnp.array(0.))
     if model.stress is not None and model.stress.return_time:
         extra = extra._replace(axial=jnp.full(n, 1./3.))
     if model.cascade_delay:
