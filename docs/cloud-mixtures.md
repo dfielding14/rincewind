@@ -87,4 +87,4 @@ $$
                     \frac{F_w}{1-F_c}.
 $$
 
-A value below one requires net loss at that instant. Growth later is possible as the slip, temperature and surface evolve.
+A value below one requires net loss at that instant. Growth later is possible as the slip, temperature and surface evolve. If gradual dissipation of the relative motion could reopen some paths, check the [shortest possible cooling time](cooling-bounds.md).

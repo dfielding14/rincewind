@@ -52,6 +52,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Can a disk illuminate both wind lobes? | [Launch from a disk](radhydro-tube.md#launch-from-a-disk) |
 | What if the lobe carries clouds, dust and turbulence? | [Evolve a cloudy, radiating wind](radiating-clouds.md) |
 | Which photons does a mixed parcel emit as it cools? | [Integrate its spectrum along the cooling path](parcel-cooling.md#which-photons-does-the-layer-emit) |
+| Could gradual heating let more gas cool? | [Bound the shortest cooling time](cooling-bounds.md) |
 | When does a cooling line heat grains or the gas? | [Line trapping in a cloud](line-trapping.md) |
 | Can a passing oxygen ion light up a neutral cloud? | [Charge exchange in the cloud skin](interface-cx.md) |
 | Can dust change the gas temperature and hide cold material? | [Dust](dust.md), [cold atomic lines](cold-lines.md) and [bounds on H₂](h2-bounds.md) |

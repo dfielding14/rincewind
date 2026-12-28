@@ -160,6 +160,11 @@ class CaptureRatios(unittest.TestCase):
         local, rate = rh.cloud_rates(w, state)
         self.assertEqual(local.inv_capture.shape, (3, 2, 2))
         assert_allclose(law.shares(local).sum(0), 1.)
+        times = rh.capture_times(w, state, 0, stream=1, path=1)
+        assert_allclose(times.pulse*local.inv_capture[1, 1, 0], 1., rtol=1.e-10)
+        self.assertLessEqual(times.isotropic, times.pulse*(1.+1.e-10))
+        with self.assertRaises(IndexError):
+            rh.capture_times(w, state, 0, path=3)
         dt = 1.e4
         end, _, _ = passage.step(w.inputs, w.options, state, dt)
         book = w.transfers(end)

@@ -84,11 +84,12 @@ def prepare(net, grid):
     return grid, Lines(H, net.element[lines.index], coeff)
 
 
-def emission(lines, pressure, theta, electrons, abundance=None):
+def emission(lines, pressure, theta, electrons, abundance=None, *, ceiling=False):
     """Replacement power per ρ² [erg cm³/g²/s] along each parcel's path.
 
     Supply thermal pressure [erg/cm³], P/ρ and electrons per gram at each
     temperature. Abundances are gas fractions relative to the input mixture.
+    With ceiling=True, bound each line over all lower gas pressures.
     """
     k = lines.coefficients.shape[-1]
     H = 1. if abundance is None else abundance[..., 0, None, None]
@@ -96,13 +97,25 @@ def emission(lines, pressure, theta, electrons, abundance=None):
     n = hydrogen*jnp.asarray(pressure)[..., None, None]/theta[..., None, :k]
     x = electrons[..., None, :k]/hydrogen
 
-    def polynomial(c):
+    def coefficients(c):
         # Divide each nonconstant quadratic by n, using x = n_e / n_H.
         h, e, hh, he, ee = c
-        return h+x*e + n*(hh+x*(he+x*ee))
+        return h+x*e, hh+x*(he+x*ee)
 
-    c = lines.coefficients
-    power = polynomial(c[:5])/(1.+n*polynomial(c[5:]))
+    a, b = coefficients(lines.coefficients[:5])
+    c, d = coefficients(lines.coefficients[5:])
+
+    def evaluate(y):
+        return (a+y*b)/(1.+y*(c+y*d))
+
+    power = evaluate(n)
+    if ceiling:
+        # For nonnegative coefficients, the derivative changes sign
+        # at most once. Its numerator is b-ac-2ad*n-bd*n².
+        delta = jnp.maximum(0., b-a*c)
+        root = a*d+jnp.sqrt((a*d)**2+b*d*delta)
+        peak = jnp.minimum(n, delta/jnp.where(root > 0., root, 1.))
+        power = jnp.maximum(power, jnp.maximum(a, evaluate(peak)))
     if abundance is not None:
         power *= H*abundance[..., lines.element, None]
     total = power.sum(-2)
