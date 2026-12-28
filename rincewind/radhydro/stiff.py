@@ -137,6 +137,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         if net.exchange is not None:
             other = exchange.reactions(net.exchange, rho[:, None]*(y*net.weight), at)
             prompt = m/rho*other[2]
+            frequency = other[0]+other[1]
         if down is not None:
             other = (0., down) if other is None else (other[0], other[1]+down)
         if extra.cx_rate is not None:
@@ -223,6 +224,7 @@ def solve(p, opt, g, chords, a, extra, dt, stars, flux, stored, *, rate=None, gr
         error = jnp.maximum(jnp.maximum(abs(balance), dose), abs(z-y).max(1))
         ions = z-y
         if net.exchange is not None:
+            error = jnp.maximum(error, exchange.count_error(x0, y, z, frequency, dt))
             # Exchange conserves free electrons. Resolve its slow drift even
             # when rapid transfer leaves successive populations nearly equal.
             free = rates[0]+2.*rates[1]+ne[:, None]*charge.linear(net.impact-net.alpha, at)
