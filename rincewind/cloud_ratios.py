@@ -60,14 +60,20 @@ class Blend(NamedTuple):
 def blends(s, clouds):
     """Hot mass fraction, downstream speed ratio and pressure on each path.
 
-    A shock converts part of the incident kinetic energy to hot
-    enthalpy. The cloud keeps its temperature. The square root of the
-    enthalpy ratio sets the relative mass supply at the interface.
+    By default use the hot thermal enthalpy after any shock divided
+    by the cold thermal enthalpy. Alternatively, fix the mass supply
+    before the shock using the whole cloud or its surface density.
     """
     ratio = s.temperature_ratio
     law = clouds.law
     b, pressure = _shock(s, law)
-    if getattr(law, "postshock", False):
+    basis = getattr(law, "donor_ratio", "enthalpy")
+    if basis == "density":
+        ratio = s.chi
+    elif basis == "surface_density":
+        thermal = s.confining if s.cold_pressure is None else s.cold_pressure
+        ratio = jnp.where(s.present, thermal/s.temperature, 1.) / jnp.where(s.present, s.rho, 1.)
+    elif getattr(law, "postshock", False):
         ratio = ratio + .5*(1.-b*b)*s.slip**2*((GAMMA-1.)/GAMMA)/s.temperature
     hot, cold = clouds.f_cool, clouds.f_mix*jnp.sqrt(ratio)
     if getattr(law, "n_paths", 1) > 1 and getattr(law, "annuli", 1) == 1:

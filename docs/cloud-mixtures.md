@@ -43,6 +43,22 @@ In a radiating wind `postshock=True` requires `slip_heat=1.`. For the equilibriu
 
 Using $h_2/h_c$ assumes the cloud can compress without heating. By default the mixture cools at ambient thermal pressure. Transmission of a shock into the cloud could alter the mass ratio and pressure. These are hypotheses about unresolved interfaces.
 
+## What if the cloud is supported by turbulence?
+
+The shear timescale argument of [Gronke & Oh (2018, §2)](https://arxiv.org/pdf/1806.02728#page=2) gives a density dependence for the mass supply. Their familiar geometric mean for the temperature follows at equal deposition efficiencies and thermal pressure with a common particle mass.
+
+Random motions can hold the cloud up as it cools. Its thermal enthalpy can then drop by orders of magnitude with little change in its density. Choose which contrast sets the grams of cloud gas per gram of wind in each trial mixture.
+
+| `CloudTail(donor_ratio=...)` | Replace $h_2/h_c$ in $x_i$ by |
+|---|---|
+| `"enthalpy"` (default) | $h_2/h_c$ |
+| `"density"` | Mean cloud density divided by incident wind density |
+| `"surface_density"` | Density of the outer cloud layer divided by incident wind density |
+
+Equal ram pressures $\rho_c v_c^2=\rho_h v_h^2$ for two feeds through the same area would give a mass flux ratio $\sqrt{\rho_c/\rho_h}$. For a single cloud layer, equal **thermal** pressures and no shock, all three prescriptions agree. At equal **total** pressure let $p_c$ and $p_h$ be the thermal fractions of that pressure. The density prescription then multiplies the unshocked cloud supply per wind gram by $\sqrt{p_c/p_h}$. For $p_c=0.01$ and $p_h=1$, a mixture with 100 cloud grams per wind gram would have only 10. This can raise the temperature enough to destroy grains during [passage through the hot gas](grain-passage.md).
+
+Both density options fix the supply **before** the optional shock. Each patch still uses its own downstream velocity and enthalpy. The chosen ratio enters the cooling time, ion and grain histories and spectrum of the trial mixture. It leaves the separate [cloud stirring rule](cloud-internal.md) and the resolved drag law unchanged. These are hypotheses about the fluid feeding the surface. The density contrast alone cannot tell us how frequently a parcel crosses it.
+
 ## What if the wind hits the cloud at an angle?
 
 A round head intercepts a range of normal velocities even in a uniform wind. To use geometry to set the spread of mixtures, replace the law in the example with

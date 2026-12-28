@@ -281,7 +281,9 @@ class CloudTail:
     donors among cooling paths. With postshock=True the hot donor
     passes through an unresolved shock. Use annuli > 1 to integrate
     oblique shocks on a spherical head and shock_pressure=True to cool
-    before the mixture decompresses. See docs/cloud-mixtures.md.
+    before the mixture decompresses. donor_ratio chooses which contrast
+    sets the mass of cloud gas mixed with each gram of wind.
+    See docs/cloud-mixtures.md.
     The supply option accounts for hot gas cooling in other parcels.
     thin_front=p takes the cooling time from a radiating shear layer
     with diffusivity proportional to density**(-p). See docs/thin-front.md.
@@ -298,6 +300,7 @@ class CloudTail:
     annuli: int = 1
     shock_pressure: bool = False
     supply: str = field(default="unlimited", kw_only=True)
+    donor_ratio: str = field(default="enthalpy", kw_only=True)
     retained_mass = True
     cooling_path = True
 
@@ -321,6 +324,8 @@ class CloudTail:
             raise ValueError("Choose 'none', 'ray', 'head' or 'chord' for cloud overlap")
         if not isinstance(self.postshock, bool):
             raise ValueError("postshock must be True or False")
+        if self.donor_ratio not in ("enthalpy", "density", "surface_density"):
+            raise ValueError("Choose 'enthalpy', 'density' or 'surface_density' for donor_ratio")
         if isinstance(self.ratios, dict):  # A serialized law
             object.__setattr__(self, "ratios", MixingRatios(**self.ratios))
         if (not isinstance(self.ratios, MixingRatios)

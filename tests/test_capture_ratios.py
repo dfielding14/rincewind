@@ -53,6 +53,28 @@ class CaptureRatios(unittest.TestCase):
         self.model = clouds.Clouds(0., 0., 1., 1., f_cool=1., f_mix=1.,
                                    law=CloudTail(postshock=True))
 
+    def test_donor_density(self):
+        s = clouds.local(self.q, self.C, self.model, None, retained_mass=self.C[:, 0])
+        # Same pressure, no turbulent support and no shock.
+        for basis in ("enthalpy", "density", "surface_density"):
+            law = CloudTail(donor_ratio=basis)
+            assert_allclose(cloud_ratios.hot_fraction(s, replace(self.model, law=law)), 1./11.)
+
+        # Give the material at the surface a lower density than the mean.
+        s = clouds.local(self.q, self.C, self.model, None, retained_mass=self.C[:, 0],
+                         cloud_density=(25., 4.))
+        for basis, root in (("density", 5.), ("surface_density", 2.)):
+            law = replace(self.model.law, donor_ratio=basis, annuli=4, shock_pressure=True)
+            model = replace(self.model, law=law)
+            f, b, pressure = cloud_ratios.blends(s, model)
+            self.assertEqual(f.shape, (4, 3))
+            assert_allclose(f, 1./(1.+root))
+            self.assertTrue(b[-1, 1] < 1. and pressure[-1, 1] > s.pressure[1])
+            copy = clouds.Clouds.from_run({"cloud_"+k: v for k, v in model.metadata().items()})
+            self.assertEqual(copy.law, law)
+        with self.assertRaisesRegex(ValueError, "donor_ratio"):
+            CloudTail(donor_ratio="pressure")
+
     def test_postshock_peak(self):
         s = clouds.local(self.q, self.C, self.model, None, retained_mass=self.C[:, 0])
         b = cloud_ratios.speed_ratio(s, self.model.law)
