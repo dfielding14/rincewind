@@ -15,6 +15,10 @@ Also try [turbulent-interface and mixing-parcel](interface-law.md) for turbulent
 
 [CloudTail](cloud-growth.md) tracks surviving original mass. It applies pressure to the head and lets diffuse gas condense along the tail. Try it when loss and growth act over different areas.
 
+[StirredTail](inward-mixing.md) keeps this head and tail, and estimates the
+inward flux from the relative kinetic energy of the two streams. It includes
+the cloud's own internal motions.
+
 All four choices in the table use the same explicit ram-pressure force, donor velocities and energy budget. The laws return **shell totals** $G,L\ge 0$ in mass per time and signed force $F$ in momentum per time. They do not create cloud seeds or change the cloud count directly. Choose a separate [population model](population.md) for fragmentation or coagulation.
 
 ```python
