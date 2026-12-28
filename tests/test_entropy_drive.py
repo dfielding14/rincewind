@@ -89,6 +89,8 @@ class EntropyDriveTest(unittest.TestCase):
         self.assertLess(abs(c["share_error"]), 1.e-5)
         self.assertLess(c["correlation"], .15)
         self.assertLess(c["ram"], .03)
+        self.assertLessEqual(c["width_over_radius"], c["depth_bound"])
+        self.assertGreater(c["face_rms"], 0.)
         self.assertGreater(c["imported"], 0.)
         self.assertEqual(c["power_deficit"], 0.)
         lost = (1.-c["share"])*.5*float(s.slip[0, 0])**2 + .97*c["share"]*b.available

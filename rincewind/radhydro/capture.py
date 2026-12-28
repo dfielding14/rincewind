@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import cloud_ratios, cooling_front
+from .. import cloud_ratios, cooling_front, layer_depth
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import charge, composition, entropy_drive, line_cooling, matter
@@ -436,8 +436,12 @@ def _fields(p, opt, s, blend, hot_fraction=None):
         radius = s.radius*jnp.cbrt(s.retained)
         cold = path_data[3]
         if front is not None:
-            flux = entropy_drive.flux(drive, front, cold, blend.speed_ratio*s.slip,
-                                      blend.hot, radius, inverse)
+            slip = blend.speed_ratio*s.slip
+            flux = entropy_drive.flux(drive, front, cold, slip, blend.hot, radius, inverse)
+            loss = path_data[7]*front.density**2
+            capacity = layer_depth.capacity(front.energy, loss, cold, front.hot, slip,
+                                            opt.medium.skin_heat, xp=jnp)
+            flux = jnp.minimum(flux, drive.width*radius*capacity)
             strength = jnp.where(front.ok, front.share, 0.)
         else:
             hot, slip = incident(p, opt, s, blend)

@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import clouds, cloud_ratios, shear
+from .. import clouds, cloud_ratios, layer_depth, shear
 from ..cooling_bounds import cooling_times
 from ..cloud_laws import tail_encounters
 from ..physics import GAMMA
@@ -414,7 +414,13 @@ def driven_layer(wind, state, cell, *, stream=0, branch=0, tol=1.e-5, refine=1):
         u = float(local.slip[point])
         theta = float(local.pressure[cell]/local.rho[cell])+.5*(u*u-slip**2)/capture.CP
         raw = capture.CP*(theta-float(local.temperature[point])) + .5*slip**2 + path.imported
+        capacity = layer_depth.capacity(path.enthalpy, path.loss, 0., path.hot, slip, model.skin_heat)
+        head = float(local.radius[point]*jnp.cbrt(local.retained[point]))
+        depth = flux/(head*capacity) if capacity > 0. else np.inf
+        face = float(local.cold_pressure[point]*jnp.sqrt(local.face_variance[point]))
         checks.update(share=strength, imported=path.imported, ram=ram.max(),
+                      depth_bound=depth,
+                      face_rms=flux*model.skin_heat*(1.-strength)*raw/(capture.CP*face),
                       share_error=float(local.layer_drive[point])-strength,
                       hot_density_ratio=layer.hot_density*theta/float(blend.pressure[point]),
                       cold_density_ratio=path.density[0]*float(local.temperature[point]/
