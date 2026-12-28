@@ -132,6 +132,29 @@ $$
 $$
 The angle factor is at most $1/2+\pi/4\simeq1.285$. Even arbitrarily strong normal pressure can raise the bound for a fully sheltered sphere by at most 29%. For the **shear power** the factor is at most one, since each patch contributes another $1-\mu^2$. The same shear bound holds for other shapes of equal area. These limits hold for fixed turbulent stress and exclude all power transported as enthalpy. They do not bound the total cooling light.
 
+### Can the new streams sustain the eddies?
+
+Let $K>0$ be the eddy energy in a wind volume $V_h$, $\epsilon$ the
+stirring fraction and $c$ the stress correlation. A stress available
+in all directions is at most $2cK/(3V_h)$. For spherical parents of
+total area $A_j$ in class $j$, a point flowing with the wind crosses
+their projected disks at a mean rate $\dot{\mathcal C}=\sum_j A_j
+w_j/(4 V_h)$. The shear limit above now gives
+$$
+\left.\frac{d\ln K}{dt}\right|_{\rm shear}
+\le\frac{4\epsilon c}{3}\dot{\mathcal C}.
+$$
+At the values in our example it would take at least **25 cloud
+encounters** to amplify the eddy energy by a factor $e$ through this
+source. Count encounters using the *relative* speed. With no turbulent
+support, this shear term cannot start the eddies by itself. Ram drag,
+compression and stellar stirring are separate sources.
+
+To test the bound, multiply the summed shear power from the example by
+the stirring fraction. Compare it with the energy lost to decay. With
+[cascade delay](cascade-delay.md), use the last stage of the cascade
+for that loss. The integral length alone does not determine the rate.
+
 ### Choosing the mixtures by their velocities
 
 Many grains, ions and radiation groups make each new layer expensive. If the quantity
