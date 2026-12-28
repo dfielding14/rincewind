@@ -44,3 +44,30 @@ Stationarity gives $p_iL_i=\sum_{j\le i}A_{ij}p_j$. Start at the highest point $
 * Double the energy and spectral resolution separately and check the desired observables. A rare hard photon can dominate a weak band even if it contributes little total power. Use a wider grid to check these tails. A narrow distribution approaches equilibrium emission.
 
 Tests use the exact Laplace transform for linear cooling, the resting probability for constant cooling, nonlinear cooling under frequent hits, and independent limits of the vibrational and Planck models.
+
+## If a hit changes the charge
+
+A photoelectron carries off kinetic energy. Some energy goes into removing the electron and may return later when the grain captures another electron. One large deposit and two smaller deposits can give different peak temperatures even when they supply the same total power. Different charges can also have different emission spectra.
+
+Here is an illustrative neutral and positive pair. An ionizing hit leaves 2 eV in the positive grain. Electron capture returns 5 eV to the neutral grain. The neutral grain cools on a 10 s timescale and the positive grain on a 5 s timescale.
+
+```python
+import numpy as np
+from rincewind.dust import stochastic as grain
+from rincewind.radiation.atoms import EV
+
+E = EV*np.linspace(0., 40., 241)                 # erg
+L = E[:, None] / [10., 5.]                      # erg/s
+r = np.zeros((2, 2, 2))                         # [start, end, deposit]
+r[0, 1, 0] = .01                               # ionizations/s if neutral
+r[1, 0, 1] = .02                               # captures/s if positive
+p = grain.joint_probability(E, L, EV*np.array([2., 5.]), r)
+charge_fraction = p.sum(axis=0)                 # [2/3, 1/3]
+radiated_power = (p*L).sum(axis=0)              # erg/s in each charge state
+```
+
+For spectral power `F[energy, state, frequency]`, use `np.einsum('ij,ijk->k', p, F)`. Provide the same internal energy grid for all states, converting energy to temperature separately if necessary. Include hits that preserve the state on the diagonal of the rate array. A transition can deposit zero energy. Every charge state must have a path to the first charge index via transitions of positive rate. If one charge state is absorbing, put it first. The environment and the rates in each state are stationary. The caller supplies energy deposits and charge transitions. For example, [Weingartner & Draine (2001)](https://arxiv.org/abs/astro-ph/9907251) estimate rates and escaping electron energies.
+
+The solver distributes each arrival between neighboring grid points to preserve its mean energy. Cooling moves down one interval at rate $L_i/(E_i-E_{i-1})$. Both discretizations broaden the energy distribution. Resolve its width as well as the total power. A hit above the grid ceiling retains its final charge and loses the excess energy. The solver rejects a grid if the fraction of lost power exceeds `tolerance`. The [Grassmann–Taksar–Heyman method](https://doi.org/10.1287/opre.33.5.1107) finds the stationary probabilities by eliminating levels and reconstructing their occupations. Memory is quadratic in the combined number of levels and states. Use `probability` for a single fixed state.
+
+The code checks total power. The tests also check the charge fractions and the first two energy moments against the continuous two-state process. Double the grid resolution and compare the bands of interest. Energy-dependent transition rates, destruction of grains and losses of previously stored vibrational energy lie outside this model.
