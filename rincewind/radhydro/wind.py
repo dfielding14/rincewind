@@ -337,8 +337,13 @@ class Wind:
         """Return a new state at absolute time stop [s]. The input is unchanged."""
         if not float(state.time) <= stop < np.inf or limit < 1:
             raise ValueError("Need a later finite stop time and positive step limit")
+        law = self.options.medium.stripped if self.options.medium else None
+        if law and law.cohorts:
+            scale = max(stop, abs(law.cohorts.origin))
+            if law.cohorts.width <= 64.*np.finfo(float).eps*scale:
+                raise ValueError("Birth interval too short to resolve at this age")
         result = integrate(self.inputs, self.options, state, float(stop), int(limit))
-        if float(result.time) != stop:
+        if float(result.time) != stop or (law and law.cohorts and clouds_full(result)):
             trials = result.steps-state.steps + result.rejected-state.rejected
             reason = "Step limit reached" if trials >= limit else "No acceptable step"
             if clouds_full(result):

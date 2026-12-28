@@ -12,6 +12,7 @@ from ..clouds import Exchange, Sizes, TEMPERATURE_RTOL
 from ..physics import GAMMA
 from . import buoyancy, matter, occupied
 from .birth_enthalpy import EnthalpySampling
+from .cohorts import BirthIntervals
 from .ratios import MixingRatios
 from .surface_feed import SurfaceFeed
 
@@ -31,6 +32,8 @@ class StrippedGas:
     residence gives mean times [s] for passing from one age bin
     to the next. The last bin can hold gas of any older age.
     sampling can align the birth enthalpies of a lognormal mixture.
+    cohorts keeps birth intervals separate until the last group.
+    Use this or the mean residence times.
     """
 
     dispersal: float = .3
@@ -44,12 +47,15 @@ class StrippedGas:
     surface: SurfaceFeed | None = None
     residence: tuple = ()
     sampling: EnthalpySampling | None = None
+    cohorts: BirthIntervals | None = None
 
     def __post_init__(self):
         times = tuple(float(v) for v in self.residence)
         if not all(isfinite(v) and v > 0. for v in times):
             raise ValueError("Mean residence times must be positive and finite (seconds)")
         object.__setattr__(self, "residence", times)
+        if self.cohorts is not None and (times or not isinstance(self.cohorts, BirthIntervals)):
+            raise ValueError("Use BirthIntervals or mean residence times")
         if not isinstance(self.ratios, MixingRatios):
             raise ValueError("Supply ratios as a MixingRatios instance")
         if self.sampling is not None:
@@ -66,17 +72,27 @@ class StrippedGas:
             raise ValueError("Choose capture in [0, 1] and a finite nonnegative breakup rate")
 
     @property
+    def older(self):
+        """Number of groups that receive no fresh material per mixture."""
+        return self.cohorts.count if self.cohorts else len(self.residence)
+
+    @property
     def groups(self):
         """Order streams first by age, then mixture, then parent."""
-        return self.ratios._streams(len(self.residence))
+        return self.ratios._streams(self.older)
 
     def check(self, model):
         clouds = model.clouds
         if clouds is None or not isinstance(clouds.mass, Sizes):
             raise ValueError("Use Sizes with unforced streams for each parent")
         w = clouds.mass.weights
-        if any(w[self.groups.parents(len(w)):]):
+        n = self.groups.parents(len(w))
+        if any(w[n:]):
             raise ValueError("Detached streams must have zero launch weights")
+        if self.cohorts:
+            sizes = tuple(clouds.mass.masses[n:])
+            if sizes != sizes[:n*len(self.ratios.hot)]*(self.older+1):
+                raise ValueError("Repeat each mixture's birth mass in every cohort")
         if clouds.population != "fixed" or clouds.law != "fb22":
             raise ValueError("StrippedGas replaces the default mass exchange law on fixed classes")
         if model.exchange_depth != 1. or model.slip_heat:
@@ -207,7 +223,7 @@ def _rates(g, model, state, hh, *, details=False, axial=None):
         slip = U[:, 1]/U[:, 0]-v[:n]
         scale = (feed/_safe(peel))*(dh + .5*heat*slip**2)
         sampling, shift = law.sampling._weights(
-            law.ratios, jnp.where(peel > 0., scale, 0.), len(law.residence))
+            law.ratios, jnp.where(peel > 0., scale, 0.), law.older)
         if offer is not None:
             # The new velocities change the thrust needed at each angle.
             offer = law.surface.offer(clouds, sampling, chi[:n], sound,

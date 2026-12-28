@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from .. import flux_memory
 from ..physics import GAMMA
-from . import (coupling, electrons, entropy_mixing, gas, interior, material,
+from . import (cohorts, coupling, electrons, entropy_mixing, gas, interior, material,
                multifluid, occupied, rays, reactions, stress, tube)
 
 
@@ -315,6 +315,14 @@ def _wave_limit(p, opt, g, s, substeps=1):
 @partial(jax.jit, static_argnames=("opt",))
 def integrate(p, opt, start, stop, limit):
     """Advance to stop or return the last accepted state upon failure."""
+    law = opt.medium.stripped if opt.medium else None
+    clock = law.cohorts if law else None
+
+    def shift(s):
+        g = p.grid if p.mesh is None else material.grid(
+            p.mesh, s.contact_radius, s.layer_edges, geometry=opt.geometry)
+        return cohorts.shift(g, opt.medium, s)
+
     def step(current):
         s, retries = current
         g = p.grid if p.mesh is None else material.grid(
@@ -328,6 +336,8 @@ def integrate(p, opt, start, stop, limit):
             next_knot = jnp.searchsorted(ages, s.time, side="right")
             event = jnp.where(next_knot < len(ages), ages[next_knot], stop)
             end = jnp.minimum(stop, event)
+        if clock is not None:
+            end = clock._end(s.time, end)
         dt = jnp.minimum(dt, opt.max_step)
         # Avoid an extra roundoff-sized step before an event. Such a
         # step would also shrink the adaptive cap for the next interval.
@@ -336,7 +346,13 @@ def integrate(p, opt, start, stop, limit):
         new = trial(p._replace(grid=g), opt, s, dt)
         arrived = (dt == left) & (new.steps > s.steps)
         failures = jnp.where(new.steps > s.steps, 0, retries+1)
-        return new._replace(time=jnp.where(arrived, end, new.time)), failures
+        new = new._replace(time=jnp.where(arrived, end, new.time))
+        if clock is not None:
+            # Rejected steps have unchanged time. A checkpoint at the
+            # boundary already contains the transfer into older cohorts.
+            due = clock._index(new.time) > clock._index(s.time)
+            new = jax.lax.cond(due, shift, lambda x: x, new)
+        return new, failures
 
     def more(current):
         s, retries = current
