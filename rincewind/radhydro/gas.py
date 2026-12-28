@@ -149,15 +149,7 @@ def reconstruct(g, U, reservoir=None, H=None, tensor=None):
 def face_fluxes(g, left, right, motion, reservoir):
     F = radial.face_fluxes(left, right, g.area, motion, g.face_phi, reservoir)
     if g.midplane is not None:
-        # Mirror states meet at rest. Only the normal pressure crosses
-        # the plane. Use the ideal-gas wave curves with the local index.
-        rho, u, p = left[0, :3]
-        gamma = left[0, 5] if left.shape[1] > 4 else GAMMA
-        mach = u/jnp.sqrt(gamma*p/rho)
-        rare = jnp.maximum(1.-.5*(gamma-1.)*mach, 0.)**(2*gamma/(gamma-1.))
-        x = -.25*(gamma+1.)*mach
-        shock = 1.-gamma*mach*(x+jnp.sqrt(1.+x*x))
-        pressure = p*jnp.where(mach > 0., rare, shock)
+        pressure = radial.wall_pressure(left[0])
         F = F.at[0].set(jnp.array([0., g.midplane*pressure, 0., 0.]))
     return F
 

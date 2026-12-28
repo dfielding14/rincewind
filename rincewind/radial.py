@@ -74,10 +74,24 @@ def halo_offsets(q, phi, face_phi):
     return offset, dphi, hydrostatic
 
 
+def wall_pressure(q):
+    """Inner reflecting pressure from the wave curve with the local gas index."""
+    rho, u, p = q[:3]
+    gamma = q[5] if q.shape[0] > 4 else GAMMA
+    mach = u/jnp.sqrt(gamma*p/rho)
+    rare = jnp.maximum(1.-.5*(gamma-1.)*mach, 0.)**(2*gamma/(gamma-1.))
+    x = -.25*(gamma+1.)*mach
+    shock = 1.-gamma*mach*(x+jnp.sqrt(1.+x*x))
+    return p*jnp.where(mach > 0., rare, shock)
+
+
 def inflow_fluxes(flux, lo, hi, outer, *, probes=None, sample=None):
-    # A rarefaction at a subsonic sink must not draw gas out of the excised region.
-    wall = jnp.array([0., lo[0, 2], 0.])
-    closed = flux[0, 0] > 0.
+    # Outward gas sees a reflecting inner face. The sign of a nominally
+    # zero Riemann mass flux must not choose the pressure at that wall.
+    mirror = lo[0, 1] > 0.
+    wall = jnp.array([0., jnp.where(mirror, wall_pressure(lo[0]), lo[0, 2]), 0.])
+    # A subsonic sink cannot supply gas from the excised region.
+    closed = mirror | (flux[0, 0] > 0.)
     flux = flux.at[0].set(jnp.where(closed, wall, flux[0]))
     # Prescribe inflow mass and entropy. The interior supplies the pressure.
     rho, speed, p = outer
