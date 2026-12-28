@@ -123,7 +123,8 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
     ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
     if cfg.internal is not None and cfg.internal.capture:
         cost = cost-cfg.internal.capture_work(s, slip, 1.)
-    shift = _returned(p, opt, s, (1.-cfg.skin_heat)*cost/(1.+ratio))
+    paid = (1.-cfg.skin_heat)*cost + capture.eddy_heat(cfg, s)
+    shift = _returned(p, opt, s, paid/(1.+ratio))
     sampled, cycled, fraction = _pairs(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
     untouched = protected + (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
     before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))

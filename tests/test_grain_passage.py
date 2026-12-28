@@ -11,6 +11,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from dust_inputs import plasma
 from rincewind import cloud_skin, dust
+from rincewind.cascade import Cascade
 from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.population import Sectional
@@ -154,6 +155,18 @@ class Passages(unittest.TestCase):
         assert_array_equal(shifts[0], 0.)
         self.assertTrue(np.all(shifts[1] > 0.))
         self.assertTrue(np.all(shifts[1] < shifts[2]))
+
+        # Even if all donor enthalpy is retained, early eddy dissipation
+        # still pays for a finite passage. Omit slip in this experiment.
+        parcel.sigma, parcel.inv_capture = 3.e7, 1.
+        for eta in (0., 1.):
+            model = replace(w.options.medium, turbulence=Cascade(), capture_eddy_heat=eta)
+            opt = replace(w.options, medium=model)
+            unit = np.ones((1, 1))
+            _, (_, lost), _ = grain_passage.erode(
+                w.inputs, opt, parcel, unit, 10.*unit, 0., c, c, 11.*c[None],
+                duration=1., hot_mass=unit[0], slip=0., protected=0.)
+            self.assertEqual(lost.sum() > 0., bool(eta))
 
     def test_finite_reservoirs(self):
         # Two streams with an overlapping demand on the hot donor.

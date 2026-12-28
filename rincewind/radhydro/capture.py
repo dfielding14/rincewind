@@ -227,6 +227,15 @@ def spectral_weights(energy, rate, first, last, escape=None, deterministic=False
     return full, assign(lost, lost.sum(-1), jnp.clip(shift, 0., .5))
 
 
+def eddy_heat(model, s):
+    """Early dissipation per captured gram [erg/g] including pressure work."""
+    if not model.capture_eddy_heat:
+        return 0.
+    # Local sigma includes all three components.
+    work = GAMMA if model.displacement else 1.
+    return .5*model.capture_eddy_heat*work*s.sigma**2
+
+
 def _mixture(p, opt, s, hot_fraction=None):
     """Energy, cooling power and abundances along the mixed donor's path."""
     net, model, grid = p.plasma, opt.medium, p.medium.capture
@@ -244,10 +253,7 @@ def _mixture(p, opt, s, hot_fraction=None):
     first = CP*(f*(s.pressure/s.rho)+(1.-f)*s.temperature)
     first += .5*model.slip_heat*f*(1.-f)*s.slip**2
     if model.capture_eddy_heat:
-        # Local sigma includes all three components. Displacement
-        # removes the eddy pressure work along with the captured energy.
-        work = GAMMA if model.displacement else 1.
-        first += .5*model.capture_eddy_heat*work*f*s.sigma**2
+        first += f*eddy_heat(model, s)
     if opt.mode == "nei":
         first += mixed @ net.binding
 
