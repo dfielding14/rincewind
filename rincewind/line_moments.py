@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import brentq
-from scipy.special import gammainc, gammaincc, gammaln, ndtr
+from scipy.special import gammainc, gammaincc, gammaln, hyp1f1, ndtr, roots_legendre
 
 
 @dataclass(frozen=True)
@@ -200,6 +200,7 @@ def _check_table(grid, response, temperature, dispersion):
 
 
 _GAMMA = 5./3.
+_NODES, _WEIGHTS = roots_legendre(24)
 
 
 @dataclass(frozen=True)
@@ -223,13 +224,15 @@ class Compression:
     def variance(self):
         """Volume variance of density divided by the squared volume mean."""
         A = -np.log1p(-self.recoverable)
-        if A < 1.e-12:
-            return 2.*A/(_GAMMA*(_GAMMA-1.))
+        if A < 1.e-8:
+            # Invert the small-variance expansion of the log moment.
+            u = 2.*A/(_GAMMA*(_GAMMA-1.))
+            return u*(1. + (2.*_GAMMA-1.)*u/6.)
 
         def residual(x):
             return _log_moment(np.exp(x), _GAMMA) - A
 
-        return np.exp(brentq(residual, -32., 64.))
+        return np.exp(brentq(residual, -32., 64., xtol=1.e-14))
 
     def line(self, grid, response, *, temperature, dispersion=0.):
         """Fold an optically thin line table through the density distribution.
@@ -237,23 +240,31 @@ class Compression:
         Temperature and dispersion are mass weighted. Dispersion is the
         rms random speed along the line of sight. Interpolate coefficients
         linearly in temperature, counting zero light outside the grid.
+        Weak compression uses quadrature in log density to resolve faint lines.
         """
         grid, response = _check_table(grid, response, temperature, dispersion)
         u = self.variance
         g = _GAMMA - 1.
-        # A weight rho**z shifts the shape of the gamma distribution by z.
-        light = _gamma_weights(grid, temperature, u, 2.)
-        hot = _gamma_weights(grid, temperature, u, 2.+g)
-        speed = _gamma_weights(grid, temperature, u, 2.-g)
+        scale = 1.
+        if u == 0.:
+            L = T = speed = _weights(grid, temperature, 0.)
+        elif u < 1.e-4:
+            # Keep the ratios accurate even if the light rounds to a subnormal.
+            scale = min(2.**80, np.finfo(float).max/2./max(1., response.max(initial=0.)))
+            L, T, speed = _narrow_gamma(grid, temperature, u, scale)
+        else:
+            # A weight rho**z shifts the shape of the gamma distribution by z.
+            L = (1.+u)*_gamma_weights(grid, temperature, u, 2.)
+            T = (1.+_GAMMA*u)*_gamma_weights(grid, temperature, u, 2.+g)
+            speed = (1.+(1.-g)*u)*_gamma_weights(grid, temperature, u, 2.-g)
         f = self.longitudinal
-        L = (1.+u)*light
-        T = (1.+_GAMMA*u)*hot
-        K = (1.-f)*L + f*(1.+(1.-g)*u)*speed
-        coverage = min(light.sum(), hot.sum(), K.sum()/(1.+(1.-f*g)*u))
+        K = (1.-f)*L + f*speed
+        coverage = min(L.sum()/(1.+u), T.sum()/(1.+_GAMMA*u), K.sum()/(1.+(1.-f*g)*u))
         flux, heat, motion = np.tensordot([L, T, K], response, (1, 0))
-        divisor = np.where(flux > 0., flux, np.nan)
-        return Line(flux, temperature*(heat/divisor),
-                    dispersion*np.sqrt(motion/divisor), coverage)
+        coefficient = flux/scale
+        divisor = np.where(coefficient > 0., flux, np.nan)
+        return Line(coefficient, temperature*(heat/divisor),
+                    dispersion*np.sqrt(motion/divisor), min(1., coverage/scale))
 
 
 def _log_moment(variance, z):
@@ -266,13 +277,43 @@ def _log_moment(variance, z):
     return gammaln(shape+z) - gammaln(shape) + z*np.log(u)
 
 
+def _narrow_gamma(grid, temperature, u, scale):
+    """Fold light, heat and longitudinal speed together for a concentrated density."""
+    # At large shape, gamma tail probabilities and differences of nearly equal
+    # moments lose accuracy. Integrate in x = log(rho/<rho>) / sqrt(u).
+    g, sd = _GAMMA-1., np.sqrt(u)
+    A = _log_moment(u, _GAMMA)
+    offset = grid - temperature
+    with np.errstate(divide="ignore", over="ignore"):
+        knots = (np.log1p(offset/temperature) + A)/(g*sd)
+    # Split at table knots and at unit intervals for Gauss-Legendre quadrature.
+    # Beyond |x| = 45 all three densities underflow for u < 1e-4.
+    cuts = np.union1d(np.arange(-45., 46.), knots[abs(knots) < 45.])
+    cuts = cuts[(cuts >= knots[0]) & (cuts <= knots[-1])]
+    i = np.searchsorted(knots, cuts[:-1], side="right") - 1
+    half = np.diff(cuts)[:, None]/2.
+    x = cuts[:-1, None] + half*(1. + _NODES)
+    y = sd*x
+    # hyp1f1(1,3,y) = 2 (exp(y)-1-y)/y², well conditioned at zero.
+    # The last two terms are Stirling's correction for the normalization.
+    exponent = 2.*y - .5*x*x*hyp1f1(1., 3., y) - u/12. + u**3/360.
+    density = (np.sqrt(scale)*np.exp(exponent/2.))**2 / np.sqrt(2.*np.pi)
+    light = half*_WEIGHTS*density
+    change = np.expm1(g*y - A)
+    values = np.array([light, light*(1.+change), light*np.exp(-g*y - _log_moment(u, 1.-g))])
+    # Evaluate both basis functions directly to retain faint ramps at a knot.
+    delta = temperature*change
+    span = np.diff(grid)[i, None]
+    weights = np.zeros((grid.size, 3))
+    for j, distance in ((i, offset[i+1, None]-delta), (i+1, delta-offset[i, None])):
+        basis = np.clip(distance/span, 0., 1.)
+        np.add.at(weights, j, (values*basis).sum(axis=2).T)
+    return weights.T
+
+
 def _gamma_weights(grid, temperature, variance, z):
     """Linear interpolation weights for the normalized order-z distribution."""
     g = _GAMMA - 1.
-    if variance < 1.e-12:
-        # Weak compressions are Gaussian to leading order in the rms width.
-        return _weights(grid, temperature, g*np.sqrt(variance)*temperature)
-
     shape = 1./variance
     A = _log_moment(variance, _GAMMA)
     y = shape*((grid/temperature)*np.exp(A))**(1./g)
