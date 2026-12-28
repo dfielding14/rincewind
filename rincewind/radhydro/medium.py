@@ -31,6 +31,8 @@ class Medium:
     and dissipated slip energy into this layer's implicit energy equation.
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
+    capture_dust erodes solids in both donors of parcels that cool and
+    return. It requires a deterministic MixingParcel cooling path.
     interface_light="path" integrates prompt emission along that path.
     True uses one mixed temperature and False omits prompt photons.
     internal tracks isotropic turbulent energy in each layer separately
@@ -61,6 +63,7 @@ class Medium:
     scattering: bool = False
     slip_heat: float = 0.     # fraction of shear energy in the cooling path
     capture_lines: bool = field(default=False, kw_only=True)
+    capture_dust: bool = field(default=False, kw_only=True)
     response: float | None = field(default=None, kw_only=True)
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
@@ -152,6 +155,11 @@ class Medium:
             raise ValueError("interface_light='path' requires CloudTail or a MixingParcel cooling path")
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
+        if self.capture_dust:
+            if not isinstance(law, MixingParcel) or not capture.enabled(law) or not law.deterministic:
+                raise ValueError("capture_dust requires a deterministic MixingParcel cooling path")
+            if skin or self.clouds.sectional or self.stripped is not None:
+                raise ValueError("capture_dust requires independent whole cloud streams")
         if (not 0. <= self.slip_heat <= 1. or
                 (self.slip_heat and not capture.enabled(law))):
             raise ValueError("Use slip_heat between 0 and 1 with a cloud cooling path")
@@ -246,6 +254,8 @@ def record(medium, **values):
 def setup(model, net, radius, g, curve):
     """Keep small options static and large physical tables on the device."""
     grains = model.dust
+    if model.capture_dust and grains is None:
+        raise ValueError("capture_dust needs a dust mixture")
     if model.scattering and grains is None:
         raise ValueError("Scattering needs a dust mixture")
     if grains is not None:
@@ -356,6 +366,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
     surface = sphere_measure(C) if stretch else jnp.zeros((0, n))
     bands = len(net.photon)
     entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
+    if model.capture_dust:
+        entries += len(grain_budget.PASSAGE)
     J = jnp.zeros((n, 0 if model.turbulence is None else model.turbulence.flux_width))
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),

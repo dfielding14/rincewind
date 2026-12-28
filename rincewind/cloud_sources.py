@@ -44,6 +44,7 @@ class Ledger(NamedTuple):
     retained_mass: jax.Array | None = None  # surviving launch material
     photons: jax.Array | None = None  # optional integrated photon counts
     stirring: jax.Array | None = None  # portion of radiation available to a surviving cloud
+    passage: jax.Array | None = None   # exposed and eroded solids by donor and material
 
 
 def _sum_classes(y):
@@ -290,6 +291,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     geom = dict(geom)
     emit = geom.pop("emit", None)
     stir = geom.pop("stir", None)
+    erode = geom.pop("erode", None)
     cell = geom.pop("cell_volume", None)
     K = geom.get("cloud_K")
     original = geom.get("retained_mass")
@@ -432,7 +434,8 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
     KL, dropout, stored = _eddies(KL, wake, Mh, G, L, D, hstar-cstar, r.radius)
     target = hc if cell is None else midheat
     loss = dropout if cell is None or km is None else GAMMA*G*cascade.energy(km)/hm
-    radiation = G*(hh - target + .5*(hstar-cstar)**2)+loss+partial
+    cost = hh - target + .5*(hstar-cstar)**2
+    radiation = G*cost+loss+partial
     delta = jnp.stack((dm, dp, de, dw), axis=-1)
     C = C.at[..., :4].add(delta)
     C, added, removed = change_number(C, dt, counts, stream)
@@ -445,6 +448,18 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         change, hot_donor, cold_donor = transfer(h, c, 0.)
         C = C.at[..., 5:].add(change)
         hot = jnp.concatenate((hot, -change), axis=-1)
+
+    passage = None
+    if erode is not None:
+        # Some of the incoming hot material can be stripped during the
+        # same step. Recover the two positive contributions in _transfer.
+        mass = C[..., 0]
+        ac = mass+jnp.sqrt(safe)*jnp.sqrt(jnp.maximum(mass, 0.))
+        received = G*(ac/jnp.where(ac+L > 0., ac+L, 1.))
+        new, passage, fraction = erode(mid, received, mass-received, cost,
+                                       hot_donor, c, C[..., 5:])
+        C = C.at[..., 5:].set(new)
+        peak = jnp.maximum(peak, jnp.max(fraction))
 
     # Return the remnant and its tracer, momentum and energy before removing N.
     mass = model.mass.masses[0] if model.sectional else _launch_mass(model)
@@ -476,7 +491,7 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         volume_credit = kept
     ledger = Ledger(hot, G, L, D, radiation, r.radius, hstar, cstar, remnant,
                     _sum_classes(added), _sum_classes(removed), zero, zero, dropout, stored, KL, surface, partial,
-                    work=work, cloud_K=retained, volume_credit=volume_credit)
+                    work=work, cloud_K=retained, volume_credit=volume_credit, passage=passage)
     if original is not None:
         kept = _retained_mass(original, Mc, G, L, (C-remnant)[..., 0])
         ledger = ledger._replace(retained_mass=kept)
@@ -510,6 +525,8 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
     empty = empty._replace(volume_credit=geom.get("volume_credit"), retained_mass=geom.get("retained_mass"))
     if track is not None:
         empty = empty._replace(received=jnp.zeros((2, track(U[0, 4:]).size)))
+    if geom.get("erode") is not None:
+        empty = empty._replace(passage=jnp.zeros((2, *empty.received.shape)))
     if geom.get("stir") is not None:
         empty = empty._replace(stirring=z)
     if geom.get("emit") is not None:
@@ -556,7 +573,7 @@ def frequency_cells(U, C, volume, phi, model, cooling=None, *, position=None, ti
 def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None, time=0.,
                    temperature=None, fields=None, KL=None, wake=None, confinement=False, surface=None,
                    skin=None, track=None, cloud_K=None, cloud_density=None, volume_credit=None,
-                   cell_volume=None, retained_mass=None, emit=None, stir=None):
+                   cell_volume=None, retained_mass=None, emit=None, stir=None, erode=None):
     """Advance local hot–cold transfer and optional binary splits and mergers.
 
     U[:, :4] holds gas mass, momentum, total energy including potential, and
@@ -592,6 +609,10 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     losses at each substep. emit(None, empty_ledger) initializes counts.
     stir(midpoint, ledger) marks a portion of radiation the caller may
     redirect into a surviving cloud's internal energy. emit sees this mark.
+    erode(midpoint, supplied, remaining, cost, hot, cold, after) can
+    process grains in the two contributions to the final cold inventory.
+    Cost is the energy removed per captured hot mass. The callback
+    returns the passive record, grain budgets and mass fraction cycled.
 
     Return gas, cold, Ledger and peak fractional change. Reject if peak
     exceeds model.step_fraction or the new states are unphysical.
@@ -618,6 +639,10 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
         geom["emit"] = emit
     if stir is not None:
         geom["stir"] = stir
+    if erode is not None:
+        if track is None or skin is not None or model.sectional:
+            raise ValueError("Grain passages require tracked, whole cloud streams")
+        geom["erode"] = erode
     if retained_mass is not None:
         R = jnp.asarray(retained_mass)
         if model.sectional:

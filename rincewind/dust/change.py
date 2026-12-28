@@ -132,11 +132,20 @@ def _evolve(model, grains, gas, dt, nH, T, cold, carbon=None):
                           jnp.minimum(delta, 0.), jnp.maximum(delta, 0.))
         return state, jnp.maximum(delta, -gas)
 
+    state, loss = _shrink(model, grains, erosion)
+    delta = (loss - gain) @ model.nuclei
+    return GrainState(state.mass + gain, state.number), jnp.maximum(delta, -gas)
+
+
+def _shrink(model, grains, erosion):
+    """Remove a radius increment [cm] and return the mass change by bin."""
+    if model.edges is not None:
+        state = translate(model, grains, -erosion)
+        return state, grains.mass-state.mass
     a = radius(model, grains)
     x = jnp.minimum(erosion / jnp.where(a > 0., a, 1.), 1.)
     x = jnp.where(x >= 1. - 8.*jnp.finfo(a.dtype).eps, 1., x)
     loss = grains.mass*x*(3. - x*(3. - x))
     mass = jnp.where(x < .5, grains.mass - loss, grains.mass*(1. - x)**3)
     number = jnp.where(mass > 0., grains.number, 0.)
-    delta = (loss - gain) @ model.nuclei
-    return GrainState(mass + gain, number), jnp.maximum(delta, -gas)
+    return GrainState(mass, number), loss
