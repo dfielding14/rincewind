@@ -326,10 +326,11 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceil
     front = None
     if isinstance(model.shear_drive, entropy_drive.EntropyDrive):
         incoming, _ = incident(p, opt, s, blend)
-        edge = entropy_drive.edges(model, s, blend)
+        edge, allowed = entropy_drive.edges(model, s, blend, with_check=True)
         front = entropy_drive.table(energy, theta, last, incoming, *edge,
                                     iterations=model.shear_drive.iterations,
                                     binding=opt.mode == "nei")
+        front = front._replace(ok=front.ok & allowed)
         theta = blend.pressure[..., None]/front.density
     else:
         theta = front_theta(model, s, blend, theta)

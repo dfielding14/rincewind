@@ -42,6 +42,8 @@ The confining pressure must cover at least $P_h$. When using a three-dimensional
 
 At a cloud of density $\rho_c$, thermal pressure per mass $\theta_c$ and available variance $\sigma_c^2$, matching the density would take $S_c=P/\rho_c-\theta_c$. If the surface can compress, use $S_c=\min(S_h,\sigma_c^2,P/\rho_c-\theta_c)$. This caps the cloud support by the wind variance and permits a nonnegative net import. If the required variance is negative, a lower surface density or a different boundary state is needed. The solver returns $P/(\theta+S)$ at both ends. Compare these densities with the actual donors, especially when their binding energies differ from those in equilibrium.
 
+If pressure rises faster than cloud eddies can decay, test [reversible compression of the cloud face](eddy-compression.md). This option increases the variance at a compressed surface and rejects uptake if the wind cannot supply the required random enthalpy.
+
 The net specific energy available to radiate or conduct into the cloud is
 $$
 A=h_h-h_c+\frac52(S_h-S_c)+\frac12 w^2 .
