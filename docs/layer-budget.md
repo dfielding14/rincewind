@@ -79,3 +79,20 @@ in $y$. The minimum occurs at $X=9H/8$. Thus a return needs $k\ge8/9$. With zero
 Call the tighter estimate $y_i$. Take the maximum density at and above $H$ as a base. For each density drop from $x_{i-1}$ to $x_i$ add that drop for $0\le y\le y_i$. Ignoring rises overestimates the density on irregular tables. With density linear in enthalpy, this staircase bounds every allowed profile. The code integrates both polynomials in $y$ exactly against the staircase.
 
 The standalone [inventory function](../rincewind/layer_depth.py) returns $C,t_c,t_h$. When $C=0$ there is no certified rate and both returned times are placeholders. For a quick check, set density to a constant $\rho$. With $m=0$ the estimated masses are then $2G\rho/(3C)$ and $G\rho/(3C)$.
+
+## How much energy can those layers hold?
+
+At constant pressure $P_i$ the thermal and isotropic turbulent energy in a patch of volume $V_i$ is $U_i=3P_iV_i/2$. If all the patches have the same pressure as the wind, the open-volume restriction also bounds their combined energy by the wind energy in those two forms.
+
+Suppose both donors have the same specific internal energy locally. The resident mass fraction at $y$ is $(1-m_i)(1-y)$. Integrating against $2(1-y)\,dy$ gives the **resident share of $U_i$** as $2(1-m_i)/3$. The wind share is $(1+2m_i)/3$. Use $V_i\le G_i/C_i$ above to check how much energy these shares could require.
+
+For a [capsule](cloud-growth.md#how-much-of-a-stretched-tail-can-the-cloud-fill) with retained fraction $Z$, let $\epsilon$ be the maximum layer depth in head radii. At pressure balance without shocks the resident share divided by the whole cloud's thermal and turbulent energy is at most $2\epsilon(2+Z)/3$. Thus **half a head radius is sufficient** to keep this ratio below or equal to one.
+
+For a cloud at uniform pressure $P_c$, let $P_0$ be the unshocked layer pressure and $\Delta P_n$ the maximum pressure rise at normal incidence. If each wind ray hits the shocked face only once, the ratio is bounded above by
+
+$$
+\frac{2\epsilon}{3}\,
+\frac{(2+Z)P_0+(3Z/4)\Delta P_n}{P_c}.
+$$
+
+The two terms follow from the area of the capsule and the [pressure integrated over its projected face](windward-cloud.md#pressure-and-heat). A bound above one is inconclusive. Even a resolved excess could draw energy from the wind through heating or pressure work. The ratio attributes energy to gas currently in the layer. It cannot tell which donor supplied that energy. For a layered cloud check the energy in the participating skin separately. The [resolved energy diagnostic](shear-drive.md#can-the-layer-already-be-in-the-cloud) includes chemical binding and shear.
