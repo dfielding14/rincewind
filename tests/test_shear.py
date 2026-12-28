@@ -71,15 +71,21 @@ class ShearLayers(unittest.TestCase):
     def test_heated_above_the_wind_temperature(self):
         k = .97
         h = 1.-k
-        for w in (np.pi, np.pi + 1.e-8, 3.6):
+        for w in (3., np.pi, np.pi + 1.e-8, 3.6):
             a = h / (1. - np.cos(w))
             q0 = 2.*k + a*w**2
             table = [0., h, q0/w**2, .3]
             loss = [q0, q0-w*w*h, 0., 0.]
             front, = layers(table, 1., loss, cold=0., hot=h, slip=np.sqrt(2.*k))
             assert_allclose(front.enthalpy, a*(1. - np.cos(w * front.fraction)), atol=1.e-11)
-            assert_allclose(front.maximum, 2.*a)
+            assert_allclose(front.maximum, h if w < np.pi else 2.*a)
             assert_allclose(front.time, 1.)
+            # A pinned, constant-density layer has growth rate w² - pi².
+            # Its sign changes when the temperature slope in the wind flips.
+            slope = 1. - 2.*k + front.wind_ratio
+            assert_allclose(slope, a*w*np.sin(w), atol=1.e-11)
+            if w != np.pi:
+                self.assertLess(slope*(w*w - np.pi**2), 0.)
 
     def test_cooling_minimum_gives_distinct_profiles(self):
         h = np.array([0., .0001, .00025, .001, .1, .3])
