@@ -77,6 +77,8 @@ The radius comes from the cloud volume at the **total** confining pressure. Cool
 
 When the open volume shrinks, the intrinsic wind density can stay finite even as its mass approaches zero. Capture by a large population of long tails can then drain the wind faster than stripping and inflow replenish it. Compare `CloudTail(stretch=0.)` with [obstruction by neighboring clouds](cloud-growth.md#do-other-clouds-block-the-supply). Obstruction uses cloud counts per full volume and reduces the accessible tail area without shortening the tails.
 
+With `CloudTail(overlap="chord")` the mean free length taken by a tail also shrinks with the open volume. The head keeps its full area. To test [competition for wind material during cooling](cloud-growth.md#how-much-wind-can-cool-at-once), try `supply="reserve"` or `supply="interrupt"`. These options use the actual diffuse mass in each shell and restrict uptake by both head and tail. Neither ensures that pressure balance or the assumed cloud shapes remain valid at high filling.
+
 For an alternative that allows escaping gas to radiate, import `MixingParcel` and use `law=MixingParcel(partial_cooling=True)`. Omit the printout of surviving heads, which this law does not track. Neither model resolves the spatial distribution of emission along a tail. Cloud optics use isolated spheres. Check whether the tail length exceeds the pressure scale height and whether the implied surface motion is subsonic before interpreting a long tail in a region of rapidly falling pressure.
 
 ## Which energy is conserved?

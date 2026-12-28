@@ -53,6 +53,8 @@ class ThinFront(unittest.TestCase):
         self.assertEqual(clouds.Clouds.from_run(setup), cl)
         with self.assertRaises(ValueError):
             replace(cl.law, cooling_fraction=.98)
+        with self.assertRaisesRegex(ValueError, "residence time"):
+            replace(cl.law, supply="reserve")
         with self.assertRaises(ValueError):
             rh.Medium(clouds=cl, interface_light="path", slip_heat=1., capture_dust=True)
 

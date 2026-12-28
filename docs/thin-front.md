@@ -43,6 +43,7 @@ At $p=1$ the dynamic coefficient $\rho D$ is constant. Try $p=0.5$ for an eddy l
 
 ## Check the approximation
 
+- Leave `supply="unlimited"`. The [parcel supply options](cloud-growth.md) need a residence time for wind material. A front's width and speed alone do not give that time. Use the material checks below instead.
 - In a radiating wind the incident enthalpy includes stored ionization energy in time-dependent mode, any energy lost from the slip in a [bow shock](cloud-mixtures.md), and any `capture_eddy_heat`. Evaluate $\rho_h$ at that enthalpy and the pressure of the patch. The path uses the mixture's gas-phase elemental abundances at both boundaries. The cloud boundary uses its kinetic temperature. Each encounter has its own pressure, composition and uptake.
 - This model assumes collisional ionization equilibrium along the interface. The rest of the wind and the dust can evolve with nonequilibrium charges and radiation. Keep `capture_dust`, `capture_nei`, `selective_capture` and `molecular` off. The surface model has no clock for the transit of an individual ion or grain. Take `cooling_fraction=1.` and `slip_heat=1.`.
 - Compare `1/s.inv_capture` with `layer.time` from [`rh.shear_layers`](shear-layers.md) using the same mixture and exponent. For this comparison set `capture_eddy_heat=0.`. An extended cooling minimum can force a slower front. A reversal of the temperature gradient can let some gas radiate **above** the wind temperature, which this approximation misses.

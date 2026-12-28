@@ -387,6 +387,8 @@ class Local(NamedTuple):
     cold_pressure: jax.Array | None = None
     retained: jax.Array | None = None
     cold_sigma: jax.Array | None = None
+    hot_mass: jax.Array | None = None
+    f_cool: float | None = None
 
 
 def sphere_measure(C):
@@ -438,7 +440,7 @@ def retained_fraction(C, retained_mass):
 
 def local(q, C, model, cooling, *, volume=None, position=None, time=None,
           temperature=None, fields=None, confining=None, surface=None, skin=None, cloud_K=None,
-          cloud_density=None, retained_mass=None):
+          cloud_density=None, retained_mass=None, hot_mass=None):
     """Pressure-confined spheres. The ambient thermal pressure is q[:, 2].
 
     confining is the pressure inside each cloud, shared across bins (one
@@ -452,6 +454,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     actual densities of the cloud and its participating material.
     For laws tracking launch material, retained_mass is extensive and
     s.retained is its fraction of the current cloud mass.
+    Supply hot_mass per shell when gas occupies only part of the volume.
     """
     if isinstance(model.mass, Sizes):
         if C.shape[:-1] != (len(model.mass.masses), len(q)) or C.shape[-1] < 5:
@@ -525,6 +528,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
               jnp.zeros_like(M), None, q[:, 4:] if q.shape[1] > 4 else None,
               C[..., 5:]/safe[..., None] if C.shape[-1] > 5 else None,
               confining, ratio, shape, jnp.zeros_like(M), cold_pressure=cold_pressure,
+              hot_mass=hot_mass, f_cool=model.f_cool,
               retained=retained,
               cold_sigma=None if cloud_K is None else jnp.sqrt(jnp.maximum(support, 0.)))
     supply_rate = getattr(model.law, "supply_rate", None)
