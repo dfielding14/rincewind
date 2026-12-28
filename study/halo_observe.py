@@ -166,3 +166,65 @@ def covering_bounds(edge, number, threshold, aperture_cm, *, atol=1.e-5):
         midpoint = (a+b)/2
         lo, hi = np.r_[a, midpoint], np.r_[midpoint, b]
     raise ValueError("Coverage did not converge, increase atol")
+
+
+def column_increase_bounds(edge, before, after, threshold, *, factor=2.,
+                           outside=.1, atol=1.e-9, rtol=1.e-5):
+    """Where does N_after reach threshold and at least factor * N_before?
+
+    Supply ion densities [cm^-3] on the same shell edges [cm], and a
+    column threshold [cm^-2]. Exchange the two densities for decreases.
+    Each returned value is a (lower, upper) pair. 'area' is the qualifying
+    area divided by pi*R² for R = edge[-1]. 'outside' has the same
+    normalization but excludes b/R < outside. 'radius' bounds the largest
+    qualifying b/R, or zero if absent. The tolerance applies to area.
+    """
+    edge = np.asarray(edge, float)
+    before, after = np.asarray(before, float), np.asarray(after, float)
+    if (edge.ndim != 1 or edge.size < 2 or not np.isfinite(edge).all()
+            or edge[0] < 0. or not np.all(np.diff(edge) > 0.)):
+        raise ValueError("Need increasing finite nonnegative shell radii")
+    for n in (before, after):
+        if n.shape != (edge.size-1,) or not np.isfinite(n).all() or np.any(n < 0.):
+            raise ValueError("Need one nonnegative finite ion density per shell")
+    if not (0. < threshold < np.inf and 1. < factor < np.inf):
+        raise ValueError("Need a positive column threshold and a factor above one")
+    if not (0. <= outside <= 1. and 0. < atol < 1. and 0. <= rtol < 1.):
+        raise ValueError("Invalid fractional radius or area tolerance")
+
+    # Represent a shell as the difference of two solid spheres. Each
+    # sphere's chord shrinks monotonically as b² grows. Bound both columns
+    # of this matrix separately, allowing negative weights.
+    weights = np.stack([after, after-factor*before], axis=1)
+    jump = -np.diff(weights, axis=0, prepend=0., append=0.)
+    coeff = 2*edge[-1]*jump
+    positive, negative = np.maximum(coeff, 0.), np.minimum(coeff, 0.)
+    limit = np.array([threshold, 0.])
+    r2 = (edge/edge[-1])**2
+    split = outside**2
+    ring = np.unique([0., split, 1.])
+    lo, hi = ring[:-1], ring[1:]
+    covered = outer = last = 0.
+    for _ in range(52):
+        if len(lo)*len(edge) > 2**23:
+            raise ValueError("Too many ambiguous sightlines, increase atol")
+        long = np.sqrt(np.maximum(0., r2 - lo[:, None]))
+        short = np.sqrt(np.maximum(0., r2 - hi[:, None]))
+        lower = short @ positive + long @ negative
+        upper = long @ positive + short @ negative
+        hit = np.all(lower >= limit, axis=1)
+        uncertain = np.all(upper >= limit, axis=1) & ~hit
+        area = hi-lo
+        covered += area[hit].sum()
+        outer += area[hit & (lo >= split)].sum()
+        last = max(last, hi[hit].max(initial=0.))
+        width = area[uncertain].sum()
+        if width <= atol + rtol*covered:
+            far = max(last, hi[uncertain].max(initial=0.))
+            return dict(area=(covered, covered+width),
+                        outside=(outer, outer+area[uncertain & (lo >= split)].sum()),
+                        radius=(np.sqrt(last), np.sqrt(far)))
+        a, b = lo[uncertain], hi[uncertain]
+        mid = (a+b)/2
+        lo, hi = np.r_[a, mid], np.r_[mid, b]
+    raise ValueError("Column comparison did not converge, increase atol")
