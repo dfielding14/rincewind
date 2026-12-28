@@ -122,6 +122,8 @@ Then repeat using the measured or modeled high-redshift sky. Any change
 between the two smaller halos comes from the radiation. The ratio
 $\ell\,\Gamma_{\rm new}/\Gamma_{\rm old}$ of photoionization exposures
 for each ion helps predict the response in transparent gas.
+[Follow individual ions](halo-response.md) to estimate the change in
+oxygen columns or the delay in hydrogen recombination.
 
 This test assumes identical dimensionless gravity and ion populations
 at the start and in the supply. It applies to the isolated flow with
