@@ -55,6 +55,7 @@ class State(NamedTuple):
     medium: tuple | None = None
     element_out: jax.Array | None = None  # net export [inner, outer] by element, g
     conducted: jax.Array | None = None    # net outward electron heat across each moving face, erg
+    initial_background: jax.Array | None = None  # initial photon inventory uses this sky
 
 
 class Inputs(NamedTuple):
@@ -70,6 +71,12 @@ class Inputs(NamedTuple):
     reservoir: gas.Reservoir | gas._PressureReservoir | None = None
     medium: tuple | None = None
     enrichment: jax.Array | None = None  # ejecta/reference nuclei per gram by element
+    background_table: jax.Array | None = None  # [age, group] on history[0]
+
+    def sky(self, time):
+        if self.background_table is None:
+            return self.background
+        return _interpolate(self.history[0], self.background_table, time)
 
 
 def clouds_full(state):
@@ -77,15 +84,18 @@ def clouds_full(state):
     return state.medium is not None and state.medium.peak_filling >= 1.-1.e-8
 
 
-def forcing(history, time):
+def _interpolate(t, table, time):
     """Linear interpolation in age with constant continuation at both ends."""
-    t, table = history
     if len(t) == 1:
-        row = table[0]
-    else:
-        i = jnp.clip(jnp.searchsorted(t, time)-1, 0, len(t)-2)
-        w = jnp.clip((time-t[i])/(t[i+1]-t[i]), 0., 1.)
-        row = (1-w)*table[i] + w*table[i+1]
+        return table[0]
+    i = jnp.clip(jnp.searchsorted(t, time)-1, 0, len(t)-2)
+    w = jnp.clip((time-t[i])/(t[i+1]-t[i]), 0., 1.)
+    return (1-w)*table[i] + w*table[i+1]
+
+
+def forcing(history, time):
+    """Mass, power and stellar photon rates at one age."""
+    row = _interpolate(*history, time)
     return row[0], row[1], row[2:]
 
 
@@ -143,7 +153,9 @@ def _gas(p, opt, s, dt, mass, power):
 
 
 def trial(p, opt, s, dt):
-    rates = forcing(p.history, s.time+.5*dt)
+    midpoint = s.time+.5*dt
+    rates = forcing(p.history, midpoint)
+    p = p._replace(background=p.sky(midpoint))
     hydro = _gas(p, opt, s, dt, *rates[:2]) if s.medium is None else None
     finish = partial(_finish, p, opt, s, dt, rates, hydro)
     if opt.material_substeps > 1:

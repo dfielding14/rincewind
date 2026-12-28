@@ -63,14 +63,18 @@ Give `Wind` edges in cm and a source radius within the grid. Emission and inject
 | `age` | Increasing source ages [s] |
 | `mass`, `power` | Gas injection [g/s], thermal injection [erg/s]. Constant or one rate per age |
 | `photons` | Stars [photons/s] in each group. Shape `(groups,)` or `(ages, groups)` |
-| `background` | Incoming isotropic photon intensity [cm⁻² s⁻¹ sr⁻¹] in each group |
+| `background` | Incoming isotropic photon intensity [cm⁻² s⁻¹ sr⁻¹] in each group. Shape `(groups,)` or `(ages, groups)` |
 | `injected` | Charge fractions of the ejecta, summing to one for each element. Defaults to the local charge distribution |
 | `enrichment` | Multipliers of metal/H number ratios by atomic number for the hot source |
 | `reservoir` | Gas profile function or `Reservoir(inner, outer, ions)`. Enables an inner sink and outer gas supply |
 | `pressure_sink` | Set `True` to use the inner reservoir pressure at a [one-way outlet](halo-accretion.md#a-pressure-sink-at-the-inner-cutout). Default `False` |
 | `screen` | Optional stationary absorption coefficient [cm⁻¹] with shape `(shells, groups)` |
 
-Source histories are piecewise linear and constant beyond the first and last ages. Steps end at history knots. A scalar photon rate is repeated in **every** group. Initial hydrogen density $n_{\rm H}$ [cm⁻³], temperature [K] and radial velocity [cm/s] may each vary by shell. Supply `ions` to prescribe initial ionic fractions. Otherwise the initial state balances electron impact, recombination and the unattenuated background at the chosen temperature. Stars, wind light and charge exchange enter on the first step.
+All source histories share `age`. They are piecewise linear and constant beyond the first and last ages. Steps end at history knots and sample the stars and sky at the midpoint of each step. A scalar `photons` or `background` is repeated in **every** group.
+
+For two groups, `age=[0., 1.e7]` and `background=[[0., 4.], [2., 0.]]` give `wind.background(5.e6)` equal to `[1., 2.]`. Use `wind.background(state.time)` for the incident sky seen by the snapshot rays. In a sphere the incoming rate per group is $\pi$ times this intensity times the outer surface area.
+
+Initial hydrogen density $n_{\rm H}$ [cm⁻³], temperature [K] and radial velocity [cm/s] may each vary by shell. Supply `ions` to prescribe initial ionic fractions. Otherwise `wind.initial(..., time=t)` balances electron impact, recombination and the unattenuated background at age `t` and the chosen temperature. Stars, wind light and charge exchange enter on the first step.
 
 The mass source normally injects **at rest**. `comoving=True` adds momentum $v\,dM$ and kinetic energy $v^2dM/2$ to the specified thermal power. This changes the wind solution and the total source power. `state.boost` holds the two additions. Both conventions charge the source for the potential and ionization energy of added mass.
 
@@ -254,7 +258,7 @@ This weights all hydrogen recombinations. To check a line, include its emission 
 
 ### Light travel time
 
-By default the light adjusts within each gas step. Check that the light-crossing time is short compared with the variability of the sources. `light_travel=True` in NEI evolves an inward and an outward photon count on each segment. The initial field is the unattenuated background. In a sphere the solver follows photons across an empty central cavity and uses storage proportional to shells × annuli × groups. For a fixed lobe see [light travel time through the tube](radhydro-tube.md#light-travel-time).
+By default the light adjusts within each gas step. Check that the light-crossing time is short compared with the variability of the sources. `light_travel=True` in NEI evolves an inward and an outward photon count on each segment. The initial field is the unattenuated background at the starting age. For a varying sky, checkpoints retain this initial spectrum so the photon budget accounts for the change in stored light. In a sphere the solver follows photons across an empty central cavity and uses storage proportional to shells × annuli × groups. For a fixed lobe see [light travel time through the tube](radhydro-tube.md#light-travel-time).
 
 For length $\ell$, optical depth $\tau$, incident rate $I$ and rate of uniform emission $S$, define $p=\exp(-\tau)$ and $e=(1-p)/\tau$. The stationary outgoing rate is $pI+eS$. The time-dependent sweep relaxes the stored count toward the stationary inventory over $\ell/c$. It subtracts $(p/e)\,\Delta N/\Delta t$ from the outgoing rate and accounts for the rest of the inventory change in absorption. The code evaluates both rates as sums of nonnegative contributions. On a fixed grid with constant opacity the outgoing corrections sum to zero over a flash that starts and ends with empty rays.
 

@@ -35,6 +35,17 @@ def history(age, mass, power, photons, ng):
     return t, checked(np.column_stack(rates), (len(t), 2+ng), "source rates")
 
 
+def sky_history(value, ages, ng):
+    """One fixed spectrum, or one spectrum per source age."""
+    if np.iscomplexobj(value):
+        raise ValueError("Need real background intensities")
+    if np.ndim(value) < 2:
+        if np.size(value) == 1:
+            value = np.broadcast_to(value, ng)
+        return checked(value, (ng,), "background")[None, :]
+    return checked(value, (len(ages), ng), "background")
+
+
 def inventory(net, U, ions):
     return np.append(U.sum(axis=0), ions.sum(axis=0) @ net.binding)
 
@@ -88,6 +99,7 @@ class Wind:
     Use radius and cell edges in cm, ages in s, mass injection in g/s and
     mechanical power in erg/s. photons gives the stars' group rates [1/s].
     background is an isotropic incident intensity [1/cm²/s/sr] per group.
+    Both accept a fixed spectrum or one spectrum per source age.
     enrichment={8: 3.} triples O/H in the hot source at fixed mass rate.
     The initial gas, injected clouds and reservoir use plasma abundances.
     pressure_sink=True prescribes the inner reservoir pressure at a
@@ -188,14 +200,15 @@ class Wind:
             raise ValueError("material_substeps > 1 requires material_cells and a single gas phase")
         ng = len(plasma.photon)
         source = history(age, mass, power, photons, ng)
-        background = checked(np.broadcast_to(background, ng), (ng,), "background")
+        sky = sky_history(background, source[0], ng)
+        sky_table = sky if np.any(sky != sky[0]) else None
         if screen is not None:
             if mode == "cie":
                 raise ValueError("An absorbing screen requires radiation")
             screen = checked(screen, (len(g.center), ng), "stationary opacity [1/cm]")
         if self_light is None:
             self_light = mode != "cie"
-        if mode == "cie" and (self_light or np.any(photons) or background.any()):
+        if mode == "cie" and (self_light or np.any(photons) or sky.any()):
             raise ValueError("Collisional equilibrium requires zero incident light")
         if mode == "cie" and plasma.exchange is not None:
             raise ValueError("For CIE remove charge exchange or choose PIE with zero photons")
@@ -252,8 +265,8 @@ class Wind:
             if reservoir is not None:
                 reservoir = reservoir._replace(ions=np.append(reservoir.ions, 0.))
         self.inputs = jax.device_put(
-            Inputs(g, plasma, chords, source, background, injected, curve, screen,
-                   mesh, reservoir, setup, ejecta))
+            Inputs(g, plasma, chords, source, sky[0], injected, curve, screen,
+                   mesh, reservoir, setup, ejecta, background_table=sky_table))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor),
                                geometry=geometry, medium=model, conduction=conduction,
@@ -264,12 +277,17 @@ class Wind:
         """Stationary area model, or None for spherical shells."""
         return self.options.geometry
 
-    def _background_light(self):
+    def background(self, time):
+        """Incident sky intensity [photons/cm²/s/sr] per group at time [s]."""
+        if np.ndim(time) != 0:
+            raise ValueError("Give a scalar time in seconds")
+        return self.inputs.sky(time)
+
+    def _background_light(self, sky):
         paths, mesh = self.inputs.chords, self.inputs.mesh
         if mesh is not None:
             g = material.grid(mesh, self.inputs.grid.edge[len(mesh.hot)])
             paths = rays.geometry(rays.split(g, mesh.source).edge, mesh.annuli)
-        sky = self.inputs.background
         if self.options.medium is not None and self.options.medium.scattering:
             sky = np.tile(sky, 2)
         if self.geometry is not None:
@@ -280,7 +298,7 @@ class Wind:
                 clouds=None, eddies=None):
         """Shell gas with n_H [cm^-3], T [K], v [cm/s] and optional ion fractions.
 
-        The default charges balance the optically thin external background.
+        The default charges balance the optically thin background at time.
         Molecular winds accept atomic inputs or one additional last entry
         for the fraction of diffuse H nuclei in H₂.
         The initial gas has zero wind tracer. Injection starts on advance().
@@ -296,7 +314,8 @@ class Wind:
             raise ValueError("Need positive density and temperature, finite velocity and time")
         if np.any(T < self.options.temperature_floor):
             raise ValueError("Initial gas is colder than the temperature floor")
-        field = np.broadcast_to(4*np.pi*self.inputs.background, (n, len(net.photon)))
+        sky = self.background(time)
+        field = np.broadcast_to(4*np.pi*sky, (n, len(net.photon)))
         free = components.ambient(net, self.options.medium, self.inputs.medium)
         molecular = self.inputs.medium is not None and self.inputs.medium.molecular is not None
         if molecular and np.ndim(ions) and np.shape(ions)[-1] == len(net.weight)-1:
@@ -318,7 +337,8 @@ class Wind:
         zero = np.zeros(5)
         mesh = self.inputs.mesh
         radius = 0. if mesh is None else g.edge[len(mesh.hot)]
-        stored = self._background_light() if self.options.light_travel else None
+        stored = self._background_light(sky) if self.options.light_travel else None
+        varying = self.inputs.background_table is not None
         boundary = None
         if self.geometry is not None and self.options.mode != "cie":
             rows = 5 if self.inputs.chords.twin is None else 6
@@ -336,7 +356,8 @@ class Wind:
             initial=inventory(net, U, populations)+carried, source=zero, boost=np.zeros(2), out=zero,
             energy=zero, photons=np.zeros((4, len(net.photon))), shielded=np.zeros(len(net.photon)),
             steps=np.int64(0), rejected=np.int64(0), sweeps=np.int64(0),
-            stored=stored, floor_heat=np.float64(0.)))
+            stored=stored, initial_background=sky if varying and stored is not None else None,
+            floor_heat=np.float64(0.)))
 
     def initial_flow(self, profile, *, time=0., clouds=None, eddies=None):
         """Sample a cgs (rho, v, P) profile with collisional equilibrium ions.
@@ -545,10 +566,12 @@ class Wind:
         external, emitted, intercepted, escaped = state.photons
         change = 0.
         if state.stored is not None:
+            sky = self.inputs.background if state.initial_background is None else state.initial_background
+            initial_light = self._background_light(sky)
             if self.geometry is None:
-                change = rays.inventory(state.stored)-rays.inventory(self._background_light())
+                change = rays.inventory(state.stored)-rays.inventory(initial_light)
             else:
-                delta = tuple(a-b for a, b in zip(state.stored, self._background_light()))
+                delta = tuple(a-b for a, b in zip(state.stored, initial_light))
                 change = lobe.inventory(delta)
         paired = self.options.medium is not None and self.options.medium.scattering
         stored_energy = 0.
@@ -644,6 +667,8 @@ class Wind:
                 raise ValueError("Checkpoint lacks the radiation boundary budget")
             values = {k: data[k] for k in State._fields if k in data}
             if self.options.light_travel:
+                if self.inputs.background_table is not None and "initial_background" not in data:
+                    raise ValueError("Checkpoint lacks the initial background")
                 names = ("inward", "outward")
                 if self.geometry is None:
                     names += ("cavity",)

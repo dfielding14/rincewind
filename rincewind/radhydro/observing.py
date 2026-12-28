@@ -53,10 +53,9 @@ def columns(wind, state, impact, *, view=None, by_phase=False):
     return distance @ density.sum(axis=1)
 
 
-def _ensemble(wind, g, state, stars):
+def _ensemble(p, options, g, state, stars):
     """Effective opacity and emissivity including gas and dust in clumps."""
-    p = wind.inputs
-    options = replace(wind.options, self_light=True)
+    options = replace(options, self_light=True)
     net, model = p.plasma, options.medium
     a = matter.phases(g, state.U, state.ions, state.medium, model.layers, model.displacement)
     x = matter.fractions(net, a)
@@ -121,7 +120,7 @@ def intensity(wind, state, impact, *, view=None, transmission=False, subgroups=F
     and apply transmission before summing each band. The mapping to the
     input grid is wind.inputs.medium.molecular.parent.
     """
-    p = wind.inputs
+    p = wind.inputs._replace(background=wind.background(state.time))
     if p.curve is not None:
         raise ValueError("A bolometric cooling curve does not specify a spectrum")
     net, g = p.plasma, wind.grid(state)
@@ -140,7 +139,7 @@ def intensity(wind, state, impact, *, view=None, transmission=False, subgroups=F
     emitted = coupling.emission(net, at, n*q["ne"][:, None], n)
     diffuse = None
     if state.medium is not None:
-        opacity, emitted, diffuse = _ensemble(wind, g, state, stars)
+        opacity, emitted, diffuse = _ensemble(p, wind.options, g, state, stars)
     reverse = None
     parent = slice(None)
     if view is not None:
