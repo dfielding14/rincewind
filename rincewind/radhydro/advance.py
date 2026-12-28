@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from .. import flux_memory
 from ..physics import GAMMA
-from . import coupling, entropy_mixing, gas, material, multifluid, occupied, rays, reactions, stress, tube
+from . import coupling, entropy_mixing, gas, interior, material, multifluid, occupied, rays, reactions, stress, tube
 
 
 @dataclass(frozen=True)
@@ -101,8 +101,13 @@ def trial(p, opt, s, dt):
             carriers=carriers, tally=tally)
         element_out = budget[0][0] if enriched else None
     else:
+        mix = opt.medium.internal is not None and opt.medium.internal.mixing > 0.
+        initial = s
+        if mix:
+            extra, start_mix, prediction = interior.step(g, s.U, s.ions, extra, opt.medium, .5*dt)
+            initial = s._replace(medium=extra)
         g, good, U, ions, added, out, boost, extra, lost, peak, heating, element_out = multifluid.hydro(
-            p, opt, s, dt, mass, power, move)
+            p, opt, initial, dt, mass, power, move)
     if enriched:
         element_out += s.element_out
     boundary = s.boundary
@@ -151,6 +156,9 @@ def trial(p, opt, s, dt):
         if opt.medium.breakup is not None:
             extra, opening = multifluid.disperse(g, U, ions, extra, opt.medium, s.time+.5*dt, .5*dt)
             peak = jnp.maximum(peak, opening)
+        if mix:
+            extra, end_mix, _ = interior.step(g, U, ions, extra, opt.medium, .5*dt, predict=prediction)
+            peak = jnp.maximum(peak, (start_mix + end_mix)/opt.medium.clouds.step_fraction)
         budget = budget.at[0].add(lost)
         floor_heat += heat
         change = jnp.maximum(change, peak*opt.change)

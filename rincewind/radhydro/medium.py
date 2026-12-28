@@ -18,7 +18,7 @@ from ..feedback import Wake
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
 from . import (buoyancy, capture, charge, composition, coupling, grain_budget,
-               interface_cx as cx, matter, occupied, pairing, response, trapping)
+               interface_cx as cx, interior, matter, occupied, pairing, response, trapping)
 from .stress import WakeStress
 from .stripped import Budget, StrippedGas
 from .families import FamilyBreakup
@@ -201,6 +201,8 @@ class Medium:
         if skin and (len(weights) < 2 or not np.isclose(weights[-1], depth, rtol=1.e-12, atol=0.)):
             raise ValueError("The outermost layer mass fraction must equal exchange_depth")
         object.__setattr__(self, "layers", tuple(weights))
+        if self.internal is not None and self.internal.mixing and len(weights) < 2:
+            raise ValueError("Internal mixing needs at least two cloud layers")
         if self.selective_capture is not None:
             if not isinstance(self.selective_capture, SelectiveCapture):
                 raise ValueError("Supply SelectiveCapture with the mean donor fraction per encounter")
@@ -630,6 +632,10 @@ def profile(p, model, g, s):
         K = matter.flatten(s.medium.cloud_K)
         m = a.mass[:, 1:]
         fields['cloud_dispersion'] = jnp.sqrt((GAMMA-1.)*K/jnp.where(m > 0., m, 1.))
+        if model.internal.mixing:
+            speed = matter.streams(fields["cloud_dispersion"], model.layers)
+            rate = interior.rates(model.internal, model.layers, volume, radius, speed)
+            fields["cloud_mixing_rate"] = rate*s.medium.cold[..., 0, None, None]
     if model.response is not None:
         heat = matter.layers(s.medium.cold[..., 5:], model.layers)[..., -1]
         pressure = response.BETA*heat/jnp.where(volume > 0., volume, 1.)

@@ -1,5 +1,7 @@
 # Internal motions in the coupled wind
 
+[Transport between layers](cloud-interior.md) uses the modeled dispersion in each layer to limit the inward flux of heat, ions and grains.
+
 [Clouds](cloud-api.md) · [Cloud layers](cloud-skin.md) · [Model](../rincewind/cloud_internal.py) · [Wind coupling](../rincewind/radhydro/internal.py) · [Tests](../tests/test_cloud_internal.py)
 
 This optional model treats turbulent pressure inside each cloud layer. It tracks actual energy, receives a limited share of drag work, and heats the local gas as the motions decay. A cloud can carry random internal motions at injection. Velocity spread between cloud streams is separate.
