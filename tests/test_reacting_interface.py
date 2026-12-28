@@ -4,6 +4,7 @@ from dataclasses import replace
 import unittest
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from numpy.testing import assert_allclose
 
@@ -13,7 +14,7 @@ from rincewind.cascade import Cascade
 from rincewind.cloud_laws import CloudTail, MixingParcel
 from rincewind.clouds import Clouds, Sizes
 from rincewind.radhydro import CloudSeed, CloudTurbulence, Medium, Molecular, Wind, hydrogen
-from rincewind.radhydro import interface, matter, parcel, reacting
+from rincewind.radhydro import capture, interface, matter, parcel, reacting
 
 
 class ReactingInterface(unittest.TestCase):
@@ -70,6 +71,28 @@ class ReactingInterface(unittest.TestCase):
         assert_allclose(path.ions, np.eye(2))
         assert_allclose(path.enthalpy, [h/2., h])
         assert_allclose(path.time, [.75*h**2/(5.*P*net.nuclei[0]**2*L), 0.], rtol=3.e-4)
+        np.testing.assert_array_equal(path.reached(np.nextafter(h/2., 0.)), [True, False])
+        self.assertFalse(path.reached(.499999*h).any())
+
+    def test_many_distinct_capture_endpoints_under_jit(self):
+        net = hydrogen()
+        L, P = 1.e-24, 1.e-10
+        net.impact[:] = net.alpha[:] = 0.
+        net.power[:] = L
+        law = CloudTail(cooling_fraction=.98)
+
+        @jax.jit
+        def rate(top, bottom):
+            mixed = jnp.broadcast_to(jnp.array([0., 1.]), (*top.shape, 2))
+            stop = capture.goal(law, top, bottom)
+            path = reacting.follow(net, P, mixed, top, stop, change=.02, light=False)
+            return jnp.where(path.reached(stop), 1./path.time, 0.)
+
+        top = np.geomspace(3.e13, 1.4e14, 67)[:, None]*np.linspace(.7, 1., 4)
+        bottom = np.geomspace(1.3e12, 6.e12, len(top))[:, None]
+        # Fully ionized hydrogen with constant loss coefficient at fixed P.
+        time = (top**2-capture.goal(law, top, bottom)**2)/(5.*P*net.nuclei[0]**2*L)
+        assert_allclose(rate(top, bottom)*time, 1., rtol=.001)
 
     def test_surviving_skin_and_dust_conserve_elements_and_energy(self):
         self.check_inventory(CloudTail(cooling_fraction=.98))
