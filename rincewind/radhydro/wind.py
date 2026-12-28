@@ -370,7 +370,8 @@ class Wind:
         net, g = self.inputs.plasma, self.grid(state)
         U = state.U
         if state.medium is not None:
-            g, U = occupied.intrinsic(g, U, state.medium.cold, self.options.medium.displacement)
+            g, U = occupied.intrinsic(g, U, state.medium.cold, self.options.medium.displacement,
+                                      state.medium.cloud_V)
         rho, v, p, tracer = gas.primitive_gas(g, U).T
         x = state.ions/state.U[:, :1]
         other = {}
@@ -435,8 +436,10 @@ class Wind:
 
         Supply wavelengths in cm. Each shell has two modes per occupied
         stream, including diffuse gas, plus an entropy mode where the
-        local unsaturated diffusivity is positive. Multiply imaginary speeds by
-        2π/wavelength for growth rates [1/s]. See docs/displacement.md.
+        local unsaturated diffusivity is positive. Finite response adds
+        one volume mode per occupied cloud stream. The linearization
+        assumes pressure balance. Multiply imaginary speeds by
+        2π/wavelength for rates [1/s]. See docs/displacement.md.
         """
         model = self.options.medium
         if model is None or model.displacement is None:
@@ -445,6 +448,9 @@ class Wind:
         if model.turbulence is not None and model.turbulence.mixing:
             k, length = cascade.fields(state.U[:, 0], state.medium.KL)
             D = model.turbulence.mixing*length*cascade.speed(k, length)
+        if model.response is not None:
+            from . import compression
+            return compression.modes(self.grid(state), state, model, wavelength, D)
         return occupied.modes(self.grid(state), state.U, state.medium.cold,
                               model.displacement.viscosity, wavelength, D)
 
@@ -465,6 +471,8 @@ class Wind:
         result = dict(zip(names, np.asarray(state.medium.totals)))
         if state.medium.viscous_heat is not None:
             result["viscous_heat"] = np.asarray(state.medium.viscous_heat)
+        if state.medium.compression_bias is not None:
+            result["compression_bias"] = np.asarray(state.medium.compression_bias)
         if state.medium.stripped is not None:
             for name, values in zip(components.Budget._fields, np.asarray(state.medium.stripped)):
                 result["parcel_"+name] = values
@@ -595,6 +603,7 @@ class Wind:
                     optional[key] = self.inputs.medium.interface_cx
                 optional["h2_rate"] = optional["h2_total"] = model.molecular
                 optional["opening"] = model.breakup
+                optional["compression_bias"] = model.response if model.displacement else None
                 fields = {k: data["medium."+k] for k in components.Components._fields
                           if k not in optional or optional[k] is not None}
                 values["medium"] = components.Components(**fields)

@@ -50,7 +50,7 @@ def plasma(g, net, U, ions, extra, model):
     """Heat capacity, temperature and electron density at fixed populations."""
     motions = 0.
     if extra is not None:
-        hot, U = occupied.intrinsic(g, U, extra.cold, model.displacement)
+        hot, U = occupied.intrinsic(g, U, extra.cold, model.displacement, extra.cloud_V)
         g = occupied.open_area(g, hot) if model.displacement else hot
         motions = cascade.energy(extra.KL)
     electrons = ions @ net.electrons
@@ -142,7 +142,7 @@ def step(g, net, opt, U, ions, extra, dt):
     gain = -jnp.diff(heat)
     new = U.at[:, 2].add(gain)
     if extra is not None and opt.medium.clouds is not None:
-        before = occupied.full(g, U, extra.cold, opt.medium.displacement)
+        before = occupied.full(g, U, extra.cold, opt.medium.displacement, extra.cloud_V)
         previous = buoyancy.pressure(g, before)
         new, extra = multifluid.compress(g, new, extra, previous, opt.medium, initial=extra)
     return new, extra, heat, jnp.max(abs(gain)/(T*C)), ok

@@ -10,8 +10,9 @@ from numpy.testing import assert_allclose
 from scipy.linalg import expm
 
 from rincewind import radhydro as rh
+from rincewind.cascade import Cascade
 from rincewind.clouds import Clouds
-from rincewind.radiation.atoms import EV
+from rincewind.radiation.atoms import EV, K_B
 from test_radhydro_stiff import react
 
 
@@ -56,6 +57,31 @@ class InterfaceTests(unittest.TestCase):
         assert_allclose(residual["energy"]/start.initial[2], 0., atol=2.e-13)
         assert_allclose(residual["photons"]/(1.+end.photons.sum(0)), 0., atol=2.e-13)
         return end
+
+    def test_expanding_cloud_compresses_incident_wind_eddies(self):
+        net, cx = network(), table(area=.001)
+        cloud = Clouds(0., 0., 1.e25, 1.e12, f_mix=0., f_cool=0., c_drag=0.)
+        medium = rh.Medium(clouds=cloud, implicit=True, layers=2, interface_cx=cx,
+                           interface_light=False, turbulence=Cascade(.1, 1.e18),
+                           displacement=rh.Displacement(1.e24), response=1./3.)
+        w = rh.Wind([.25e19, 1.e19, 2.e19], 1.e19, net, medium=medium, field_tol=1.e-10)
+        ions = np.zeros(11)
+        ions[[1, 10]] = 1.
+        v, T = 5.e7, 1.e6
+        P = (K_B*T*(ions @ (net.weight+net.electrons))+v*v/3.)/net.nuclei[0]
+        rho = 2.*P/(K_B*2.e4*net.nuclei.sum())
+        seed = rh.CloudSeed(.6*rho, temperature=2.e4, pressure_ratio=2.)
+        s = w.initial(1., T, ions=ions, eddies=(v, 1.e18), clouds=seed)
+        end = self.step(w, s, .05*rh.cloud_checks(w, s)["response_time"][0, 0])
+        q = w.phases(end)
+        k = end.medium.KL[:, 0]/q["mass"][:, 0]
+        # At zero bulk slip the mean speed is sqrt(8/pi) times the
+        # one-dimensional dispersion of the incident oxygen.
+        thermal = K_B*q["temperature"][:, 0]/w.inputs.medium.interface_cx.mass
+        speed = np.sqrt((8./np.pi)*(thermal+2.*k/3.))
+        area = cx.area*np.pi*q["cloud_radius"][0]**2*end.medium.cold[0, :, 4]
+        self.assertGreater(k.min()/(.5*v*v), 1.02)
+        assert_allclose(q["cx_flux"][:, 0], area*q["density"][:, 0]*speed, rtol=1.e-8)
 
     def test_dark_passage(self):
         net = network()

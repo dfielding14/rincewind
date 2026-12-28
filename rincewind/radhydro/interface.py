@@ -189,10 +189,13 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
             time, .5*dt, heating, sort=clouds.mass.velocity_edges is not None)
         U = before[:, :4]
     C = extra.cold
-    H = matter.enthalpy(g, C).sum(0) if model.displacement else None
+    work = None
+    if model.displacement:
+        work = (occupied.BETA*matter.enthalpy(g, C).sum(0) if extra.cloud_V is None
+                else occupied.credit(g, C, extra.cloud_V).sum(0))
     grid = g
     cell = g.volume if model.displacement else None
-    g, U = occupied.intrinsic(g, U, C, model.displacement)
+    g, U = occupied.intrinsic(g, U, C, model.displacement, extra.cloud_V)
     gap, density = None, None
     if extra.cloud_V is not None:
         ambient = buoyancy.pressure(g, U)[:, None]
@@ -301,8 +304,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                            cold=cold, retained_mass=book.retained_mass,
                            grains=material[:, ni:], interface=light)
     lost = book.radiation.sum()+book.collision_loss.sum()
-    if H is not None:
-        after = after.at[:, 2].add(-occupied.BETA*H)
+    if work is not None:
+        after = after.at[:, 2].add(-work)
         if KL is not None or clouds.sectional:
             from .multifluid import exchange_work
             after, extra = exchange_work(grid, (g, U), after, extra, model, book.grow, book.loss)

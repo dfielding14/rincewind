@@ -41,7 +41,9 @@ The initial hydrogen density is **intrinsic to the diffuse gas**. The cloud seed
 
 This option supports independent streams or [sectional populations](cloud-collisions.md) with FB22, [CloudTail](cloud-growth.md) or [MixingParcel](interface-law.md), including surface exchange, internal motions, isotropic eddies, grains, and fixed or moving cells. [Multiple stripped mixtures](stripped-gas.md) use a separate whole-cloud exchange model. [Line trapping](line-trapping.md) works within uniform and layered spheres. The separate `capture_lines` option requires a [cooling path](parcel-cooling.md) and a fine-structure table.
 
-Displacement excludes flux memory, anisotropic wake stress and delayed [cloud pressure response](cloud-response.md). Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
+For independent streams you can add `response=1./3.` to [let expanding clouds compress the wind](cloud-compression.md). The pressures can then differ. The examples and equations below use instantaneous pressure balance. Detached streams and colliding populations require that balance when using displacement.
+
+Displacement excludes flux memory and anisotropic wake stress. Setting `displacement=None` retains the dilute model. The solver stops and reports the nearly full shell if less than $10^{-8}$ of its volume is left for diffuse gas.
 
 ## Follow a growing cloud
 
@@ -93,7 +95,7 @@ $$
 
 Adding the stream energies to $B$ counts each phase's **internal** energy exactly once. The pressure-supporting part sums to $PV/(\gamma-1)$. In the dilute model this sum is $PV(1+\gamma f)/(\gamma-1)$, which gives the pressure error in the opening example. Charge populations still account for ionization energy separately. Reactions use intrinsic densities. Opacity on the wind grid uses the absorbing area per full cell volume.
 
-This pressure formula assumes balance. With independent cloud pressures $P_i$ and volumes $V_i$, multiplying the total internal energy by $(\gamma-1)/V$ would give the volume average $(1-f)P_h+\sum_i P_i V_i/V$. The pressure acting on the cloud surfaces is $P_h$. Using $B$ alone to recover $P_h$ would require division by $V-\gamma V_c$, which vanishes at $f=0.6$. A finite response in occupied volumes would need a separate calculation of the wind pressure and the work done by moving cloud surfaces. The solver excludes this combination.
+This pressure formula assumes balance. With independent cloud pressures $P_i$ and volumes $V_i$, multiplying the total internal energy by $(\gamma-1)/V$ would give the volume average $(1-f)P_h+\sum_i P_i V_i/V$. The pressure acting on the cloud surfaces is $P_h$. Using $B$ alone to recover $P_h$ would require division by $V-\gamma V_c$, which vanishes at $f=0.6$. The [finite response](cloud-compression.md#where-does-the-work-go) uses the individual cloud energies and volumes to recover $P_h$ even at this filling.
 
 Consider comoving thermal gas condensing onto a colder stream at a rate $\dot M$. If the diffuse and cold specific enthalpies are $h_h$ and $h_c$, prompt cooling removes $(h_h-h_c)\dot M$. At fixed volume, this gives $\dot P=-(\gamma-1)(h_h-h_c)\dot M/V$. Once $h_h=h_c$, the net cooling vanishes and exchange alone leaves the pressure unchanged. A detached stream can also retain and radiate its own heat.
 

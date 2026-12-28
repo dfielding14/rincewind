@@ -1,11 +1,12 @@
-"""Pressure-equilibrated phases occupying complementary volumes.
+"""Clouds and wind occupying complementary volumes.
 
 The conserved diffuse energy B = E_hot − P V_cloud pairs with cloud
-enthalpy to give the physical total energy. See docs/displacement.md.
+energy plus ambient pressure work. See docs/displacement.md.
 """
 
 from dataclasses import dataclass
 from math import isfinite
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -17,13 +18,21 @@ from ..physics import GAMMA
 BETA = (GAMMA-1.)/GAMMA
 
 
+class Offset(NamedTuple):
+    """Estimate the Euler energy and retain the streams for surface work."""
+    energy: jax.Array
+    opening: jax.Array
+    pressure: jax.Array | None = None
+    streams: jax.Array | None = None
+
+
 @dataclass(frozen=True)
 class Displacement:
     """Exclude cloud volume and transport momentum with viscosity [cm²/s].
 
     The effective velocity stress is required in every phase. The
-    inviscid common-pressure model admits unbounded short-wave growth
-    for some relative velocities. See docs/displacement.md.
+    inviscid model admits unbounded short-wave growth for some relative
+    velocities, even when clouds adjust slowly. See docs/displacement.md.
     """
 
     viscosity: float
@@ -42,15 +51,30 @@ def _thermal(g, U):
     return U[:, 2] - U[:, 0]*g.phi - .5*U[:, 1]**2/U[:, 0]
 
 
-def full(g, U, C, enabled):
-    """Euler state whose pressure equals the common pressure on the full grid."""
+def credit(g, C, V):
+    """Exterior P V carried by each stream with independent layer energies."""
+    layers = C[..., 5:].reshape(*V.shape, -1)
+    return enthalpy(g, C)-layers[..., -1].sum(-1)/GAMMA
+
+
+def _offset(g, U, work, volume):
+    """Convert diffuse B to the Euler energy at full volume and wind pressure."""
+    return work+(_thermal(g, U)+work)*volume/(g.volume-volume)
+
+
+def full(g, U, C, enabled, V=None):
+    """Euler state reproducing the wind pressure on the full grid."""
+    if enabled and V is not None:
+        return U.at[:, 2].add(_offset(g, U, credit(g, C, V).sum(0), V.sum((0, 2))))
     return U.at[:, 2].add(enthalpy(g, C).sum(0)) if enabled else U
 
 
-def intrinsic(g, U, C, enabled):
+def intrinsic(g, U, C, enabled, V=None):
     """Volume and physical energy of the diffuse gas."""
     if not enabled:
         return g, U
+    if V is not None:
+        return g._replace(volume=g.volume-V.sum((0, 2))), U.at[:, 2].add(credit(g, C, V).sum(0))
     return interior(g, U, enthalpy(g, C).sum(0))
 
 
@@ -70,8 +94,12 @@ def open_area(g, hot):
     return hot._replace(area=g.area*jnp.r_[f[0], jnp.minimum(f[:-1], f[1:]), f[-1]])
 
 
-def release(g, U, C):
+def release(g, U, C, V=None):
     """Initialize occupied volumes at the specified intrinsic density."""
+    if V is not None:
+        fraction = V.sum((0, 2))/g.volume
+        work = (GAMMA-1.)*_thermal(g, U)*fraction
+        return (U*(1.-fraction)[:, None]).at[:, 2].add(-work), 1.-fraction
     H = enthalpy(g, C).sum(0)
     hot = 1.-H/(GAMMA*_thermal(g, U))
     return (U*hot[:, None]).at[:, 2].add(-BETA*H), hot
@@ -82,7 +110,7 @@ def prepare(g, C, source, dt):
     H = enthalpy(g, C)
     v = cold_flow.velocity(C)-.5*dt*jnp.diff(g.face_phi)/jnp.diff(g.edge)
 
-    def predict(h):
+    def predict(h, u=None):
         swept = jnp.r_[0., jnp.cumsum(h.volume-g.volume)]
         left = jnp.maximum(swept[:-1]-dt*v*g.area[:-1], 0.)*H/g.volume
         right = jnp.maximum(dt*v*g.area[1:]-swept[1:], 0.)*H/g.volume
@@ -93,11 +121,83 @@ def prepare(g, C, source, dt):
     return H.sum(0), predict
 
 
-def flux(g, H, lo, hi, F):
+def _outgoing(g, streams, motion):
+    """Outgoing rates for mass, momentum, volume and exterior work."""
+    v = cold_flow.velocity(streams)
+    left = g.area[:-1]*jnp.maximum(motion[:-1]-v, 0.)/g.volume
+    right = g.area[1:]*jnp.maximum(v-motion[1:], 0.)/g.volume
+    return left[..., None]*streams, right[..., None]*streams
+
+
+def stages(g, U, C, V, src, injection, pressure, dt):
+    """Use the same two wind pressures in the surface flux and the impulses.
+
+    U and C have received the first impulse. Pressure is from before
+    that impulse. Injection is the full launch enthalpy rate [erg/s].
+    """
+    dphi = jnp.diff(g.face_phi)/jnp.diff(g.edge)
+    momentum = C[..., 1]-.5*dt*C[..., 0]*dphi
+    streams = jnp.stack((C[..., 0], momentum, V.sum(-1), credit(g, C, V)), -1)
+    work = BETA*injection
+    supplied = jnp.stack((src[..., 0], src[..., 1], work/pressure, work), -1)
+    hot, before = intrinsic(g, U, C, True, V)
+    # Undo the first half impulse in the first pressure estimate.
+    # Use its full change in the predictor for the second impulse.
+    kick = (GAMMA-1.)*_thermal(hot, before)/hot.volume-pressure
+    first = Offset(pressure*g.volume/(GAMMA-1.)-_thermal(g, U),
+                   hot.volume/g.volume, pressure, streams)
+
+    def predict(h, u, *, physical=False):
+        swept = jnp.r_[0., jnp.cumsum(h.volume-g.volume)]
+        motion = swept/(dt*jnp.where(g.area > 0., g.area, 1.))
+        left, right = _outgoing(g, streams, motion)
+        wall = jnp.where(g.edge[0] > 0., 0., left[:, :1].at[..., 1].multiply(-1.))
+        incoming = jnp.concatenate((wall, right[:, :-1]), 1)
+        incoming += jnp.concatenate((left[:, 1:], jnp.zeros_like(wall)), 1)
+        moved = streams+dt*(supplied+incoming-left-right)
+        volume, work = moved[..., 2:].sum(0).T
+        open_volume = h.volume-volume
+        energy = _thermal(h, u)
+        p = (GAMMA-1.)*(energy+work)/open_volume+kick
+        if physical:
+            return h._replace(volume=open_volume), u.at[:, 2].add(work+kick*open_volume/(GAMMA-1.))
+        return Offset(p*h.volume/(GAMMA-1.)-energy, open_volume/h.volume, p, moved)
+    return first, predict
+
+
+def face_pressure(g, pressure):
+    """Pressure shared by flux and recoil. Limit edge extrapolation at vacuum."""
+    slope = jnp.diff(pressure)/jnp.diff(g.center)
+    inside = pressure[:-1]+slope*(g.edge[1:-1]-g.center[:-1])
+    inner = pressure[0]+slope[0]*(g.edge[0]-g.center[0])
+    outer = pressure[-1]+slope[-1]*(g.edge[-1]-g.center[-1])
+    return jnp.r_[jnp.maximum(inner, 0.), inside, jnp.maximum(outer, 0.)]
+
+
+def _surface_flux(g, H, lo, hi, F, motion):
+    """Pressure work on the relative volume flux of clouds and wind [erg/s]."""
+    P = face_pressure(g, H.pressure)
+    left, right = _outgoing(g, H.streams, motion)
+    zero = jnp.zeros((1, 2))
+    carried = jnp.vstack((zero, right[..., 2:].sum(0)))-jnp.vstack((left[..., 2:].sum(0), zero))
+    volume, work = carried.at[0].set(jnp.where(g.edge[0] > 0., carried[0], 0.)).T
+    f = 1.-H.opening
+    forward = F[:, 0] >= 0.
+    # Occupied volume swept by the wind's advection speed [cm³/s].
+    wind = F[:, 0]*jnp.where(forward, jnp.r_[0., f/hi[:, 0]], jnp.r_[f/lo[:, 0], 0.])
+    donor = jnp.where(forward, jnp.r_[0., hi[:, 2]], jnp.r_[lo[:, 2], 0.])
+    # Remove the fictitious wind energy from the occupied part. Replace
+    # donor-cell work by a single pressure continuous across each face.
+    return F.at[:, 2].add(P*(volume-wind)-work-wind*donor/(GAMMA-1.))
+
+
+def flux(g, H, lo, hi, F, motion=None):
     """Convert the Euler energy flux to a flux of B on moving faces."""
     if H is None:
         return F
-    density = H/g.volume
+    if isinstance(H, Offset) and H.streams is not None:
+        return _surface_flux(g, H, lo, hi, F, jnp.zeros_like(g.area) if motion is None else motion)
+    density = (H.energy if isinstance(H, Offset) else H)/g.volume
     donor = jnp.where(F[:, 0] >= 0., jnp.r_[0., density/hi[:, 0]],
                       jnp.r_[density/lo[:, 0], 0.])
     return F.at[:, 2].add(-F[:, 0]*donor)
@@ -117,9 +217,17 @@ def _waves(g, U, C):
     return speed, fraction*(GAMMA-1.)*h/_safe(mass)
 
 
-def crossing(g, U, C, motion):
+def crossing(g, U, C, motion, V=None):
     """Conservative crossing time for pressure waves at moving faces."""
-    speed, a2 = _waves(g, U, C)
+    if V is None:
+        speed, a2 = _waves(g, U, C)
+    else:
+        hot, E = intrinsic(g, U, C, True, V)
+        pressure = (GAMMA-1.)*_thermal(hot, E)/hot.volume
+        volume = jnp.vstack((hot.volume, V.sum(-1)))
+        mass = jnp.vstack((U[:, 0], C[..., 0]))
+        speed = jnp.vstack((U[:, 1]/U[:, 0], cold_flow.velocity(C)))
+        a2 = GAMMA*pressure*(volume/hot.volume)*volume/_safe(mass)
     relative = jnp.maximum(abs(speed-motion[:-1]), abs(speed-motion[1:]))
     drift = jnp.max(jnp.where(a2 > 0., relative, 0.), 0)
     return jnp.min(jnp.diff(g.edge)/(drift+jnp.sqrt(a2.sum(0))))

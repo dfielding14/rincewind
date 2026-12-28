@@ -55,8 +55,9 @@ class Medium:
     extra internal 1D rms width in cm/s, beyond thermal and modeled motions.
     For multiple layers also set line_samples to a pair of counts giving
     rays per annulus and positive velocity samples in each line profile.
-    displacement gives gas and clouds complementary volumes at common
-    pressure and requires an effective viscosity in cm²/s.
+    displacement excludes cloud volumes from the wind and requires an
+    effective viscosity in cm²/s. Combine with response to delay the
+    pressure adjustment of independent cloud streams.
     stress splits diffuse wake energy into axial and transverse motions.
     cascade_delay passes each source through three energy-transfer stages.
     entropy_mixing evolves a radial enthalpy flux driven by the thermal
@@ -149,8 +150,8 @@ class Medium:
                 raise ValueError("Choose a positive finite cloud response time in sound crossings")
             if self.clouds is None:
                 raise ValueError("Cloud response requires cloud streams")
-            if self.displacement is not None:
-                raise ValueError("Cloud response requires the dilute volume approximation")
+            if self.displacement is not None and (self.clouds.sectional or self.stripped is not None):
+                raise ValueError("Cloud response with displacement requires independent cloud streams")
         if self.displacement is not None:
             if not isinstance(self.displacement, occupied.Displacement):
                 raise ValueError("Supply Displacement with a physical viscosity [cm²/s]")
@@ -377,6 +378,7 @@ class Components(NamedTuple):
     h2_rate: jax.Array | None = None        # last molecular event and energy rates by phase
     h2_total: jax.Array | None = None       # integrated by diffuse gas and clouds
     opening: jax.Array | None = None        # families beginning to separate [stream, cell]
+    compression_bias: jax.Array | None = None  # wind work above adiabatic compression after heating [erg]
 
 
 def record(medium, **values):
@@ -557,7 +559,7 @@ def initial(p, model, U, populations, T, cloud, eddies):
         count = len(classes) - model.stripped.ratios.parents(len(classes))
         extra = extra._replace(stripped=jnp.zeros((len(Budget._fields), count)))
     if model.displacement:
-        U, diffuse = occupied.release(g, U, C)
+        U, diffuse = occupied.release(g, U, C, extra.cloud_V)
         if np.any(diffuse <= 0.):
             i = int(np.argmin(diffuse))
             raise ValueError(f"Initial clouds exhaust the available volume in shell {i}, "
@@ -567,6 +569,8 @@ def initial(p, model, U, populations, T, cloud, eddies):
         extra = extra._replace(grains=extra.grains*diffuse[:, None],
                                KL=KL*diffuse[:, None],
                                viscous_heat=jnp.zeros(1+len(C)))
+        if model.response is not None:
+            extra = extra._replace(compression_bias=0.)
     if setup.grains is not None:
         extra = grain_budget.record(extra, initial=grain_budget.inventory(p, extra))
     if model.molecular is not None:
@@ -642,7 +646,8 @@ def profile(p, model, g, s):
         heat = matter.layers(s.medium.cold[..., 5:], model.layers)[..., -1]
         pressure = response.BETA*heat/jnp.where(volume > 0., volume, 1.)
         fields["cloud_pressure"] = matter.flatten(pressure)
-        fields["cloud_pressure_ratio"] = matter.flatten(pressure/buoyancy.pressure(g, s.U)[:, None])
+        proxy = occupied.full(g, s.U, s.medium.cold, model.displacement, s.medium.cloud_V)
+        fields["cloud_pressure_ratio"] = matter.flatten(pressure/buoyancy.pressure(g, proxy)[:, None])
     if model.line_width is not None:
         number = x.reshape(T.size, -1)*net.weight*a.density.ravel()[:, None]
         at = charge.interval(net.logT, T.ravel())

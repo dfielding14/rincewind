@@ -89,4 +89,4 @@ Splitting equal clouds and combining corresponding layers are simple assumptions
 
 Repeat with more mass and velocity bins, especially around the speeds of the products. Keep the smallest mass pivot fixed to preserve the dissolution threshold. Check filling fraction, projection loss, cloud dispersion and emitted light. A bin retains only one velocity and one set of layer properties, so mergers can erase correlations between composition, size and velocity. The pair calculation scales quadratically with the number of bins.
 
-To exclude the cloud volume from the wind, use [Displacement](displacement.md#what-happens-in-a-merger). The encounter law still assumes isolated pairs. Sectional populations cannot be combined with `StrippedGas`.
+To exclude the cloud volume from the wind, use [Displacement](displacement.md#what-happens-in-a-merger). With sectional populations this requires instantaneous pressure balance. The encounter law still assumes isolated pairs. Sectional populations cannot be combined with `StrippedGas`.

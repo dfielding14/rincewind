@@ -95,7 +95,9 @@ Use `rh.cloud_checks(wind, state, previous=earlier)` to compare the surface spee
 
 With finite response, `cloud_checks` reports `pressure_ratio` averaged by volume, `response_time` in seconds and `response_motion` signed in units of $R/t_s$. `wind.phases` also returns `cloud_pressure` in dyne/cm² and `cloud_pressure_ratio` by shell and cloud layer. Look for large differences between surface and interior.
 
-**Keep the cloud volume fraction small.** The diffuse gas still occupies the full shell in the pressure and density calculation. At prescribed pressures and filling fraction $f$, the thermal plus isotropic turbulent energy budget including $P V_l$ exceeds that for complementary phase volumes by a fraction $\gamma f/(1-f+f\bar x)$, with $\bar x$ the volume-weighted pressure ratio of all the clouds. In balance this is $\gamma f$. A finite adjustment time does not remove this error or justify extrapolation to $f\sim1$.
+**Keep the cloud volume fraction small in the dilute model.** The diffuse gas there occupies the full shell in the pressure and density calculation. At prescribed pressures and filling fraction $f$, the thermal plus isotropic turbulent energy budget including $P V_l$ exceeds that for complementary phase volumes by a fraction $\gamma f/(1-f+f\bar x)$, with $\bar x$ the volume-weighted pressure ratio of all the clouds. In balance this is $\gamma f$. A finite adjustment time does not remove this error or justify extrapolation to $f\sim1$.
+
+For independent cloud streams, combine `response` with `displacement` to [compress the diffuse wind as the clouds expand](cloud-compression.md). This requires isotropic pressure and a positive effective viscosity.
 
 The model omits wave propagation through the interior, rebound, self-gravity and stresses between different cloud centers. Each layer responds directly to the same exterior pressure. If $R|\nabla\ln P|\gtrsim1$, even the surface pressure varies appreciably across one cloud.
 
