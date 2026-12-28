@@ -14,7 +14,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import cloud_skin
+from . import cloud_registry, cloud_skin
+from .cloud_registry import register
 from .physics import GAMMA
 
 # Recovering pressure subtracts kinetic and potential energy. Small errors
@@ -262,7 +263,9 @@ class Clouds:
         for kind in _DEFAULTS:
             choice = data[kind]
             params = {}
-            if not isinstance(choice, str):
+            if cloud_registry.registered(choice):
+                data[kind], params, data[kind + "_signature"] = cloud_registry.describe(kind, choice)
+            elif not isinstance(choice, str):
                 # Exact type only. A user subclass can override the physics.
                 for name, cls in _registry(kind).items():
                     if type(choice) is cls:
@@ -279,7 +282,7 @@ class Clouds:
 
     @classmethod
     def from_run(cls, run, *, law=None, population=None):
-        """Restore a model from an archive. Supply any original user callbacks."""
+        """Restore a model. Import registered classes or supply original unregistered callbacks."""
         options = {f.name: float(run["cloud_"+f.name]) for f in fields(cls) if f.name not in _DEFAULTS}
         if any(k in run for k in ("cloud_masses", "cloud_weights", "cloud_annuli",
                                   "cloud_velocity_edges", "cloud_velocities", "cold_classes")):
@@ -291,13 +294,18 @@ class Clouds:
         legacy = not any(key in run for key in ("cloud_law", "cloud_law_params",
                                                 "cloud_population", "cloud_population_params"))
         for kind, choice in (("law", law), ("population", population)):
-            if choice is None:
+            key = "cloud_" + kind
+            name = str(run.get(key, ""))
+            if name.startswith("registered:") or key + "_signature" in run:
+                if key not in run or key + "_signature" not in run or key + "_params" not in run:
+                    raise ValueError(f"Archive has incomplete registered cloud {kind} metadata")
+                params = json.loads(str(run[key + "_params"]))
+                choice = cloud_registry.restore(kind, name, params, str(run[key + "_signature"]), choice)
+            elif choice is None:
                 if legacy:  # Original FB22 archive with fixed number
                     continue
-                key = "cloud_" + kind
                 if key not in run or key + "_params" not in run:
                     raise ValueError(f"Archive has incomplete cloud {kind} metadata")
-                name = str(run[key])
                 if name.startswith("custom:"):
                     raise ValueError(f"Supply {kind}= with the original cloud callback ({name})")
                 params = json.loads(str(run[key + "_params"]))

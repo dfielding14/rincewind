@@ -217,5 +217,5 @@ def remap(wind, state, weights):
 
     result = copy(wind)
     result.options = replace(wind.options, medium=target)
-    result.__dict__.pop("_signature", None)
+    result.__dict__.pop("_solver_digest", None)
     return result, state._replace(medium=e._replace(**jax.device_put(fields)))

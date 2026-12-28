@@ -75,16 +75,48 @@ print(r.grow.sum(), counts.fragment.sum())
 
 `rates(...)` returns the eight exchange and geometry fields. With [partial cooling](partial-cooling.md) a ninth field gives the extra emitted power. You can read `r.partial` for any model, including those that return zero. Both helpers accept `volume`, `position` and `time` as optional arguments. Provide the ones your prescription needs.
 
-For built-in models, use `Clouds.from_run(run)` and [checkpoint as usual](multiphase.md#command-line-and-checkpoints). Archives record `cloud_law`, `cloud_population` and their JSON parameters. Older archives without these names use FB22 and fixed number. User callbacks leave only a label in the archive. Keep their code and parameter values and pass the original callbacks to `from_run`. Checkpoints refuse user callbacks because their code and captured state cannot be verified at restart.
+For built-in models, use `Clouds.from_run(run)` and [checkpoint as usual](multiphase.md#command-line-and-checkpoints). Archives record `cloud_law`, `cloud_population` and their JSON parameters. Older archives without these names use FB22 and fixed number. An unregistered callback such as `my_law` leaves only its label in the archive. Keep the code and parameters and supply the callback to `from_run`. Both solvers refuse to checkpoint unregistered callbacks.
 
-For a long run with your own law, put its frozen dataclass in
-[`cloud_laws.py`](../rincewind/cloud_laws.py) and register the class under
-a unique name in `LAWS` at the bottom of that file. Keep its parameters
-as dataclass fields and keep the implementation inside the package, where
-the checkpoint records a digest of the source. Then use
-`model.metadata(checkpoint=True)` to check the registration. The same
-rules apply to `radhydro.Wind.save`. Test a restart in a fresh process
-before a long run.
+## Checkpoint your own law
+
+Save the following in `my_cloud.py` next to your run script. The field `times` gives the shedding time in units of the cloud crushing time. Put `@register` above `@dataclass` and give each class a unique, stable name.
+
+```python
+from dataclasses import dataclass
+from rincewind.clouds import Exchange, fb22, register
+
+@register("study.shedding")
+@dataclass(frozen=True)
+class Shedding:
+    times: float = 5.
+
+    def __call__(self, s, model, cooling):
+        base = fb22(s, model, cooling)
+        return Exchange(base.grow, s.M / (self.times * s.tcc), s.drag)
+```
+
+In a separate script, import the class and pass an instance to `Clouds`.
+
+```python
+from my_cloud import Shedding
+from rincewind.bubble import bubble
+from rincewind.clouds import Clouds
+
+model = Clouds(.001, .3, 1.e-5, .01, law=Shedding(times=4.))
+run = bubble(.1, 50., 5., clouds=model, n=16, end=.002, frames=1,
+             checkpoint="output/shedding")
+assert Clouds.from_run(run) == model
+```
+
+Run the script again in a fresh process with `end=.004, frames=2` to continue. For `radhydro.Wind`, construct the same wind and use `wind.save(state, path)` and `wind.resume(path)`. Import your module before reading or refining a checkpoint or calling `Clouds.from_run`. The command line still offers only built-in laws. Use `@register("study.splitting", kind="population")` for a number or binary event law.
+
+Keep the class at module scope and store every adjustable parameter in a field. Use finite Python numbers, booleans, strings or `None`. Each field must take part in construction and equality. Keep the default dataclass equality and representation. Reconstructing the class from its fields must leave them unchanged.
+
+You can also extend one built-in class, for example by overriding `CloudTail.contributions` and inheriting `__call__` and `ratios`. A custom mass law still runs once per launch class, so it cannot compute interactions between streams. Use a scalar launch mass for a custom tail with multiple cooling paths. If normalizing the mixture fractions a second time changes them by roundoff, pass the original law to `Clouds.from_run(run, law=...)`.
+
+`model.metadata(checkpoint=True)` shows the class, parameters and SHA-256 digests. The digest covers the **whole** Python file, including comments. If a rate depends on another file, import it as a module and include it explicitly, e.g. `@register("study.shedding", helpers=(my_rates,))`. Keep those files unchanged throughout the run. An edit after registration requires a fresh Python process. A different signature prevents resuming the original checkpoint.
+
+Only import code you trust. Reading metadata never imports a module named by the archive. It can construct a class you already registered. The digests assume the imported code matches the files on disk at registration. They cannot authenticate an archive, discover undeclared dependencies or track runtime changes to global variables. Keep the law pure, use the same software environment and test a fresh restart before a long run.
 
 ## Use local exchange on another grid
 
