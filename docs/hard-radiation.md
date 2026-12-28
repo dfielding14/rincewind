@@ -72,3 +72,28 @@ Three checks help distinguish a change of sample from a change of gas.
 - **[Allow charge exchange to emit](thermal-capture.md).** The wind already includes reactions with neutral H and He. Even assigning all the energy available for prompt radiation from these reactions to hard photons can add at most 0.21 to the near intensity on the reference wind. This bound concerns thermal reactions in the hot gas. Capture at a cold cloud surface requires a separate supply of neutrals.
 
 The evidence favors **different near samples in different energy groups and at different times**. It explains the factor of two without rescaling the luminosity. The [wind with an additional absorber](https://inspirehep.net/files/374e81a7f0f17baa8a4df8145ab785fb#page=14) still shows the surface in several bands. The original recording routine and full density-dependent emission tables remain unverified. A match in $g$ alone does not establish the absolute spectrum or the actual ionizing field everywhere. Save each sample's physical radius and both moments to check these separately.
+
+## What does the distant light rule out?
+
+Across the jump the two excess intensities rise by 257,717 and 0.2634. If a new source supplied both increases, its own contrast would be **391**. Try placing *all* the new emission in the most favorable cell of the proposed grid.
+
+~~~python
+import numpy as np
+from rincewind.radiation import thin_moments
+
+pc = 3.08567758149e18
+R, D = 200*pc, 10000*pc
+edge = np.linspace(10*pc, D, 8193)
+peak = np.searchsorted(edge, R)-1
+Q = np.zeros(edge.size-1)
+Q[peak] = 1.e49
+J, H = thin_moments(edge, Q, [R, D])
+print(J[0]/(2500*J[1]))          # about 3.65
+print((4*np.pi*D)**2*H[1])        # 1.e49 photons/s
+~~~
+
+Even at the center of this shell $g<3.8$. Move the emitting cell a few parsecs in either direction. The contrast falls. Any superposition of transparent shells has a contrast between the smallest and largest single-shell values. At 10 kpc, conservation requires the entire luminosity to pass through the sphere.
+
+With a diameter column up to $2\times10^{21}$ hydrogen nuclei cm⁻² and the [photoabsorption cross sections](https://www.pa.uky.edu/~verner/photo.html), even the most absorbing ions at fixed opacity leave a distant rise at least 80 times the measured one. A physical change would require other emitters to fade as well. Conservation alone cannot exclude such a redistribution.
+
+The intensity at the surface also matters less for oxygen than one might infer from the jump. At 200 pc, electron collisions ionize O VII about 45 times faster than the reported photon field. At 2 kpc the gas is cooler and photons dominate. In a replay on the published wind profiles, replacing the inner hard intensity by the inferred surface value lowers the O VIII column at 2 kpc by only 1.6% if the near enhancement fades as it does for a finite spherical source. Spreading the enhancement over several kiloparsecs changes the prediction much more. Measure the intermediate field and follow the ion populations with the gas.
