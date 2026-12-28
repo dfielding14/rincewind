@@ -71,6 +71,12 @@ class FocusTests(unittest.TestCase):
         seed = w.initial(.01, 1.e6, ions=[0., 1.], clouds=rh.CloudSeed(1.e-26, temperature=100.))
         s = w.advance(seed, 50.*yr)
         signature = w._signature
+        split, u = focus.adapt(w, s, 0, width=1.e18, refine=True)
+        self.assertEqual(len(split.options.medium.layers), 5)
+        def recombination(wind, state):
+            q = wind.phases(state)
+            return np.sum((q["mass"]*q["ne"]**2/q["density"]/q["temperature"])[:, 1:], axis=1)
+        assert_allclose(recombination(split, u), recombination(w, s), rtol=1.e-13)
         new, t = focus.adapt(w, s, 0, width=1.e18)
         self.assertNotEqual(signature, new._signature)
         assert_array_equal(t.medium.h2_total, s.medium.h2_total)
