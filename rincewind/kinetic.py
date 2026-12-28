@@ -51,13 +51,14 @@ def _bin(mass, v, model):
 
 
 def rebin(C, model):
-    """Place each stream by mean mass and velocity. Return its projection loss."""
+    """Place streams or cohorts on the model grid and measure projection loss."""
+    bins = len(model.mass.masses)
     n = jnp.arange(C.shape[1])
     v = velocity(C)
     present = C[..., 4] > 0.
     dest = _bin(C[..., 0]/jnp.where(present, C[..., 4], 1.), v, model)
-    dest = jnp.where(present, dest, jnp.arange(len(C))[:, None])
-    result = jnp.zeros_like(C).at[dest, n].add(C)
+    dest = jnp.where(present, dest, (jnp.arange(len(C)) % bins)[:, None])
+    result = jnp.zeros((bins, *C.shape[1:]), dtype=C.dtype).at[dest, n].add(C)
     dv = v-velocity(result)[dest, n]
     loss = .5*C[..., 0]*dv**2
     return result.at[dest, n, 2].add(-loss), loss.sum(0)

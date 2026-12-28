@@ -74,6 +74,11 @@ def _emit(p, opt, s, book):
         escaped = jnp.stack((escaped, jnp.zeros_like(escaped)))
     if s is None:
         return jnp.zeros((*full.shape, len(p.plasma.photon)))
+    if opt.medium.interface_light != "path":
+        # Selective capture can reassign all donors between substeps.
+        T, x, _, _ = _mixed(p.plasma, opt.medium.layers, s.pressure/s.rho,
+                             s.temperature, s.passive_hot, s.passive_cold)
+        return _cooling(p, T, s.pressure, x, spectrum=True)*book.radiation[..., None]
     photons, _ = capture.spectrum(p, opt, s, full, escaped)
     return photons
 
@@ -140,7 +145,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     weights = model.layers
     skin = weights if model.exchange_depth < 1. else None
     track = None if p.medium.grains is None else partial(grain_budget.layers, p)
-    emit = partial(_emit, p, opt) if model.interface_light == "path" else None
+    selective = model.selective_capture
+    emit = None
+    if model.interface_light == "path" or (selective and model.interface_light and p.curve is None):
+        emit = partial(_emit, p, opt)
     stir = model.internal.incident if model.internal and model.internal.capture else None
     clouds, fields = model.clouds, partial(cooling_times, p, opt)
     transfer = 0.
@@ -185,7 +193,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         temperature=Tc, fields=fields, cloud_K=extra.cloud_K,
         cloud_density=density, volume_credit=gap, cell_volume=cell,
         KL=KL, wake=model.wake, confinement=True, surface=surface, skin=skin, track=track,
-        retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False)
+        retained_mass=extra.retained_mass, emit=emit, stir=stir, binary=False, selective=selective)
     if track is not None:
         extra = grain_budget.record(extra, received=book.received)
     if extra.axial is not None:
@@ -236,7 +244,8 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
                           mixing_loss=book.radiation, partial_loss=book.partial,
                           collision_loss=book.collision_loss,
                           projection_loss=book.projection_loss, wake=book.wake_energy,
-                          dropout=book.dropout, skin_heat=retained)
+                          dropout=book.dropout, skin_heat=retained,
+                          capture_spread=0. if selective is None else book.capture_spread)
     ni = len(net.weight)
     if skin is None and gap is None:
         cold = matter.partition(g, cold, weights)
