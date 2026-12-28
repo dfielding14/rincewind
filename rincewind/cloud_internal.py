@@ -21,6 +21,7 @@ class CloudTurbulence:
     planar cold shock share to turbulence, an uncalibrated assumption.
     Capture redirects some of the slip power of condensing gas from
     prompt radiation into internal motions. See docs/cloud-internal.md.
+    Collision redirects resolved merger energy into the product layers.
     At decay=1, the initial energy decay time is R/v_rms.
     """
 
@@ -29,6 +30,7 @@ class CloudTurbulence:
     transmission: float = 1.
     decay: float = 1.
     capture: float = 0.
+    collision: float = 0.
 
     def __post_init__(self):
         v = self.dispersion
@@ -43,6 +45,8 @@ class CloudTurbulence:
             raise ValueError('Check internal drag, transmission and decay coefficients')
         if not 0. <= self.capture <= 1.:
             raise ValueError('Capture stirring efficiency must be in [0, 1]')
+        if not 0. <= self.collision <= 1.:
+            raise ValueError('Collision stirring efficiency must be in [0, 1]')
 
     def injection(self, mass, weights):
         """Layer kinetic energy or injection rate for stream × shell masses."""
@@ -62,7 +66,8 @@ class CloudTurbulence:
         variance = (book.hstar-book.cstar)**2/(1.+root)
         sound2 = GAMMA*s.temperature*root
         energy = .5*self.capture*book.grow*variance*sound2/(sound2+variance)
-        available = jnp.maximum(book.radiation-book.dropout-book.partial, 0.)
+        eddies = getattr(book, "eddy_loss", book.dropout)
+        available = jnp.maximum(book.radiation-eddies-book.partial, 0.)
         return jnp.minimum(energy, available)
 
     def heat(self, K, mass, radius, dt):
@@ -78,11 +83,16 @@ def compressed(K, H, after):
     return K*ratio**(GAMMA-1.)
 
 
-def stirred(K, H, source):
-    """Return K after internal stirring, including isobaric expansion."""
+def stirring_gain(K, H, source):
+    """Increase in K from stirring, including isobaric expansion."""
     # Preserve the thermal adiabat and charge the entire source to H.
     increment = -jnp.expm1(-(GAMMA-1.)*jnp.log1p(source/jnp.where(H>0., H, 1.)))
-    return K + source/GAMMA + (H/GAMMA-K)*increment
+    return source/GAMMA + (H/GAMMA-K)*increment
+
+
+def stirred(K, H, source):
+    """Return K after internal stirring, including isobaric expansion."""
+    return K + stirring_gain(K, H, source)
 
 
 def lower(K, H):

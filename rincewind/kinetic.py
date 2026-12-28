@@ -78,7 +78,7 @@ def _split_stage(C, fraction, daughter, v):
     return after.at[..., 2].add(-loss), events, fraction.max()
 
 
-def _stage(C, s, dt, model, cooling):
+def _stage(C, s, dt, model, cooling, deposit=None):
     split, partner = hazards(s, model, cooling, dt=dt)
     # A cgs product may have finite mass even if its count underflows.
     # Leave both parents intact and allow for the RK half-weights.
@@ -117,24 +117,35 @@ def _stage(C, s, dt, model, cooling):
     dv = v[None, :]-velocity(after)[:, None]
     loss = .5*jnp.sum(weight*s.M[None, :]*dv**2, axis=1)
     reduced = (s.mass[:, None]/pair_mass)*s.mass[None, :]
-    collision = .5*jnp.sum(meetings*reduced*(v[:, None]-v[None, :])**2, axis=(0, 1))
+    energy = .5*reduced*(v[:, None]-v[None, :])**2
+    collision = jnp.sum(meetings*energy, axis=(0, 1))
     after = after.at[..., 4].set(number).at[..., 2].add(-loss)
+    if deposit is not None:
+        after = deposit(C, after, product, meetings, energy)
     events = Events(pieces.sum(0), meetings.sum((0, 1)), collision,
                     jnp.maximum(0., loss.sum(0)-collision))
     return after, events, spent.max()
 
 
-def advance(C, dt, model, cooling, states):
-    """Two-stage SSP Runge–Kutta for the moments in each occupied bin."""
+def advance(C, dt, model, cooling, states, *, sort=False, deposit=None):
+    """Project and evolve all inventories with two-stage SSP Runge–Kutta.
+
+    deposit(parents, after, product, meetings, energy) may return resolved
+    merger energy to the products at each stage. Energy is per collision.
+    The event ledger always reports the gross loss of bulk kinetic energy.
+    """
+    projection = jnp.zeros(C.shape[1], dtype=C.dtype)
+    if sort:
+        C, projection = rebin(C, model)
     if _no_pairs(model) and not model.population.fragment_efficiency:
         zero = jnp.zeros(C.shape[1], dtype=C.dtype)
-        return C, Events(zero, zero, zero, zero), jnp.zeros((), dtype=C.dtype)
-    trial, a, left = _stage(C, states(C, 0.), dt, model, cooling)
-    end, b, right = _stage(trial, states(trial, dt), dt, model, cooling)
+        return C, Events(zero, zero, zero, projection), jnp.zeros((), dtype=C.dtype)
+    trial, a, left = _stage(C, states(C, 0.), dt, model, cooling, deposit)
+    end, b, right = _stage(trial, states(trial, dt), dt, model, cooling, deposit)
     events = jax.tree.map(lambda x, y: .5*(x+y), a, b)
     result = .5*(C+end)
     mean = velocity(result)
     loss = .25*(C[..., 0]*(velocity(C)-mean)**2+end[..., 0]*(velocity(end)-mean)**2)
     result = result.at[..., 2].add(-loss)
-    events = events._replace(projection_loss=events.projection_loss+loss.sum(0))
+    events = events._replace(projection_loss=events.projection_loss+loss.sum(0)+projection)
     return result, events, jnp.maximum(left, right)

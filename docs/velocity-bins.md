@@ -28,7 +28,7 @@ The flat class index is `mass_index * velocity_bins + velocity_index`. To inspec
 
 ## Energy and count
 
-In a sectional population the solver sorts streams before the first event step and after hot–cold exchange. Equal-mass daughters inherit the parent velocity. The product of a merger goes to the interval containing $m_i+m_j$ and $(m_i v_i+m_j v_j)/(m_i+m_j)$. Each merger dissipates $\tfrac12 m_i m_j(v_i-v_j)^2/(m_i+m_j)$. This contributes to `collision_loss`.
+In a sectional population the solver sorts streams before the first event step and after hot–cold exchange. Equal-mass daughters inherit the parent velocity. The product of a merger goes to the interval containing $m_i+m_j$ and $(m_i v_i+m_j v_j)/(m_i+m_j)$. Each merger dissipates $\tfrac12 m_i m_j(v_i-v_j)^2/(m_i+m_j)$. The default assigns this energy to `collision_loss`. In a [radiating wind](cloud-collisions.md) some of it can drive internal cloud motions.
 
 Each occupied bin still has one velocity. Pooling streams with distinct velocities in one bin removes their kinetic variance. The event and rebinning steps record this separately as `projection_loss`. The [radial transport step](cold-grid.md) records its own averaging loss as `merged`. A stream can cross a velocity boundary during transport and mix with material in its old bin before the next sort. Check both losses when refining the grid. The dense pair arrays grow quadratically with the total number of classes.
 

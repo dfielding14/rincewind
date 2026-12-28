@@ -114,4 +114,15 @@ def cloud_checks(wind, state, *, previous=None, net_heat=None):
     if net_heat is not None:
         H = gamma/(gamma-1.)*P*total
         result["required_motion"] = adiabatic+crossing*net_heat/(3.*H)
+    if "cloud_tail_length" in fields:
+        number = np.asarray(state.medium.cold[..., 4])/np.asarray(wind.grid(state).volume)
+        h = fields["cloud_head_radius"]
+        L = np.where((h > 0.) & (number > 0.), fields["cloud_tail_length"], np.nan)
+        # Expected intersections with other clouds along a cylinder of
+        # radius h. Sum pi*n_j*(h + R_j)^2 without a stream-pair array.
+        radius = np.where(number > 0., R, 0.)
+        sigma = h*h*number.sum(0) + 2.*h*(number*radius).sum(0) + (number*radius**2).sum(0)
+        result.update(tail_radius_ratio=L/r,
+                      tail_pressure_change=L*abs(np.gradient(np.log(P), r)),
+                      tail_encounters=L*np.pi*sigma)
     return result
