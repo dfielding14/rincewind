@@ -53,6 +53,8 @@ class Medium:
     pressure and requires an effective viscosity in cm²/s.
     stress splits diffuse wake energy into axial and transverse motions.
     cascade_delay passes each source through three energy-transfer stages.
+    entropy_mixing evolves a radial enthalpy flux driven by the thermal
+    adiabat and accounts for local work against the pressure gradient.
     interface_cx returns diffuse oxygen through an atomic H skin, with
     sequential capture, reionization and radiation in the implicit solve.
     molecular evolves H₂ with implicit atomic charges and thermal energy.
@@ -89,6 +91,7 @@ class Medium:
     displacement: occupied.Displacement | None = None
     stress: WakeStress | None = None
     cascade_delay: bool = field(default=False, kw_only=True)
+    entropy_mixing: bool = field(default=False, kw_only=True)
     interface_cx: cx.InterfaceCX | None = field(default=None, kw_only=True)
     molecular: pairing.Molecular | None = field(default=None, kw_only=True)
 
@@ -100,6 +103,13 @@ class Medium:
                 raise ValueError("Molecular chemistry excludes InterfaceCX and dust scattering")
         if self.cascade_delay not in (True, False) or (self.cascade_delay and self.turbulence is None):
             raise ValueError("Use cascade_delay=True with a Cascade")
+        if self.entropy_mixing not in (True, False):
+            raise ValueError("Use entropy_mixing=True or False")
+        if self.entropy_mixing:
+            if self.turbulence is None or not self.turbulence.mixing or self.turbulence.flux_memory:
+                raise ValueError("Entropy mixing requires positive Cascade.mixing and flux_memory=False")
+            if self.stress is not None or self.displacement is not None:
+                raise ValueError("Entropy mixing requires isotropic eddies and dilute cloud volumes")
         if self.interface_cx is not None:
             if not isinstance(self.interface_cx, cx.InterfaceCX):
                 raise ValueError("Supply an InterfaceCX table for surface charge exchange")
@@ -282,9 +292,10 @@ INTERNAL = ("internal_seed", "internal_launch", "internal_export", "internal_she
             "internal_drive", "internal_work", "internal_decay", "internal_capture", "internal_collision")
 
 
-def accounts(K):
+def accounts(K, entropy=False):
     """Cumulative transfer names for this choice of cloud physics."""
-    return TOTALS if K is None else TOTALS+INTERNAL
+    names = TOTALS if K is None else TOTALS+INTERNAL
+    return names+("entropy_work",) if entropy else names
 
 
 class Components(NamedTuple):
@@ -298,7 +309,7 @@ class Components(NamedTuple):
     cloud_out: jax.Array
     surface: jax.Array      # cloud surface times density^(2/3) / (36π)^(1/3)
     dust_budget: jax.Array  # [transfer, diffuse or cloud, graphite or silicate], g
-    J: jax.Array            # signed turbulent flux moments, zero columns if disabled
+    J: jax.Array            # 0 columns if off, 1 for entropy mixing, 3 or 4 for flux memory
     cloud_K: jax.Array | None = None  # [stream, cell, layer], erg
     stripped: jax.Array | None = None  # cumulative transfers by parent
     cloud_V: jax.Array | None = None   # actual volume per stream, shell and layer [cm³]
@@ -316,7 +327,8 @@ class Components(NamedTuple):
 
 def record(medium, **values):
     """Add named transfers to the cumulative budgets."""
-    delta = jnp.stack([jnp.sum(values.get(key, 0.)) for key in accounts(medium.cloud_K)])
+    names = accounts(medium.cloud_K, medium.J.shape[1] == 1)
+    delta = jnp.stack([jnp.sum(values.get(key, 0.)) for key in names])
     return medium._replace(totals=medium.totals+delta)
 
 
@@ -438,10 +450,12 @@ def initial(p, model, U, populations, T, cloud, eddies):
     entries = 0 if setup.grains is None else len(grain_budget.ENTRIES)
     if model.capture_dust:
         entries += len(grain_budget.PASSAGE)
-    J = jnp.zeros((n, 0 if model.turbulence is None else model.turbulence.flux_width))
+    width = 0 if model.turbulence is None else model.turbulence.flux_width
+    J = jnp.zeros((n, 1 if model.entropy_mixing else width))
+    totals = jnp.zeros(len(accounts(Kcloud, model.entropy_mixing)))
     extra = Components(C, KL, matter0[:, ni:],
                        jnp.zeros((n, len(classes)*len(model.layers), bands)),
-                       jnp.zeros((n, bands)), jnp.zeros(len(accounts(Kcloud))), 0., jnp.zeros(5),
+                       jnp.zeros((n, bands)), totals, 0., jnp.zeros(5),
                        surface, jnp.zeros((entries, 2, 2)), J, Kcloud)
     if setup.interface_cx is not None:
         width = cx.LINES.start+len(setup.interface_cx.groups)

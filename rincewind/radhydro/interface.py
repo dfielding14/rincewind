@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from .. import bands, cascade, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import (buoyancy, capture, charge, composition, coupling, events, gas, grain_budget,
+from . import (buoyancy, capture, charge, composition, coupling, entropy_mixing, events, gas, grain_budget,
                grain_passage, internal, matter, medium, occupied, response, stress, stripped)
 
 
@@ -94,7 +94,10 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     if extra.axial is not None:
         axial = stress.deposit(model.stress, extra.axial, new.hot[:, 0], new.KL, source[0], dt)
         extra = extra._replace(axial=axial)
-    if model.turbulence is not None and model.turbulence.flux_memory:
+    if model.entropy_mixing:
+        keep = 1.-b.entrained.sum(0)/(U[:, 0]+.5*b.dispersed.sum(0))
+        extra = extra._replace(J=entropy_mixing.dilute(extra.J, extra.KL, new.KL, keep))
+    elif model.turbulence is not None and model.turbulence.flux_memory:
         J = flux_memory.exchange(extra.J, U[:, 0], new.hot[:, 0],
                                  b.entrained.sum(0), b.dispersed.sum(0))
         extra = extra._replace(J=J)
@@ -209,7 +212,7 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
         processed, lost = book.passage
         extra = grain_budget.record(extra, capture_processed=processed, capture_eroded=lost)
         extra = grain_budget.record(extra, phase=1, eroded=lost.sum(0))
-    if extra.axial is not None or model.cascade_delay:
+    if extra.axial is not None or model.cascade_delay or model.entropy_mixing:
         removed = book.grow.sum(0)/(U[:, 0]+.5*book.loss.sum(0))
         source = book.wake_energy.sum(0)*(1.-.5*removed)
     if model.cascade_delay:
@@ -217,7 +220,9 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     if extra.axial is not None:
         axial = stress.deposit(model.stress, extra.axial, after[:, 0], book.KL, source, dt)
         extra = extra._replace(axial=axial)
-    if KL is not None and model.turbulence.flux_memory:
+    if model.entropy_mixing:
+        extra = extra._replace(J=entropy_mixing.dilute(extra.J, KL, book.KL, 1.-removed))
+    elif KL is not None and model.turbulence.flux_memory:
         J = flux_memory.exchange(extra.J, U[:, 0], after[:, 0],
                                  book.grow.sum(0), book.loss.sum(0))
         extra = extra._replace(J=J)

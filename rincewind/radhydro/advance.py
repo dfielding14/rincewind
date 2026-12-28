@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from .. import flux_memory
 from ..physics import GAMMA
-from . import coupling, gas, material, multifluid, occupied, rays, reactions, stress, tube
+from . import coupling, entropy_mixing, gas, material, multifluid, occupied, rays, reactions, stress, tube
 
 
 @dataclass(frozen=True)
@@ -209,7 +209,7 @@ def integrate(p, opt, start, stop, limit):
             modulus = jnp.maximum(relaxed, tensor[2]*tensor[0])
         sound = jnp.sqrt(modulus/rho)
         if s.medium is not None and s.medium.J.shape[1]:
-            sound *= flux_memory.SIGNAL
+            sound *= entropy_mixing.SIGNAL if opt.medium.entropy_mixing else flux_memory.SIGNAL
         wave = relative+sound
         crossing = jnp.min(width/wave)
         mass, power, _ = forcing(p.history, s.time)

@@ -28,6 +28,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | Can stripped clouds accelerate and cool the surrounding wind? | [Cold clouds and mixing layers](multiphase.md) |
 | Can small clouds stir the wind around large ones? | [Interacting wakes](feedback.md) and [direction of stirring](wake-stress.md) |
 | How long after stirring does the gas heat up? | [Transfer between eddy sizes](cascade-delay.md) |
+| Should eddies carry heat in a wind cooling by expansion? | [Entropy transport and buoyancy work](entropy-mixing.md) |
 | How do I vary cloud growth and shredding? | [Exchange laws](cloud-laws.md) and [custom models](cloud-api.md) |
 | What happens when clouds break up or merge? | [Population dynamics](population.md), [collisions](pair-law.md) and [mass and velocity bins](velocity-bins.md) |
 | How much mass has an accelerating cloud retained since launch? | [Follow its surviving head and growing tail](cloud-growth.md) |
