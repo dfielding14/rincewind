@@ -130,6 +130,26 @@ $$
 
 The explicit part leaves $2w_i x_i$ in stage $i$ and adds nonnegative transfers from its neighbors. The remaining tridiagonal implicit solve preserves positivity. The weights approach a midpoint rule for short steps. Using $D\bar x$ for the band emissivity and the atomic losses gives a consistent count of reaction photons. The thermal debit includes both the losses and the change in binding. In fully neutral gas, only neutral collisions can cool the mixture. The integration stops at a table edge, a stall or its step limit.
 
+### Computing line luminosities and columns
+
+For a diagnostic calculation, select the emitting stages and their recombining parents. This hydrogen example selects H I and H II, in that order. In a multi-element plasma, the nuclear charges are `net.members.sum(0)-1` and `net.element` maps each stage to its element. The stages of an element run from neutral through fully stripped.
+
+~~~python
+import numpy as np
+from rincewind.radhydro import reacting
+
+x = np.array([.95, .05])
+path = reacting.follow(net, 1.e-9, x, 6.e13, 8.e12, change=.04, stages=(0, 1))
+assert path.enthalpy <= 8.e12
+e = path.exposure
+counts = np.einsum("ti,tig->g", e.pairs, net.bands)
+np.testing.assert_allclose(counts, path.photons, rtol=1.e-12)
+~~~
+
+Without selected stages, `exposure` is `None`. Otherwise the final axes of `number` and `pairs` are the plasma's `logT` knots and the stages in the requested order. Scalar `time` and `volume` integrals omit the stage axis. They have units s and cm³ s/g respectively. Multiplying by a steady **mixed** mass rate in g/s gives the mass and volume of gas at each temperature.
+
+Multiply `number` in s/g by this mass rate and divide by the exposed area for an estimated normal ionic column in cm⁻². For a line luminosity, multiply `pairs` in s/(g cm³) by the mass rate and sum against the per-electron, per-ion line power in erg cm³/s. The count uses the same populations and interpolation weights as the reaction itself. Residence uses a trapezoid in ion number per gram. This table retains no temporal ordering. It does not add an explicit layer of that mass to the wind. Long return times can make a steady inventory estimate untenable.
+
 ## When do collisions limit cooling?
 
 In a dense layer, a collision can remove an excitation before the ion emits a photon. To account for this in the return time and the fraction of heat radiated, supply [two- or three-level atoms](cold-lines.md#include-density-effects-during-evolution) and enable `capture_lines`. For an existing `Clouds` source with a `MixingParcel` law, use
