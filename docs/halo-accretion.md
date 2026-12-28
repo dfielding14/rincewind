@@ -2,6 +2,8 @@
 
 # Accrete halo gas through a starburst
 
+See [electron heat transport](electron-conduction.md) to test whether a thin layer of shocked halo gas can cool in contact with a hot wind.
+
 Choose the sonic radius $R_s$ of a cooling inflow. The circular speed, cooling law and outer boundary then determine the supply rate. When $S=R_s/R_\star\ll1$, hot gas approaches the edge of the stellar source slowly. For $S\gg1$, the gas can cool and accelerate to supersonic speeds well outside the source.
 
 Run `python examples/halo_accretion.py` to compare four winds with the same initial hydrogen atmosphere. At 0.5 Myr the dark control accretes about 99% of the supplied mass. With stellar and gas light this falls to about 89%. With mechanical injection as well it falls to about 45%. These are ratios of *integrated fluxes*. Gas arriving at the sink this early was already near the center at launch. The example uses pure hydrogen with its own cooling law.

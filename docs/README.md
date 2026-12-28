@@ -51,6 +51,7 @@ A narrow peak in density can contain both wind material and gas swept out of the
 | --- | --- |
 | How does light from stars and cooling gas change a spherical wind? | [Coupled radiation hydrodynamics](radhydro.md) |
 | What reaches the starburst when a wind encounters a cooling inflow? | [Halo accretion with radiation](halo-accretion.md) |
+| Can heat from the surrounding plasma evaporate cold halo gas? | [Saturated electron conduction](electron-conduction.md) |
 | How closely do we recover the self-ionizing winds of Sarkar et al.? | [Wind temperatures and oxygen columns](sarkar.md) |
 | How much light escapes through the sides of a confined wind? | [Gas and light in a circular lobe](radhydro-tube.md) |
 | Can a disk illuminate both wind lobes? | [Launch from a disk](radhydro-tube.md#launch-from-a-disk) |

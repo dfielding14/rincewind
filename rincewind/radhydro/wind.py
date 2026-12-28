@@ -5,12 +5,13 @@ from hashlib import sha256
 from pathlib import Path
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from .. import bands, cascade, checkpoint, cloud_registry, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B, M_H
-from . import (charge, composition, entropy_mixing, gas, grain_budget, material, matter,
+from . import (charge, composition, electrons, entropy_mixing, gas, grain_budget, material, matter,
                interface_cx, medium as components, occupied, pairing, rays)
 from .advance import Inputs, Options, State, clouds_full, integrate
 from .tables import checked
@@ -104,9 +105,16 @@ class Wind:
                  cfl=.4, change=.1, field_tol=1.e-6, comoving=False,
                  light_travel=False, max_step=np.inf, screen=None, temperature_floor=0.,
                  material_face=None, material_cells=0, focus=None, reservoir=None, pressure_sink=False,
-                 geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None):
+                 geometry=None, tube=None, tube_faces=None, medium=None, cloud_scale=None,
+                 conduction=None):
         if mode not in ("nei", "pie", "cie"):
             raise ValueError("Choose nei, pie or cie")
+        if conduction is not None:
+            if not isinstance(conduction, electrons.Spitzer):
+                raise ValueError("Set conduction to a Spitzer model or None")
+            n = len(edges)-1
+            if not conduction.left+2 <= (conduction.right or n) <= n:
+                raise ValueError("Conducting region must fit inside the radial grid")
         if plasma.binding[-1] < 0.:
             raise ValueError("Build Wind with the original atomic plasma before adding H₂")
         min_tol = 1.e-12 if mode == "nei" else 1.e-8
@@ -222,7 +230,7 @@ class Wind:
                    mesh, reservoir, setup, ejecta))
         self.options = Options(mode, self_light, cfl, change, field_tol, comoving,
                                light_travel, float(max_step), float(temperature_floor),
-                               geometry=geometry, medium=model)
+                               geometry=geometry, medium=model, conduction=conduction)
 
     @property
     def geometry(self):
@@ -289,6 +297,7 @@ class Wind:
         separate = self.inputs.reservoir is not None or g.midplane is not None
         return jax.device_put(State(
             element_out=None if self.inputs.enrichment is None else np.zeros((2, len(net.nuclei))),
+            conducted=None if self.options.conduction is None else np.zeros_like(g.edge),
             light_boundary=boundary,
             medium=extra,
             contact_radius=np.float64(radius),
@@ -355,6 +364,8 @@ class Wind:
         a per-cell flux ratio and a flag for clipping at the current state.
         Entropy mixing also gives entropy_work_rate [erg/s] received by the eddies.
         Separate currents give turbulent_power_stellar and turbulent_power_wake [erg/s].
+        Conduction adds electron_power and electron_limit [erg/s] and
+        the signed cumulative outward heat conducted across each face [erg].
         """
         net, g = self.inputs.plasma, self.grid(state)
         U = state.U
@@ -392,6 +403,14 @@ class Wind:
                                                     axial=state.medium.axial))
         variable = state.medium is not None or self.inputs.enrichment is not None
         ne, T = charge.thermal(net, rho, p, x, depleted=variable)
+        if state.conducted is not None:
+            model = self.options.conduction
+            hot = occupied.open_area(self.grid(state), g)
+            G, limit = electrons.links(hot, model, T, ne)
+            active = state.time >= model.start
+            other.update(electron_power=jnp.pad(jnp.where(active, -G*jnp.diff(T), 0.), 1),
+                         electron_limit=jnp.pad(jnp.where(active, limit, 0.), 1),
+                         conducted=state.conducted)
         nH = composition.hydrogen(self.inputs, rho, x)
         if state.medium is not None and state.medium.h2_rate is not None:
             other["nH2"] = rho*x[:, -1]*net.weight[-1]
@@ -558,6 +577,8 @@ class Wind:
                 raise ValueError("Checkpoint lacks the gas boundary budget")
             if self.inputs.enrichment is not None and "element_out" not in data:
                 raise ValueError("Checkpoint lacks the element boundary budget")
+            if self.options.conduction is not None and "conducted" not in data:
+                raise ValueError("Checkpoint lacks the electron heat budget")
             if self.geometry is not None and self.options.mode != "cie" and "light_boundary" not in data:
                 raise ValueError("Checkpoint lacks the radiation boundary budget")
             values = {k: data[k] for k in State._fields if k in data}

@@ -9,7 +9,8 @@ import jax.numpy as jnp
 
 from .. import flux_memory
 from ..physics import GAMMA
-from . import coupling, entropy_mixing, gas, interior, material, multifluid, occupied, rays, reactions, stress, tube
+from . import (coupling, electrons, entropy_mixing, gas, interior, material,
+               multifluid, occupied, rays, reactions, stress, tube)
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class Options:
     temperature_floor: float = 0.
     geometry: object | None = None
     medium: object | None = None
+    conduction: electrons.Spitzer | None = None
 
 
 class State(NamedTuple):
@@ -51,6 +53,7 @@ class State(NamedTuple):
     light_boundary: jax.Array | None = None
     medium: tuple | None = None
     element_out: jax.Array | None = None  # net export [inner, outer] by element, g
+    conducted: jax.Array | None = None    # net outward electron heat across each moving face, erg
 
 
 class Inputs(NamedTuple):
@@ -119,6 +122,15 @@ def trial(p, opt, s, dt):
     if layer is not None:
         i = len(p.mesh.hot) + 1
         layer = g.edge[i:i+len(layer)]
+    conducted = s.conducted
+    thermal_change = 0.
+    if opt.conduction is not None and opt.conduction.f > 0.:
+        h = dt - jnp.maximum(0., opt.conduction.start-s.time)
+        U, extra, heat, thermal_change, ok = jax.lax.cond(
+            h > 0., lambda: electrons.step(g, net, opt, U, ions, extra, h),
+            lambda: (U, extra, jnp.zeros_like(conducted), 0., True))
+        conducted += heat
+        good &= ok
     proxy = U if extra is None else occupied.full(g, U, extra.cold, opt.medium.displacement)
     rho, _, pressure, wind = gas.primitive_gas(g, proxy).T
     good &= jnp.all((rho > 0.) & (pressure > 0.) & (wind >= -1.e-9) & (wind <= 1+1.e-9))
@@ -167,6 +179,8 @@ def trial(p, opt, s, dt):
             good &= jnp.all((extra.axial >= 0.) & (extra.axial <= 1.))
         if extra.J.shape[1]:
             good &= jnp.all(jnp.isfinite(extra.J))
+    if conducted is not None:
+        change = jnp.maximum(change, thermal_change)
     good &= s.time+dt > s.time
     good &= (error <= opt.field_tol) & (change <= opt.change)
     good &= jnp.all(jnp.isfinite(U)) & jnp.all(jnp.isfinite(ions))
@@ -181,6 +195,7 @@ def trial(p, opt, s, dt):
         light_boundary += dt*field.light_boundary
     new = s._replace(time=s.time+dt, cap=cap, U=U, ions=ions, flux=field.flux,
                      light_boundary=light_boundary, medium=extra, element_out=element_out,
+                     conducted=conducted,
                      contact_radius=radius, layer_edges=layer,
                      source=s.source+added, out=s.out+out, boost=s.boost+boost, boundary=boundary,
                      energy=s.energy+budget, photons=s.photons+dt*field.photons,
