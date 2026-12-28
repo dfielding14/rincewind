@@ -1,4 +1,4 @@
-[Manual](README.md) · [Hydrogen emission](balmer.md) · [Fine-structure lines](line-trapping.md)
+[Manual](README.md) · [Hydrogen recombination](hydrogen-lines.md) · [Fine-structure lines](line-trapping.md)
 
 # Does an opaque cloud heat its grains with Lyα?
 
