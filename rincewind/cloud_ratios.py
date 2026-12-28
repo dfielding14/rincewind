@@ -124,6 +124,29 @@ def hot_fraction(s, clouds):
     return blends(s, clouds).hot
 
 
+def _gauss(x, mass, n):
+    """Gaussian quadrature for a discrete distribution of compositions."""
+    # Orthonormalize the polynomials 1, x, ... in the mass measure.
+    # Rescale x for narrowly spaced or very small input fractions.
+    span = np.ptp(x)
+    if span == 0.:
+        raise ValueError("Use fewer groups for identical compositions")
+    y = (x-x.min())/span
+    basis = np.empty((n, x.size))
+    v = np.sqrt(mass)
+    for k in range(n):
+        for _ in range(2):
+            v -= (basis[:k] @ v) @ basis[:k]
+        norm = np.linalg.norm(v)
+        if norm < 4.*np.finfo(float).eps:
+            raise ValueError("Too few distinct mixture compositions")
+        basis[k] = v/norm
+        v = y*basis[k]
+    # The projected multiplication operator gives nodes and weights.
+    nodes, vectors = np.linalg.eigh((basis*y) @ basis.T)
+    return x.min()+span*np.clip(nodes, 0., 1.), vectors[0]**2
+
+
 @dataclass(frozen=True)
 class MixingRatios:
     """Fractions of resident and entrained mass in each mixture.
@@ -187,6 +210,34 @@ class MixingRatios:
         """Wind and cloud weights with a leading mixture axis."""
         shape = (-1,) + (1,)*ndim
         return jnp.asarray(self.hot).reshape(shape), jnp.asarray(self.cold).reshape(shape)
+
+    def compress(self, groups, *, hot_fraction):
+        """Represent many mixtures with a few velocities at birth.
+
+        At the specified mean wind fraction, preserve mass-weighted
+        moments of the wind fraction through degree 2*groups-1. In
+        particular, two or more streams preserve the spread in speed.
+        Both donor masses remain exact at every mean wind fraction.
+        """
+        if not isinstance(groups, int) or not 1 <= groups <= len(self.hot):
+            raise ValueError("Choose a positive number of groups up to the input count")
+        if not 0. < hot_fraction < 1.:
+            raise ValueError("Use a wind mass fraction strictly between zero and one")
+        if groups == len(self.hot):
+            return self
+        if groups == 1:
+            return MixingRatios()
+        hot = hot_fraction*np.asarray(self.hot)
+        cold = (1.-hot_fraction)*np.asarray(self.cold)
+        mass = hot+cold
+        # Work with the less abundant donor to avoid subtracting its
+        # small mean fraction from one.
+        x = (hot if hot_fraction <= .5 else cold)/mass
+        nodes, weights = _gauss(x, mass, groups)
+        h, c = weights*nodes, weights*(1.-nodes)
+        if hot_fraction > .5:
+            h, c = c[::-1], h[::-1]
+        return MixingRatios(c/(1.-hot_fraction), h/hot_fraction)
 
     def parents(self, streams):
         n, rest = divmod(streams, 1+len(self.cold))

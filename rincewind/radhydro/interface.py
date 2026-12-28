@@ -109,7 +109,8 @@ def _stream(p, model, g, U, ions, extra, dt, track):
     if model.displacement and model.turbulence is not None:
         initial = occupied.intrinsic(g, U, extra.cold, True)
     new, b, received, peak, *source = stripped.transfer(
-        g, model, state, dt, track, wake_source=extra.axial is not None or model.cascade_delay)
+        g, model, state, dt, track, axial=extra.axial,
+        wake_source=extra.axial is not None or model.cascade_delay)
     if model.cascade_delay:
         extra = extra._replace(stages=bands.deposit(extra.stages, new.KL, source[0], -1))
     old_axial = extra.axial

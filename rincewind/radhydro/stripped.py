@@ -12,6 +12,7 @@ from ..clouds import Exchange, Sizes, TEMPERATURE_RTOL
 from ..physics import GAMMA
 from . import buoyancy, matter, occupied
 from .ratios import MixingRatios
+from .surface_feed import SurfaceFeed
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,8 @@ class StrippedGas:
     the stripped gas and diffuse turbulence. capture allocates a share
     of ram drag to condensation. breakup counts additional parents per
     launch mass stripped. ratios apportions newly mixed gas among
-    streams that can cool and accelerate independently.
+    streams that can cool and accelerate independently. Use surface
+    to limit their formation by the available turbulent stress.
     """
 
     dispersal: float = .3
@@ -35,6 +37,7 @@ class StrippedGas:
     capture: float = 0.
     breakup: float = 0.
     ratios: MixingRatios = MixingRatios()
+    surface: SurfaceFeed | None = None
 
     def __post_init__(self):
         if not isinstance(self.ratios, MixingRatios):
@@ -63,6 +66,13 @@ class StrippedGas:
             raise ValueError("Internal support needs CloudTurbulence")
         if self.stirring and model.turbulence is None:
             raise ValueError("Diffuse stirring needs a Cascade")
+        if self.surface is not None:
+            if not isinstance(self.surface, SurfaceFeed):
+                raise ValueError("Use SurfaceFeed for a stress-limited interface")
+            if model.turbulence is None or model.internal is None:
+                raise ValueError("SurfaceFeed needs turbulence in both phases")
+            if min(clouds.f_cool, clouds.f_mix) <= 0. or clouds.c_drag > 2. or self.capture:
+                raise ValueError("SurfaceFeed needs both donors, c_drag <= 2 and no prompt capture")
 
     def front(self, s, model, cooling):
         """Split the ram impulse between capture and drag on either stream."""
@@ -111,7 +121,7 @@ def _portion(mass, total, inventory):
     return jnp.where(tiny, mass, fraction)*jnp.where(tiny, inventory/total, inventory)
 
 
-def _rates(g, model, state, hh):
+def _rates(g, model, state, hh, *, details=False, axial=None):
     """Parent and hot feed, return to parent and escape into diffuse gas."""
     law, clouds = model.stripped, model.clouds
     U, C, KL = state.hot, state.cold, state.KL
@@ -144,9 +154,23 @@ def _rates(g, model, state, hh):
         length = cascade.cloud_length(KL, _safe(radius))
         mix = model.wake.mixing(_safe(radius), mix, k, length)
     tolerance = TEMPERATURE_RTOL if model.displacement else 0.
-    supply = jnp.where(chi[:n] > 1.+tolerance, 3.*m[:n]*mix[:n]/chi[:n], 0.)
-    strip = groups.share(clouds.f_mix*supply*jnp.sqrt(chi[:n]))
-    hot = groups.share(clouds.f_cool*supply, hot=True)
+    active = chi[:n] > 1.+tolerance
+    offer = None
+    if law.surface is None:
+        supply = jnp.where(active, 3.*m[:n]*mix[:n]/chi[:n], 0.)
+        peel = clouds.f_mix*supply*jnp.sqrt(chi[:n])
+        feed = clouds.f_cool*supply
+    else:
+        wind, sound = law.surface.support(U[:, 0], hh, KL, axial)
+        cold = (GAMMA-1.)*state.cloud_K[:n].sum(-1)/_safe(m[:n])
+        slip = U[:, 1]/U[:, 0]-v[:n]
+        offer = law.surface.offer(clouds, groups, chi[:n], sound,
+                                  slip, wind, cold, radius[:n]*mix[:n])
+        area_rho = jnp.where(active, 3.*m[:n]/(chi[:n]*_safe(radius[:n])), 0.)
+        peel = area_rho*offer.cloud
+        feed = area_rho*offer.wind
+    strip = groups.share(peel)
+    hot = groups.share(feed, hot=True)
 
     # A cooled stream can still be too fast to rejoin its parent gently.
     excess = hc[n:] + .5*(v[n:]-groups.repeat(v[:n]))**2
@@ -161,7 +185,8 @@ def _rates(g, model, state, hh):
                              groups.repeat(available))
     recover = law.recovery*close*groups.repeat(acoustic)*available
     escape = law.dispersal*(1.-close)*m[n:]*shear[n:]/jnp.sqrt(chi[n:])
-    return strip, hot, recover, escape, groups.repeat(radius[:n])
+    rates = strip, hot, recover, escape, groups.repeat(radius[:n])
+    return (rates, offer) if details else rates
 
 
 def _joined(a, b):
@@ -180,7 +205,7 @@ def _recovered(groups, left, returned):
                + groups.collect(returned[..., 0]*dv**2))
 
 
-def _stage(g, model, state, dt, track, pressure=None):
+def _stage(g, model, state, dt, track, pressure=None, axial=None):
     """One conservative forward Euler stage. All donor fluxes are extensive."""
     U, material, C, KL, K, V = state
     weights, law = model.layers, model.stripped
@@ -192,7 +217,8 @@ def _stage(g, model, state, dt, track, pressure=None):
     mechanical = g.phi + .5*v*v
     diffuse, donor = occupied.intrinsic(g, U, C, model.displacement)
     hh = GAMMA*(donor[:, 2]/M - mechanical)
-    strip, hot, back, escape, radius = _rates(diffuse, model, state, hh)
+    rates, offer = _rates(diffuse, model, state, hh, details=True, axial=axial)
+    strip, hot, back, escape, radius = rates
     # The solver retries when peak exceeds step_fraction. Keep the trial
     # states positive so even a rejected step can pass through chemistry.
     size = jnp.asarray(model.clouds.mass.masses)[:, None]
@@ -262,7 +288,8 @@ def _stage(g, model, state, dt, track, pressure=None):
     # Inelastic birth loses exactly this much resolved kinetic energy.
     # Energy stays with the new gas unless diverted to a diffuse wake.
     energy *= limit
-    stir = law.stirring*energy
+    shear = energy if offer is None else energy*groups.repeat(offer.tangential)
+    stir = law.stirring*shear
     mixed = mixed.at[..., 2].add(-stir)
     U = U.at[:, 2].add(stir.sum(0))
     # Displacement accounts for pressure work in the shrinking donor volume.
@@ -295,10 +322,10 @@ def _stage(g, model, state, dt, track, pressure=None):
     if K is not None:
         # A volume-filling donor carries its actual K into the new stream.
         # In the dilute closure the dropout already includes pressure work.
-        drive = ((law.support*energy + dropout)/GAMMA if V is None
-                 else law.support*energy + dropout/GAMMA)
+        drive = ((law.support*shear + dropout)/GAMMA if V is None
+                 else law.support*shear + dropout/GAMMA)
         if model.displacement:
-            drive = law.support*energy/GAMMA+dropout
+            drive = law.support*shear/GAMMA+dropout
         shed = lost*K[n:].sum(-1)
         K = carry_layers(K, drive)
 
@@ -351,11 +378,11 @@ def _heat(g, C, weights, kinetic=None):
     return C.at[..., 5:].set(row.reshape(C[..., 5:].shape))
 
 
-def transfer(g, model, state, dt, track=None, *, wake_source=False):
+def transfer(g, model, state, dt, track=None, *, wake_source=False, axial=None):
     """Two positive stages with a common clock and a conservative average."""
     pressure = None if state.cloud_V is None else buoyancy.pressure(g, state.hot)
-    first, a, peak = _stage(g, model, state, dt, track, pressure)
-    last, b, change = _stage(g, model, first, dt, track, pressure)
+    first, a, peak = _stage(g, model, state, dt, track, pressure, axial)
+    last, b, change = _stage(g, model, first, dt, track, pressure, axial)
     average = lambda x, y: .5*(x+y)
     new = jax.tree_util.tree_map(average, state, last)
     if new.cloud_V is not None:
@@ -370,3 +397,37 @@ def transfer(g, model, state, dt, track=None, *, wake_source=False):
         loss = b[0].dropout.sum(0)/_safe(cascade.energy(first.KL))
         result += (book.stirring.sum(0)-.5*loss*a[0].stirring.sum(0),)
     return result
+
+
+def stripped_rates(wind, state):
+    """Instantaneous flows through detached streams before timestep limits.
+
+    Each array has axes (detached stream, shell). Mass rates are in g/s.
+    Slip energy dissipated inside the new mixtures, shear energy eligible
+    for stirring and drift energy between the mixtures are rates in erg/s.
+    These exclude any losses from joining older gas in the same stream.
+    """
+    cfg, x = wind.options.medium, state.medium
+    if cfg is None or cfg.stripped is None:
+        raise ValueError("Use a wind with StrippedGas")
+    left = State(state.U, None, x.cold, x.KL, x.cloud_K, x.cloud_V)
+    groups = cfg.stripped.ratios
+    n = groups.parents(len(x.cold))
+    g = wind.grid(state)
+    region, gas = occupied.intrinsic(g, state.U, x.cold, cfg.displacement)
+    v = gas[:, 1]/gas[:, 0]
+    hh = GAMMA*(gas[:, 2]/gas[:, 0]-g.phi-.5*v**2)
+    rates, offer = _rates(region, cfg, left, hh, details=True, axial=x.axial)
+    peel, feed, back, lost, _ = rates
+    total = peel+feed
+    f = feed/_safe(total)
+    mean = groups.collect(feed)/_safe(groups.collect(total))
+    u = groups.repeat(v-cold_flow.velocity(x.cold[:n]))
+    heat = .5*(peel/_safe(total))*feed*u**2
+    drift = .5*total*((f-groups.repeat(mean))*u)**2
+    values = dict(stripped=peel, entrained=feed, returned=back, dispersed=lost,
+                  hot_fraction=f, slip_energy=heat, shear_energy=heat, drift_energy=drift)
+    if offer is not None:
+        values.update(direct=feed*groups.repeat(offer.direct/_safe(offer.wind)),
+                      shear_energy=heat*groups.repeat(offer.tangential))
+    return jax.device_get(values)
