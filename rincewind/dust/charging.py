@@ -66,7 +66,10 @@ def _focus(model, radius, T, electrons, current, flux):
         w = jnp.clip(jnp.log(a/r[hi-1])/jnp.log(r[hi]/r[hi-1]), 0., 1.)
         light = ((1.-w)*jnp.take_along_axis(light, hi-1, -1)
                  + w*jnp.take_along_axis(light, hi, -1))
-    photo = light*(4./3.)*jnp.asarray(model.density)[c.cohorts]*a
+    rho = jnp.asarray(model.density)[c.cohorts]
+    if model.area_optics is not None:
+        rho = rho[0]  # graphite density at any sampling radius
+    photo = light*(4./3.)*rho*a
     stick = -.5*jnp.expm1(-a/1.e-7)
     e = electrons[..., None]*stick
     tau = a*(K_B/(14.4e-8*EV))*T[..., None]
@@ -80,6 +83,53 @@ def _focus(model, radius, T, electrons, current, flux):
     # compensating electron current, light completely suppresses ion capture.
     empty = jnp.where(photo > 0., 0., 1.+jnp.sqrt(jnp.pi/(2.*tau)))
     return jnp.where(e > 0., enhancement, empty)
+
+
+def _focused_area(model, state, T, electrons, current, flux):
+    """Ion collision area [cm²]. Use the same enhancement at shared edges."""
+    from .area_optics import _weights
+
+    slot = model.charging.cohorts
+    n = state.number[..., slot]
+    s = state.area[..., slot]/jnp.pi
+    v = (.75/jnp.pi)*state.mass[..., slot]/jnp.asarray(model.density)[slot]
+    edge = jnp.asarray(model.edges[1:-1])
+    lo, hi = edge[:-1], edge[1:]
+    mid = jnp.sqrt(lo*hi)
+
+    # The outer bins each have one shared edge b. Match all three
+    # moments with grains there and at a second radius a. Adding grains
+    # at b leaves both a and the area of the grains at a unchanged.
+    ends = jnp.array([0, -1])
+    b = edge[ends]
+    square = s[..., ends]
+    ds = square-b*b*n[..., ends]
+    dv = v[..., ends]-b*square
+    # Here dv/ds = a²/(a+b). If all grains sit at b, ds = dv = 0.
+    dv = jnp.where(ds != 0., dv, 0.)
+    x = jnp.maximum(0., dv/jnp.where(ds != 0., ds, 1.))
+    a = .5*(x+jnp.sqrt(x*(x+4.*b)))
+    other = jnp.clip(dv/jnp.where(a != b, a-b, 1.), 0., square)
+
+    # Evaluate focusing once at each edge, each interior midpoint and
+    # the two moving radii. All graphite has the same material density.
+    radii = jnp.concatenate((jnp.broadcast_to(edge, s[..., 1:].shape),
+                             jnp.broadcast_to(mid, s[..., 1:-1].shape), a), axis=-1)
+    f = _focus(model, radii, T, electrons, current, flux)
+    central, terminal = f[..., len(edge):-2], f[..., -2:]
+    f = f[..., :len(edge)]
+    outer = (square-other)*f[..., ends]+other*terminal
+
+    # In the interior bins, interpolate a² f(a) in the same positive
+    # basis as the optical cross-sections.
+    cross = edge**2*f
+    left, right = cross[..., :-1], cross[..., 1:]
+    u, w, z = jnp.moveaxis(_weights(lo, hi, 1., mid**2, mid**3), -1, 0)
+    center = jnp.maximum(0., _ratio(mid**2*central-u*left-z*right, w))
+    weight = _weights(lo, hi, n[..., 1:-1], s[..., 1:-1], v[..., 1:-1])
+    inside = (weight*jnp.stack((left, center, right), axis=-1)).sum(-1)
+    total = jnp.concatenate((outer[..., :1], inside, outer[..., 1:]), axis=-1)
+    return jnp.pi*jnp.where(state.mass[..., slot] > 0., total, 0.)
 
 
 def impacts(model, net, ions, state, nH, T, flux):
@@ -103,6 +153,9 @@ def impacts(model, net, ions, state, nH, T, flux):
     current = (ions @ (net.electrons*jnp.sqrt(_M_E/mass)))*inverse
     speed = jnp.sqrt((8.*K_B/jnp.pi)*T/mass[c.stages[0]])
     rate = A*(speed*inverse)[..., None]
+    if model.area_optics is not None:
+        area = _focused_area(model, state, T, electrons, current, flux)
+        return rate, area*(speed*inverse)[..., None]
     focus = _focus(model, r, T, electrons, current, flux)
     return rate, rate*focus
 

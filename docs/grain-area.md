@@ -104,7 +104,9 @@ At setup, fit each single-grain optical cross-section with a linear combination 
 
 The three positive channels are absorption, half the transport scattering and the rest of the scattering. This guarantees $0\le C_{\rm tr}\le 2C_{\rm sca}$, including for backward scattering. In the expanded last bin sample the table at the two endpoint radii. The lowest interval uses constant mass opacity. This can overestimate Rayleigh scattering by very small grains. Increase `small_bins` if those grains matter.
 
-The continuity property applies to geometric area and the fitted optical areas. Nonlinear processes such as charge balance, photoelectric yields and the stopping of energetic electrons still use one effective radius $v/s$ per bin. They can change as grains join a different population. The accuracy of the [underlying optical data](dust-optics.md) and the charge, sticking and thermal prescriptions remains important.
+The [charge-dependent model](grain-charge.md) also integrates the cross-section for impacts of positive ions. At a given temperature, ion composition and light field, let $f(a)$ be the enhancement of the impact rate over its geometric value. Fit $a^2 f(a)$ at each interior bin's shared edges and geometric midpoint. Clip the middle coefficient at zero to keep the rate nonnegative. The two outer intervals each have only one shared edge. Use grains at that edge and at a second radius chosen to reproduce their count, area and mass. Adding grains at the edge leaves the second radius and its grain area unchanged. The total ion encounter rate is thus continuous across bin edges. This uses the same charge physics as the ordinary grain model. Increase the number of bins when light strongly suppresses ion capture over a narrow range of radii.
+
+Photoelectric heating and the stopping of energetic electrons still use the area-weighted radius $v/s$ in each bin. These rates can change as grains join a different population. The accuracy of the [underlying optical data](dust-optics.md) and of the charge, sticking and thermal prescriptions remains important.
 
 ## Scope and checks
 

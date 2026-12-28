@@ -31,7 +31,7 @@ Rates in s⁻¹ are per gas atom or ion and per graphite size bin. They exclude 
 
 ## How the charge distribution enters
 
-Use the area-weighted radius $a$ and projected area $A$ of each cohort. For neutral carbon the encounter rate per atom is $A\bar v_\mathrm C/V$, where $\bar v$ is the mean thermal speed and $V$ is the gas volume. A positive ion encounters a conducting sphere at the rate for neutral atoms times $J(\tau,Z)$. Here $\tau=ak_\mathrm BT/e^2$ and $Z$ is the signed charge in units of $e$. The [Draine & Sutin collision model](https://articles.adsabs.harvard.edu/pdf/1987ApJ...320..803D#page=3) includes polarization of the sphere. Even a *neutral* grain has $J(\tau,0)=1+\sqrt{\pi/(2\tau)}$ for singly charged projectiles.
+By default, use the area-weighted radius $a$ and projected area $A$ of each cohort. For neutral carbon the encounter rate per atom is $A\bar v_\mathrm C/V$, where $\bar v$ is the mean thermal speed and $V$ is the gas volume. A positive ion encounters a conducting sphere at the rate for neutral atoms times $J(\tau,Z)$. Here $\tau=ak_\mathrm BT/e^2$ and $Z$ is the signed charge in units of $e$. The [Draine & Sutin collision model](https://articles.adsabs.harvard.edu/pdf/1987ApJ...320..803D#page=3) includes polarization of the sphere. Even a *neutral* grain has $J(\tau,0)=1+\sqrt{\pi/(2\tau)}$ for singly charged projectiles.
 
 Electrons move charge down one state. Ion impacts and emission of photoelectrons move it up. Write $s_e=(1-e^{-a/(10\,\mathrm{\mathring A})})/2$ for the electron attachment probability, $F_g$ for the photon flux, and $Q_{\rm abs,g}$ and $Y_g$ for the absorption efficiency and photoelectron yield. Scale the currents by $n_e s_e\bar v_e$,
 
@@ -52,7 +52,7 @@ The C⁺ collision enhancement is $\sum_Z p_Z J(\tau,Z)$. Averaging the charge f
 
 ## Numerical transfer
 
-The setup routine tabulates the logarithm of the mean enhancement once. It integrates the Maxwellian collision rates numerically for each $\tau$ and grain charge, using 16-point Gauss–Laguerre quadrature above the Coulomb barrier. It normalizes the stationary probabilities in logarithms. The three coordinates of the interpolation table are $\ln\tau$, $\ln\alpha$ and $\ln[1+100\gamma\tau/(1+\tau)]$. The variable charge range extends to $|Z|=\lfloor40+24\tau\rfloor$. The table has 97 × 13 × 97 entries. The evolution needs one spectral integral and a trilinear interpolation for each graphite cohort.
+The setup routine tabulates the logarithm of the mean enhancement once. It integrates the Maxwellian collision rates numerically for each $\tau$ and grain charge, using 16-point Gauss–Laguerre quadrature above the Coulomb barrier. It normalizes the stationary probabilities in logarithms. The three coordinates of the interpolation table are $\ln\tau$, $\ln\alpha$ and $\ln[1+100\gamma\tau/(1+\tau)]$. The variable charge range extends to $|Z|=\lfloor40+24\tau\rfloor$. The table has 97 × 13 × 97 entries. The default evolution needs one spectral integral and a trilinear interpolation for each graphite cohort. With [`track_area=True`](grain-area.md#light-and-heat), it evaluates the same enhancement at $2K-1$ radii for $K$ graphite bins and integrates the ion impact cross-section over each population. This makes the total rate continuous as grains cross a bin edge.
 
 To see how the quadrature works, measure the projectile energy $\epsilon$ in units of $e^2/a$ and its separation $u$ in grain radii. Above the barrier $\theta$, the product of $\epsilon$ and the cross section in units of $\pi a^2$ is
 
