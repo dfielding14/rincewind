@@ -1,0 +1,71 @@
+[Growth and loss](cloud-growth.md) · [Cooling paths](parcel-cooling.md) · [Tests](../tests/test_capture_ratios.py)
+
+# Can a cloud capture gas from a very fast wind?
+
+Relative motion heats gas that mixes with the cloud. Some of it can still cool rapidly if it mixes with enough cold material. `CloudTail` can divide the incoming mass into several mixtures and can account for a normal shock in front of an unresolved cloud. Both effects are optional. The default wind with clouds still uses [Fielding & Bryan (2022)](https://doi.org/10.3847/1538-4357/ac2f41).
+
+~~~python
+from rincewind import cloud_ratios, radhydro as rh
+from rincewind.cloud_laws import CloudTail
+from rincewind.clouds import Clouds
+
+ratios = rh.MixingRatios.lognormal(sigma=1.3, groups=8)
+law = CloudTail(ratios=ratios, postshock=True, bow_shock=True, cooling_fraction=.98)
+cl = Clouds(0., 0., 1.e28, 8.e11, f_cool=1., f_mix=1., law=law)
+cfg = rh.Medium(clouds=cl, slip_heat=1., interface_light="path")
+net = rh.hydrogen([13.6, 54.4, 500.])
+wind = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=cfg)
+s = wind.initial(1., 1.e6, 5.e7, ions=[0., 1.],
+                 clouds=rh.CloudSeed(1.e-25, temperature=1.e4))
+
+local, rates = rh.cloud_rates(wind, s)
+print(rates.grow - rates.loss)                       # g/s by stream and shell
+print(cloud_ratios.hot_fraction(local, cl)[:, 0, 0]) # hot fraction in each blend
+print(law.shares(local)[:, 0, 0])                    # fraction of captured mass
+~~~
+
+Here the blends with 1.1% and 1.9% hot mass account for 56% of capture. Both shells are losing cloud mass.
+
+`local.inv_capture` gives inverse cooling times in s⁻¹. Zero means no return. With one mixture these arrays have no leading path axis. These are instantaneous rates before the solver limits donor supply and processes destruction or collisions. Use `wind.transfers(s)` for actual transfers. Supply the same law to [a dimensionless wind](cloud-growth.md) to use its piecewise power-law cooling integral.
+
+## What changes at the head?
+
+Let $v$ be the slip speed and $h_h,h_c$ the hot and cold translational enthalpies per unit mass. With `postshock=True`, the trial hot gas slows by the normal shock factor $b=1/4+3/(4\max[1,\mathcal M^2])$. Its thermal enthalpy increases to $h_2=h_h+(1-b^2)v^2/2$. This conserves hot stagnation enthalpy. Otherwise $b=1$. Separately, `bow_shock=True` changes the exposed area and pressure force. **Omit the shock adjustment if the incident state already includes the shock around the individual cloud.**
+
+Divide the arriving wind and cloud supplies into shares $w_i$ and $c_i$. Each set sums to one. Use any positive fractions, for example `rh.MixingRatios(hot=(.2,.8), cold=(.7,.3))`. For two trial donors at a common pressure, define the hot mass fraction $x_i$ and initial thermal enthalpy $h_i$ of a mixture by
+
+$$
+x_i=\frac{f_{\rm cool}w_i}{f_{\rm cool}w_i+f_{\rm mix}c_i\sqrt{h_2/h_c}},\qquad
+h_i=x_i h_2+(1-x_i)h_c+\tfrac12 x_i(1-x_i)(b v)^2.
+$$
+
+In a radiating wind `postshock=True` requires `slip_heat=1.`. For the equilibrium cooling calculation the mixed gas still carries kinetic energy $(x_i b v)^2/2$ per gram. At fixed $x_i$ the shock raises $h_i$ for supersonic slip. Capture can improve because the hotter donor gets a *smaller* fraction $x_i$. At Mach 6, with $h_h/h_c=100$ and equal weights and coefficients, the incident blend starts at $109.2 h_c$. The shocked donor gives $37.2 h_c$. This difference matters in [cloud calculations](https://arxiv.org/abs/1907.04771) that switch off losses above a specified temperature.
+
+Using $h_2/h_c$ assumes the cloud can compress without heating. Cooling times use ambient thermal pressure. Rapid compression and shock transmission into the cloud could alter both the ratio and the pressure. These are hypotheses about unresolved interfaces.
+
+## What moves and radiates?
+
+For each blend, find the [capture and stripping rates](cloud-growth.md#what-sets-the-rates) $G_i,D_i$ as if it occupied the entire surface. Then
+
+$$
+G=\sum_i w_iG_i,\qquad D=\sum_i c_i D_i.
+$$
+
+Apply the pressure force once using the total $G$. The actual transfer uses the unmodified energy and momentum of both donors. The shock adds no extra heat to the wind budget. Each stream retains one bulk velocity. [Detached gas](stripped-gas.md) can have distinct bulk velocities. `selective_capture` requires a single mixture here.
+
+In `interface_light="path"`, divide the paid prompt heat by captured mass and give each blend its own [cooling spectrum](parcel-cooling.md). For `capture_dust=True` each donor's grains follow the blends that return. All blends in one stream share its resident mass, and all streams share a single diffuse reservoir. The amount in transit is the throughput times the cooling time. Limit that amount jointly and [count sputtering](grain-passage.md) once per sampled gram.
+
+For `capture_nei>0`, the [time-dependent ion calculation](parcel-cooling.md#returning-the-cooled-ions) starts with the full heat of settling onto the cloud, including the final relative motion and any captured eddies, after subtracting internal stirring. The shock then changes the hot fraction only. This more expensive calculation reports the unsampled mass. Each path has its own charges, prompt light and erosion. The receiving cloud gets their total.
+
+## How many blends?
+
+There is no universal width. `MixingRatios.lognormal(sigma, groups)` bins the ratio $w/c$ with standard deviation `sigma` of its natural log. Weighted by cold mass the mean ratio is one. The mean log ratio is $-\sigma^2/2$ for the cold supply and $+\sigma^2/2$ for the wind. Compare one blend and several widths. Double `groups` at fixed width to check the quadrature, especially if some paths stall. Increasing the number of mixtures costs more cooling integrals but adds no advected columns.
+
+A useful diagnostic is the wind fraction $F_w=\sum w_i$ in paths with positive inverse cooling time, and the corresponding cloud fraction $F_c=\sum c_i$. Write $S$ for the capture area, $A$ for the projected head area, $v_t$ for the cloud-scale stirring speed and $\chi=\rho_c/\rho_h$. The law caps the influx speed at the diffuse sound speed $c_h$. When some paths stall and $v_t>0$, this bounds the instantaneous ratio of gross transfers by
+
+$$
+\frac{G}{D} \le \frac{S}{4 A}\frac{f_{\rm cool}c_h}{f_{\rm mix}\sqrt{\chi}\,v_t}\,
+                    \frac{F_w}{1-F_c}.
+$$
+
+A value below one requires net loss at that instant. Growth later is possible as the slip, temperature and surface evolve.

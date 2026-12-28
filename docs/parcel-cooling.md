@@ -48,6 +48,10 @@ interval of permitted cloud sizes.
 
 ## What happens inside a wind step?
 
+The equations here describe a single blend. With `CloudTail`, several
+[mixtures](cloud-mixtures.md) can share the same two donors. A normal shock
+can heat one donor before mixing.
+
 The diffuse gas and each cloud layer can evolve their own ions and dust. The unresolved parcel follows a cheaper [collisional equilibrium table](../rincewind/radhydro/capture.py). It has the elemental gas abundances of the mixture. Write $h=\gamma P/[(\gamma-1)\rho]$ for thermal enthalpy. The starting specific energy is
 
 $$

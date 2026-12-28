@@ -5,8 +5,9 @@ from math import isfinite
 
 import jax.numpy as jnp
 
-from . import cloud_cooling
+from . import cloud_cooling, cloud_ratios
 from .cloud_cooling import isobaric_time
+from .cloud_ratios import MixingRatios
 from .clouds import Exchange, RadiatingExchange, TEMPERATURE_RTOL, fb22
 from .physics import GAMMA
 
@@ -256,7 +257,9 @@ class CloudTail:
 
     Try f_cool=f_mix=1, f_turb=.1 and c_drag=.5. In a radiating wind
     set Medium(slip_heat=1.) to include shear heat in the cooling time.
-    Requires a retained mass per stream. See docs/cloud-growth.md.
+    Requires a retained mass per stream. Optional ratios divide the
+    donors among cooling paths. With postshock=True the hot donor
+    passes through an unresolved normal shock. See docs/cloud-growth.md.
     """
 
     stretch: float = 1.
@@ -264,6 +267,8 @@ class CloudTail:
     bow_shock: bool = False
     dispersal: float = 0.
     overlap: str = "none"
+    postshock: bool = False
+    ratios: MixingRatios = MixingRatios()
     retained_mass = True
     cooling_path = True
 
@@ -278,6 +283,17 @@ class CloudTail:
             raise ValueError("dispersal must be nonnegative and finite")
         if self.overlap not in ("none", "ray", "head"):
             raise ValueError("Choose 'none', 'ray' or 'head' for cloud overlap")
+        if not isinstance(self.postshock, bool):
+            raise ValueError("postshock must be True or False")
+        if isinstance(self.ratios, dict):  # A serialized law
+            object.__setattr__(self, "ratios", MixingRatios(**self.ratios))
+        if (not isinstance(self.ratios, MixingRatios)
+                or min(self.ratios.hot + self.ratios.cold) <= 0.):
+            raise ValueError("CloudTail needs positive fractions of both donors in each mixture")
+
+    @property
+    def n_paths(self):
+        return len(self.ratios.hot)
 
     @staticmethod
     def mixing_area(retained, shape, mach2=None):
@@ -320,21 +336,10 @@ class CloudTail:
         rate = self.dispersal*s.cold_sigma/(s.radius*jnp.where(head > 0., head, 1.))
         return jnp.where((spread > 0.) & (head > 0.), chance*rate, 0.)
 
-    def __call__(self, s, model, cooling):
-        head = jnp.cbrt(s.retained)
-        core = s.radius*head
-        cool = s.inv_capture
-        if cool is None:
-            # Constant molecular weight and full thermalization of the slip.
-            feed = model.f_cool+model.f_mix*jnp.sqrt(s.temperature_ratio)
-            x = model.f_cool/jnp.where(feed > 0., feed, 1.)
-            peak = s.temperature*(1.+x*(s.temperature_ratio-1.))
-            peak += .5*(GAMMA-1.)/GAMMA*x*(1.-x)*s.slip**2
-            stop = s.temperature+(1.-self.cooling_fraction)*(peak-s.temperature)
-            travel = isobaric_time(stop, peak, s.pressure, cooling)
-            cool = 1./jnp.where(travel > 0., travel, jnp.inf)
-
+    def contributions(self, s, cool):
+        """Capture speed and escape probability, weighted by each donor."""
         # v * min(Da^1/2, Da^1/4), Da = R_head / (v t_cool).
+        core = s.radius*jnp.cbrt(s.retained)
         v = s.radius*s.inv_mix
         slow = jnp.sqrt(v*core*cool)
         cs2 = GAMMA*s.pressure/s.rho
@@ -342,8 +347,39 @@ class CloudTail:
         wind = jnp.maximum(jnp.abs(s.slip), v)
         norm = wind+s.chi*core*cool
         escaped = wind/jnp.where(norm > 0., norm, 1.)
+        if self.n_paths > 1:
+            hot, cold = self.ratios.weights(s.M.ndim)
+            speed, escaped = hot*speed, cold*escaped
+        return speed, escaped
+
+    def shares(self, s):
+        """Fraction of total capture attributable to each cooling path."""
+        if s.inv_capture is None:
+            raise ValueError("Supply inv_capture to compute the share of each path")
+        speed, _ = self.contributions(s, s.inv_capture)
+        total = speed if self.n_paths == 1 else speed.sum(0)
+        return speed/jnp.where(total > 0., total, 1.)
+
+    def __call__(self, s, model, cooling):
+        cool = s.inv_capture
+        if cool is None:
+            # The blended parcel keeps bulk speed b*x*slip in the cloud frame.
+            x = cloud_ratios.hot_fraction(s, model)
+            b = cloud_ratios.speed_ratio(s, self)
+            peak = s.temperature*(1.+x*(s.temperature_ratio-1.))
+            peak += .5*(GAMMA-1.)/GAMMA*x*(1.-b*b*x)*s.slip**2
+            stop = s.temperature+(1.-self.cooling_fraction)*(peak-s.temperature)
+            travel = isobaric_time(stop, peak, s.pressure, cooling)
+            cool = 1./jnp.where(travel > 0., travel, jnp.inf)
+
+        speed, escaped = self.contributions(s, cool)
+        if self.n_paths > 1:
+            speed, escaped = speed.sum(0), escaped.sum(0)
 
         # N * 4 pi R^2 * rho. Only the surviving head intercepts pressure.
+        head = jnp.cbrt(s.retained)
+        cs2 = GAMMA*s.pressure/s.rho
+        v = s.radius*s.inv_mix
         scale = 3.*s.M/(s.chi*s.radius)
         mach2 = s.slip**2/cs2
         count = jnp.where(s.present, s.N, 0.)

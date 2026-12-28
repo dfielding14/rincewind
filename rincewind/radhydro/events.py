@@ -56,8 +56,8 @@ def _merger_work(g, B, extra, model, P, gain):
     return B, extra._replace(cold=C, cloud_K=K, KL=KL), fraction.max()
 
 
-def coupled(g, B, extra, model, cooling, fields, time, dt, heating, *, sort):
-    """Advance a population half-step and return the wind after pressure work."""
+def conditions(g, B, extra, model, cooling, fields):
+    """Build the local cloud state in a fixed diffuse wind."""
     law, weights = model.clouds, model.layers
     skin = weights if model.exchange_depth < 1. else None
     KL = None if model.turbulence is None else extra.KL
@@ -65,6 +65,23 @@ def coupled(g, B, extra, model, cooling, fields, time, dt, heating, *, sort):
     q = cloud_sources._gas(hot, diffuse.volume, g.phi, KL)
     pressure = cloud_sources._pressure(q, diffuse.volume, KL, True)
     ambient = cloud_sources._fields(fields, hot[:, 0], KL, model.wake)
+
+    def local(C, K, V, moments, time):
+        density = None if V is None else response.density(C[..., 0], V, skin)
+        if K is not None:
+            C = internal.shift(C, -GAMMA*K, weights)
+        T, _ = cloud_skin.temperatures(C, weights, law.temperature)
+        return clouds.local(q, C, law, cooling, volume=g.volume, position=g.center,
+                            time=time, confining=pressure, temperature=T,
+                            fields=ambient, skin=skin, cloud_K=K, cloud_density=density, **moments)
+
+    return local, q[:, 2] if pressure is None else pressure
+
+
+def coupled(g, B, extra, model, cooling, fields, time, dt, heating, *, sort):
+    """Advance a population half-step and return the wind after pressure work."""
+    law, weights = model.clouds, model.layers
+    local, pressure = conditions(g, B, extra, model, cooling, fields)
     row = clouds.pack_moments(extra.cold, law, extra._asdict())
     width = row.shape[-1]
     columns = [row]
@@ -89,13 +106,8 @@ def coupled(g, B, extra, model, cooling, fields, time, dt, heating, *, sort):
     def states(data, elapsed):
         C, moments = clouds.split_moments(data[..., :width], law)
         K = None if k is None else data[..., k]
-        density = None if v is None else response.density(C[..., 0], data[..., v], skin)
-        if K is not None:
-            C = internal.shift(C, -GAMMA*K, weights)
-        T, _ = cloud_skin.temperatures(C, weights, law.temperature)
-        return clouds.local(q, C, law, cooling, volume=g.volume, position=g.center,
-                            time=time+elapsed, confining=pressure, temperature=T,
-                            fields=ambient, skin=skin, cloud_K=K, cloud_density=density, **moments)
+        V = None if v is None else data[..., v]
+        return local(C, K, V, moments, time+elapsed)
 
     row, book, peak = kinetic.advance(row, dt, law, cooling, states, sort=sort, deposit=deposit)
     if law.retained_mass:
@@ -117,8 +129,7 @@ def coupled(g, B, extra, model, cooling, fields, time, dt, heating, *, sort):
                               internal_work=row[..., -1])
         loss = loss-gain
         if model.displacement:
-            P = q[:, 2] if pressure is None else pressure
-            B, extra, change = _merger_work(g, B, extra, model, P, row[..., -2])
+            B, extra, change = _merger_work(g, B, extra, model, pressure, row[..., -2])
             peak = jnp.maximum(peak, change)
     extra = medium.record(extra, splits=book.fragment, mergers=book.coagulate,
                           collision_loss=loss, projection_loss=book.projection_loss)

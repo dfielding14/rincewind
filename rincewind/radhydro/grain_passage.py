@@ -1,8 +1,9 @@
 """Thermal sputtering during isobaric capture by a cloud."""
 
+import jax
 import jax.numpy as jnp
 
-from .. import dust
+from .. import cloud_ratios, dust
 from . import capture, grain_budget, matter
 
 
@@ -68,9 +69,10 @@ def exposure(model, temperature, nH, energy, power, start, finish, *, limit=None
     return time, released, length
 
 
-def _returned(p, opt, s, available):
+def _returned(p, opt, s, available, hot_fraction=None):
     """Radius loss for the same trajectory and composition as capture.fields."""
-    _, active, first, last, energy, rate, _, _, nH = capture._mixture(p, opt, s, sputtering=True)
+    _, active, first, last, energy, rate, _, _, nH = capture._mixture(
+        p, opt, s, hot_fraction, sputtering=True)
     grid = p.medium.capture
     goal = capture.goal(opt.medium.clouds.law, first, last)
     # Stop at the capture criterion or when the paid heat runs out.
@@ -110,6 +112,28 @@ def _pairs(supplied, remaining, ratio, cycles, hot_mass):
     return sampled, jnp.minimum(ratio*sampled, remaining), fraction
 
 
+def _path_pairs(supplied, remaining, ratio, cycles, hot_mass, shares):
+    """Sample simultaneous paths from the same two finite reservoirs.
+
+    Leading axes are path and stream. The queued mass is the transfer
+    rate times the travel time. The total cycled mass in this step also
+    sets a timestep limit so we never process the same grains twice.
+    """
+    hot = jnp.where(cycles > 0., shares*supplied, 0.)
+    queued = hot/jnp.where(cycles > 0., cycles, 1.)
+
+    def bound(have, need):
+        return jnp.where(need > have, have/jnp.where(need > 0., need, 1.), 1.)
+
+    stream = bound(remaining, (queued*ratio).sum(0))
+    common = bound(hot_mass, (stream*queued).sum((0, 1)))
+    hot *= stream*common
+    demand = (ratio*hot).sum(0)
+    fraction = demand/jnp.where(remaining > 0., remaining, 1.)
+    hot *= bound(remaining, demand)
+    return hot, hot*ratio, fraction
+
+
 def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
           duration, hot_mass, slip, protected):
     """Process the surviving mixed parcel, separately by donor and layer.
@@ -119,12 +143,20 @@ def erode(p, opt, s, supplied, remaining, cost, hot, cold, after, *,
     cohort axis. The cooling path and time limit belong to the parent.
     """
     cfg = opt.medium
-    ratio = cfg.clouds.f_mix*jnp.sqrt(s.temperature_ratio)/cfg.clouds.f_cool
+    law = cfg.clouds.law
     if cfg.internal is not None and cfg.internal.capture:
         cost = cost-cfg.internal.capture_work(s, slip, 1.)
     paid = (1.-cfg.skin_heat)*cost + capture.eddy_heat(cfg, s)
-    shift = _returned(p, opt, s, paid/(1.+ratio))
-    sampled, cycled, fraction = _pairs(supplied, remaining, ratio, duration*s.inv_capture, hot_mass)
+    f = cloud_ratios.hot_fraction(s, cfg.clouds)
+    ratio = (1.-f)/f
+    cycles = duration*s.inv_capture
+    if getattr(law, "n_paths", 1) > 1:
+        sampled, cycled, fraction = _path_pairs(
+            supplied, remaining, ratio, cycles, hot_mass, law.shares(s))
+        shift = jax.lax.map(lambda x: _returned(p, opt, s, paid*x, x), f)
+    else:
+        sampled, cycled, fraction = _pairs(supplied, remaining, ratio, cycles, hot_mass)
+        shift = _returned(p, opt, s, paid*f)
     donors = supplied, remaining, hot, cold, protected
     new, passage = sputter(p, opt, donors, sampled, cycled, after, shift)
     return new, passage, fraction
@@ -134,7 +166,10 @@ def sputter(p, opt, donors, sampled, cycled, after, shift):
     """Apply the paid exposure to both donors and return neutral atoms."""
     m, net, cfg = p.medium.grains, p.plasma, opt.medium
     supplied, remaining, hot, cold, protected = donors
-    untouched = protected + (remaining-cycled)[..., None]*cold + (supplied-sampled)[..., None]*hot
+    paths = sampled.ndim > supplied.ndim
+    left = jnp.maximum(remaining-cycled.sum(0), 0.) if paths else remaining-cycled
+    kept = jnp.maximum(supplied-sampled.sum(0), 0.) if paths else supplied-sampled
+    untouched = protected + left[..., None]*cold + kept[..., None]*hot
     before = jnp.stack((sampled[..., None]*hot, cycled[..., None]*cold))
     # The last layer field holds gas enthalpy. Preserve it. Only change
     # the grain sizes and place the sputtered nuclei in neutral stages.
@@ -142,12 +177,15 @@ def sputter(p, opt, donors, sampled, cycled, after, shift):
     x, grains = matter.unpack(net, matter.layers(before, cfg.layers)[..., :-1])
     atoms, solids = dust.erode(m, net, jnp.zeros_like(x), grains, shift[..., None, :])
     resident = matter.layers(untouched, cfg.layers)[..., ni:-1]
-    new = matter.layers(after, cfg.layers).at[..., :ni].add(atoms.sum(0))
-    new = new.at[..., ni:-1].set(resident+jnp.concatenate(solids, -1).sum(0))
+    pool = (0, 1) if paths else 0
+    new = matter.layers(after, cfg.layers).at[..., :ni].add(atoms.sum(pool))
+    new = new.at[..., ni:-1].set(resident+jnp.concatenate(solids, -1).sum(pool))
     axes = tuple(range(1, grains.mass.ndim-1))
     exposed = grain_budget._materials(p, grains.mass.sum(axes))
     loss = grain_budget._materials(p, grains.mass-solids.mass)
     loss = jnp.maximum(loss, 0.).sum(axes)
     changed = (sampled > 0.) & jnp.any(shift > 0., -1)
+    if paths:
+        changed = changed.any(0)
     new = jnp.where(changed[..., None], new.reshape(after.shape), after)
     return new, jnp.stack((exposed, loss))

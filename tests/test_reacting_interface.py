@@ -72,6 +72,14 @@ class ReactingInterface(unittest.TestCase):
         assert_allclose(path.time, [.75*h**2/(5.*P*net.nuclei[0]**2*L), 0.], rtol=3.e-4)
 
     def test_surviving_skin_and_dust_conserve_elements_and_energy(self):
+        self.check_inventory(CloudTail(cooling_fraction=.98))
+
+    def test_postshock_mixtures_share_ions_and_grains(self):
+        from rincewind.cloud_ratios import MixingRatios
+        self.check_inventory(CloudTail(cooling_fraction=.98, postshock=True,
+                                       ratios=MixingRatios.lognormal(1.3, 4)))
+
+    def check_inventory(self, law):
         net = plasma()
         net = net._replace(alpha=net.alpha.copy())
         x = (net.electrons == 0.).astype(float)
@@ -81,7 +89,7 @@ class ReactingInterface(unittest.TestCase):
         net.power[:] = 1.e-22
         net.bands[..., 0] = .3*net.power/net.photon[0]
         sizes = Sizes([1.e28, 1.e30], [.5, .5])
-        clouds = Clouds(0., 0., sizes, 8.e11, law=CloudTail(cooling_fraction=.98))
+        clouds = Clouds(0., 0., sizes, 8.e11, law=law)
         model = Medium(clouds=clouds, cloud_ions=tuple(x), dust=dust.mixture(net, sizes=4),
                        ambient_dust=.3, layers=2, exchange_depth=.25, capture_dust=True,
                        internal=CloudTurbulence(1.e5, capture=1.), turbulence=Cascade(),
