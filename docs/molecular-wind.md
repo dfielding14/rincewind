@@ -53,6 +53,10 @@ ionization fronts.
 
 ## Specify the launch and read the result
 
+See [cloud fronts](cloud-fronts.md) for a choice of initial layers
+and a way to refine them while the wind evolves. For the transport
+of molecules among existing layers, see [cloud mixing](cloud-interior.md).
+
 `Molecular(fraction=f)` pairs a fraction $f$ of **all** H nuclei
 in new clouds and in `CloudSeed`. It subtracts $f$ from H I in
 `cloud_ions`, which still uses the original atomic table. Hot injection
