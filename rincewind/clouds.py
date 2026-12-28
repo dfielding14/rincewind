@@ -556,7 +556,7 @@ def local(q, C, model, cooling, *, volume=None, position=None, time=None,
     for key, value in supplied.items():
         mask = active
         groups = getattr(model.law, "n_paths", 1)
-        if key == "inv_capture" and groups > 1:
+        if key in ("inv_capture", "capture_limit", "layer_drive") and groups > 1:
             mask = jnp.broadcast_to(active, (groups, *M.shape))
         checked[key] = _checked(jnp.broadcast_to(value, mask.shape), mask)
     s = s._replace(**checked)

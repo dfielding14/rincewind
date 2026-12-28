@@ -135,7 +135,7 @@ The [startup calculation](forming-layer.md) and its delivery bound apply to
 this pressure law too. The layer keeps its initial mass. Its light and
 wind delivery take different times to reach the steady values.
 
-Both `ShearDrive` and `EntropyDrive` use a single `CloudTail(thin_front=1.)`
+Both `ShearDrive` and `EntropyDrive` use `CloudTail(thin_front=1.)`
 with pressure support in the wind and the clouds. `layer_support` specifies
 how much of the available variance to assign. For `EntropyDrive` with
 `postshock=True, shock_pressure=True` the shock Mach number uses thermal
@@ -145,6 +145,11 @@ gas receives the full decrease in directed kinetic energy as thermal
 enthalpy. This conserves the normal momentum flux of the upstream model.
 With `shock_pressure=False` the cooling layer returns to the ambient
 thermal pressure without modeling the relaxation behind the shock.
+
+By default a single pressure applies to the entire surface. With
+`EntropyDrive` and `postshock=True`, set `annuli=5` to separate
+the [shocked face from the sides and wake](windward-cloud.md).
+Inspect each surface separately with `rh.driven_layer(..., path=i)`.
 
 ### Approximations in the wind solver
 
@@ -181,8 +186,10 @@ As in [the shear model](shear-drive.md), require
 $(4+f)(1-f)(j\Theta_c/(fP))^2\le S_c$. Repeat this test using
 the density and velocity variance of the participating cloud gas
 before compression. In a layered cloud with surface exchange, use
-the variance in the outermost layer. Limit thickness using the
-estimated front time. Set `correlation=.15`, `width=.5` and `ram=.03`
+the variance in the outermost layer. Use a separate
+[upper bound on the depth](layer-depth.md) for all steady solutions
+on the estimated cooling table. Check `depth_bound` using an
+independent, finer table. Set `correlation=.15`, `width=.5` and `ram=.03`
 to recover the defaults. The last constraint bounds $j^2
 |\Theta-\Theta_h|/P^2$ using $d\Theta/db\le 2/5$ even if shear heats
 the layer above the incident enthalpy.
@@ -238,6 +245,12 @@ $\langle(v_n-\bar v_n)h\rangle\le(v_{\max}-\bar v_n)\bar h$.
 For example, $r=3$ requires enthalpies at least ten times the mean.
 A narrow, nearly isothermal population cannot carry this heat.
 Count any contribution from relative motion of resolved streams only once.
+
+`surface_rms` uses the supported pressure of the layer and enthalpies
+including binding. `face_rms` makes the same test in the outer cloud
+before compression. It excludes binding because ions keep that energy
+in the wind solver. A large difference can signal a need to model
+how long the compressed cloud stays hot and dense.
 
 There is no universal calibration. Local dissipation is nonnegative
 along the stated isobar. The entering gas, circulating cloud material

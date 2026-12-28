@@ -61,6 +61,11 @@ Both density options fix the supply **before** the optional shock. Each patch st
 
 ## What if the wind hits the cloud at an angle?
 
+For a pressure-supported cooling layer using `EntropyDrive`, see
+[the shocked face and the wake](windward-cloud.md). It uses different
+areas for the head and tail and limits the mass intercepted by the head.
+The following rules describe the ordinary parcel model.
+
 A round head intercepts a range of normal velocities even in a uniform wind. To use geometry to set the spread of mixtures, replace the law in the example with
 
 ~~~python

@@ -257,8 +257,11 @@ class Medium:
         if self.shear_drive is not None:
             if not isinstance(self.shear_drive, (ShearDrive, EntropyDrive)) or not self.layer_support:
                 raise ValueError("Choose ShearDrive or EntropyDrive and enable layer_support")
-            if not isinstance(law, CloudTail) or law.thin_front != 1. or law.n_paths != 1:
-                raise ValueError("shear_drive needs a single CloudTail path with thin_front=1")
+            if not isinstance(law, CloudTail) or law.thin_front != 1.:
+                raise ValueError("shear_drive needs a single CloudTail law with thin_front=1")
+            split = isinstance(self.shear_drive, EntropyDrive) and law.annuli > 1
+            if law.n_paths > 1 and not split:
+                raise ValueError("Use a single CloudTail path or EntropyDrive with several annuli")
             if self.stripped is not None or self.internal.capture or self.capture_eddy_heat:
                 raise ValueError("shear_drive excludes stripping streams and other capture heating")
         if isinstance(law, CloudTail) and law.stretch and law.dispersal and self.internal is None:

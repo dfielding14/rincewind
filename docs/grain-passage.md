@@ -32,7 +32,7 @@ $$
 
 Both temperatures in this ratio are thermal. Zero hot feed gives no erosion by capture. In `MixingParcel` the two feed rates determine this ratio. In `CloudTail`, the head loses material and the tail also collects it. **Applying the clock's trial composition to all the collected gas is an extra assumption.** The supply of resident gas from the head alone can be much lower.
 
-With a [shocked wind or several blends](cloud-mixtures.md), use $r_i=(1-x_i)/x_i$ for hot fraction $x_i$ in each returning blend. Its share of the captured wind, cooling time and radius decrement can all differ from those of the other blends.
+With a [shocked wind or several blends](cloud-mixtures.md), use $r_i=(1-x_i)/x_i$ for hot fraction $x_i$ in each returning blend. The [choice of `donor_ratio`](cloud-mixtures.md#what-if-the-cloud-is-supported-by-turbulence) can change grain survival through this ratio. Its share of the captured wind, cooling time and radius decrement can all differ from those of the other blends.
 
 For a single blend the operator samples grains in $G'$ and $r G'$. Each sampled mass flux times its cooling time gives the mass in transit. Sum the resident mass in transit over all blends and limit it to the surviving resident mass available in each stream. Sum the hot mass in transit over all blends and streams and limit it to the diffuse mass in that cell. If necessary, reduce both donor samples by the same factor, first per stream and then across the cell. Material outside these bounds transfers normally with no extra erosion.
 
