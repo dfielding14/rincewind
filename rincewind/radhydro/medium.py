@@ -33,6 +33,8 @@ class Medium:
     fraction. Integer counts then subdivide the remaining mass inside it.
     skin_heat directs a fraction of the condensing donor's excess enthalpy
     and dissipated slip energy into this layer's implicit energy equation.
+    On a thin cooling front, layer_support sets the fraction of common
+    turbulent pressure used to connect the wind and cloud densities.
     capture_lines includes collisional de-excitation on the optically thin
     isobaric path of mixed gas. It requires a fine-structure line table.
     capture_dust erodes solids in both donors of parcels that cool and
@@ -93,6 +95,7 @@ class Medium:
     exchange_depth: float = 1.  # participating fraction of cloud mass
     source_fraction: float = 0.   # implicit injection heat if > 0
     skin_heat: float = 0.
+    layer_support: float = field(default=0., kw_only=True)
     internal: CloudTurbulence | None = None
     stripped: StrippedGas | None = None
     line_width: float | None = None
@@ -175,8 +178,6 @@ class Medium:
             raise ValueError("Surface exchange requires clouds")
         if not 0. <= self.skin_heat <= 1.:
             raise ValueError("Choose skin_heat in [0, 1]")
-        if self.skin_heat and (not skin or not self.implicit):
-            raise ValueError("skin_heat requires implicit surface exchange")
         if isinstance(weights, (int, np.integer)):
             if weights < 1:
                 raise ValueError("Choose at least one cloud layer")
@@ -226,6 +227,13 @@ class Medium:
         if not 0. <= self.cloud_trace < 1.:
             raise ValueError("Choose a trace threshold below the diffuse shell mass")
         law = None if self.clouds is None else self.clouds.law
+        thin = getattr(law, "thin_front", None) is not None
+        if self.skin_heat and (not self.implicit or not (skin or thin and len(weights) == 1)):
+            raise ValueError("skin_heat requires implicit surface exchange or a single-layer thin front")
+        if not 0. <= self.layer_support <= 1.:
+            raise ValueError("Choose layer_support in [0, 1]")
+        if self.layer_support and (not thin or self.internal is None or self.turbulence is None):
+            raise ValueError("layer_support needs a thin front and turbulence in both phases")
         if isinstance(law, CloudTail) and law.stretch and law.dispersal and self.internal is None:
             raise ValueError("CloudTail dispersal requires internal cloud turbulence")
         if isinstance(law, CloudTail) and law.postshock and self.slip_heat != 1.:
@@ -239,7 +247,9 @@ class Medium:
             raise ValueError("interface_light='path' requires CloudTail or a MixingParcel cooling path")
         if self.capture_lines and not capture.enabled(law):
             raise ValueError("capture_lines requires a cloud cooling path")
-        if getattr(law, "thin_front", None) is not None:
+        if thin:
+            if self.skin_heat == 1.:
+                raise ValueError("A thin front must radiate some of the incident heat")
             if self.slip_heat != 1. or self.interface_light not in ("path", False):
                 raise ValueError("A thin front requires slip_heat=1 and interface_light='path' or False")
             if self.capture_nei or self.capture_dust or self.selective_capture or self.molecular:

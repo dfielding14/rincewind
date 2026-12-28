@@ -237,6 +237,26 @@ def eddy_heat(model, s):
     return .5*model.capture_eddy_heat*work*s.sigma**2
 
 
+def front_theta(model, s, blend, theta):
+    """Patch thermal pressure divided by density along a supported front.
+
+    Try a common 1D velocity variance u² at both edges, such that
+    P_c + rho_c u² = P_h + rho_h u². Limit it to the motions present
+    in both donors. The same specific turbulent enthalpy is then
+    present on both sides and cancels in the heat flux.
+    """
+    if not model.layer_support:
+        return theta
+    pressure = blend.pressure
+    hot = s.pressure/s.rho + .5*(1.-blend.speed_ratio**2)*s.slip**2/CP
+    contrast = s.cold_pressure/s.temperature - pressure/hot
+    match = (pressure-s.cold_pressure)/jnp.where(contrast > 0., contrast, 1.)
+    available = jnp.minimum(s.cold_sigma**2, (s.confining-s.pressure)/s.rho)
+    u2 = jnp.where(contrast > 0., jnp.maximum(0., jnp.minimum(match, available)), 0.)
+    u2 *= model.layer_support
+    return (theta+u2[..., None])/(1.+(u2/hot)[..., None])
+
+
 def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceiling=False):
     """Energy, cooling power and abundances along the mixed donor's path.
 
@@ -279,6 +299,7 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceil
     energy = CP*theta
     if opt.mode == "nei":
         energy += sum_elements(grid.binding)
+    theta = front_theta(model, s, blend, theta)
     electrons = sum_elements(grid.electrons)
     # H and He share one multiplier per gram. Neutral excitation counts
     # both the target atom and its H or He collision partner.
@@ -341,9 +362,9 @@ def _front(p, opt, s, blend, path_data):
     if p.curve is not None:
         active &= jnp.log10(T) >= p.curve[0][0]-1.e-12
     theta = thermal(p.medium.capture, opt.mode, h, z)
-    rho = blend.pressure[..., None]/theta
+    rho = blend.pressure[..., None]/front_theta(opt.medium, s, blend, theta)
     return cooling_front.tabulated(h, rho, loss*rho**2, cold, jnp.where(active, hot, cold),
-                                   slip, opt.medium.clouds.law.thin_front)
+                                   slip, opt.medium.clouds.law.thin_front, opt.medium.skin_heat)
 
 
 def fields(p, opt, s, *, hot_fraction=None):

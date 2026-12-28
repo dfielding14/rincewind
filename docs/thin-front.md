@@ -41,9 +41,33 @@ The wind calculation uses $\tau_*$ in the [growth and escape rates](cloud-growth
 
 At $p=1$ the dynamic coefficient $\rho D$ is constant. Try $p=0.5$ for an eddy length independent of temperature and a speed proportional to the isobaric sound speed. The [integrator](../rincewind/cooling_front.py) accepts $0\le p\le 2$. It integrates a piecewise power law exactly in code units. With atomic data it interpolates density and weighted loss linearly in $h$ and photon yield per erg linearly in $I$. A knot with zero loss receives no light. A gap with zero loss has constant $I$. Uptake stops if the energy interval is empty, outside the supported range or has zero integrated loss.
 
+## Let the cloud absorb heat
+
+In a radiating wind try `skin_heat=.03, implicit=True`. Use a single cloud layer or select a [surface layer](cloud-skin.md) with `exchange_depth`. If a fraction $b$ of the incident flux passes through the cold boundary, $F_c=b F_h$. Subtract $F_c^2$ before equating the flux integral to the cooling. The new time and fraction of radiated energy below $h$ are
+
+$$
+\tau_*(b)=(1-b^2)\tau_*(0),\qquad
+\frac{Q(<h)}{Q}=\frac{\sqrt{b^2+(1-b^2)I(h)/I(h_h)}-b}{1-b}.
+$$
+
+Choose $0\le b<1$. The rate calculation treats the full incident energy as available. In the energy update the surviving cloud gets a fraction $b$ of the thermal and slip energy left after stirring. This amount is withheld from the interface light. Check `wind.transfers(state)["skin_heat"]`. Stored ionization energy travels with the transferred ions. Absorption of photons by clouds is a separate source of heat.
+
+## Can turbulence support the cooling gas?
+
+The default is constant thermal pressure. A cloud supported by random motions can have a much lower gas density than this assumption predicts. With both `turbulence` and `internal` turned on, try `layer_support=1.` in `Medium`. The trial pressure along the front is $P+\rho u^2$ with the same one-dimensional velocity variance $u^2$ throughout. To match both donors we would need
+
+$$
+u^2=\frac{P_h-P_c}{\rho_c-\rho_h},\qquad
+\rho(T)=\frac{P_h+\rho_h u^2}{\theta(T)+u^2}.
+$$
+
+Here $\theta$ is the thermal pressure per unit density at equilibrium. Use the thermal cloud surface and the wind after any assumed shock on this patch. Set $u^2$ to zero if the contrast or pressure difference is nonpositive. Cap it at the smaller of the available cloud and wind variances, then multiply by `layer_support`, a number between zero and one. This changes the density used for collisional quenching and volumetric cooling. The contribution to specific enthalpy from common motions cancels between the two boundaries.
+
+The caps use the mean cloud motions and total diffuse turbulent pressure. Only eddies small enough to span the cooling zone should enter, so using the maximum everywhere may overestimate the support. Smaller values bracket that uncertainty. This approximation supplies no additional energy or momentum. The caps, different ion fractions and composition can all prevent a density match. Check the endpoints of the full profile.
+
 ## Check the approximation
 
-- In a radiating wind the incident enthalpy includes stored ionization energy in time-dependent mode, any energy lost from the slip in a [bow shock](cloud-mixtures.md), and any `capture_eddy_heat`. Evaluate $\rho_h$ at that enthalpy and the pressure of the patch. The path uses the mixture's gas-phase elemental abundances at both boundaries. The cloud boundary uses its kinetic temperature. Each encounter has its own pressure, composition and uptake.
+- In a radiating wind the incident enthalpy includes stored ionization energy in time-dependent mode, any energy lost from the slip in a [bow shock](cloud-mixtures.md), and any `capture_eddy_heat`. In the integral, evaluate the wind density at that enthalpy and the adopted pressure. The path uses the mixture's gas-phase elemental abundances at both boundaries. The cloud boundary uses its kinetic temperature. Each encounter has its own pressure, composition and uptake.
 - This model assumes collisional ionization equilibrium along the interface. The rest of the wind and the dust can evolve with nonequilibrium charges and radiation. Keep `capture_dust`, `capture_nei`, `selective_capture` and `molecular` off. The surface model has no clock for the transit of an individual ion or grain. Take `cooling_fraction=1.` and `slip_heat=1.`.
 - Compare `1/s.inv_capture` with `layer.time` from [`rh.shear_layers`](shear-layers.md) using the same mixture and exponent. For this comparison set `capture_eddy_heat=0.`. An extended cooling minimum can force a slower front. A reversal of the temperature gradient can let some gas radiate **above** the wind temperature, which this approximation misses.
 - Check how much wind material, cloud material and volume a steady layer needs. Use [`rh.shear_limits`](layer-limits.md) with `composition=None` to screen a cell without solving for the full profile. Also compare `rh.capture_times`, which always evaluates a *parcel*. A large predicted uptake by either model does not show that the wind can sustain it.

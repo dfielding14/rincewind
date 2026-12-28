@@ -1,6 +1,7 @@
 """A conducting front can cross a cooling gap without radiating there."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 import unittest
 
 import jax
@@ -8,6 +9,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from rincewind import clouds, cooling_front, radhydro as rh
+from rincewind.cascade import Cascade
 from rincewind.cloud_laws import CloudTail
 from rincewind.physics import Cooling
 from rincewind.radhydro import capture
@@ -40,6 +42,27 @@ class ThinFront(unittest.TestCase):
             r, w = cooling_front.tabulated(h, 1., power, 1., hot, 0.)
             self.assertEqual(r, 0.)
             assert_allclose(w, 0.)
+
+    def test_some_heat_passes_through_the_front(self):
+        h = np.arange(1., 6.)
+        for b in (.03, .4, 1.-1.e-10):
+            rate, w = cooling_front.tabulated(h, 2., 7., 1.1, 3.8, 1., to_cloud=b)
+            assert_allclose(rate*(1.-b)*(1.+b), 7.*2.7/3.2**2)
+            assert_allclose(w.sum(), 1.)
+            assert_allclose(w @ h, 1.1 + 2.7*(1.+2.*b)/(3.*(1.+b)))
+
+    def test_common_stress_requires_both_donors(self):
+        model = SimpleNamespace(layer_support=1.)
+        s = SimpleNamespace(pressure=4., rho=1., slip=0., confining=6.,
+                            cold_pressure=2., temperature=2./3., cold_sigma=1.)
+        blend = SimpleNamespace(pressure=4., speed_ratio=1.)
+        thermal = np.array([s.temperature, 2., 4.])
+        density = 4./capture.front_theta(model, s, blend, thermal)
+        assert_allclose(density, [3., 5./3., 1.])
+        s.cold_sigma = 0.
+        assert_allclose(capture.front_theta(model, s, blend, thermal), thermal)
+        s.cold_sigma, s.confining = 2., 4.
+        assert_allclose(capture.front_theta(model, s, blend, thermal), thermal)
 
     def test_cooling_in_the_cloud_law(self):
         q = np.array([[1., 2., 9., 0.]])
@@ -94,3 +117,21 @@ class ThinFront(unittest.TestCase):
             assert_allclose(light.sum(), 1.)
         self.assertLess(error[-1], .002)
         self.assertLess(error[-1], error[0]/10.)
+
+    def test_heat_reaches_an_unlayered_cloud(self):
+        cl = clouds.Clouds(0., 0., 1.e28, 8.e11, law=CloudTail(thin_front=1.))
+        cfg = rh.Medium(clouds=cl, slip_heat=1., implicit=True, interface_light="path",
+                        skin_heat=.03, layer_support=1., internal=rh.CloudTurbulence(1.e6),
+                        turbulence=Cascade(.1, 1.e17))
+        net = rh.hydrogen([13.6, 54.4, 500.])
+        w = rh.Wind([0., 1.e18, 2.e18], 1.e18, net, medium=cfg)
+        start = w.initial(1., 1.e6, 1.e7, ions=[0., 1.], clouds=rh.CloudSeed(1.e-25))
+        end = w.advance(start, 1.e9)
+        self.assertGreater(w.transfers(end)["skin_heat"], 0.)
+        assert_allclose(w.residuals(end)["energy"]/end.initial[2], 0., atol=1.e-12)
+        s, _ = rh.cloud_rates(w, end)
+        layer, = rh.shear_layers(w, end, 0, composition=None, to_cloud=.03)
+        assert_allclose(layer.thin_time * s.inv_capture[0, 0], 1.)
+        for options in (dict(skin_heat=1.), dict(internal=None), dict(layer_support=-.2)):
+            with self.assertRaises(ValueError):
+                replace(cfg, **options)
