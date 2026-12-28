@@ -110,3 +110,127 @@ $$
 The first keeps the required shear correlation below $C$ for equal diagonal variances. Omit it for zero slip. The second ensures the wind fraction can carry its turbulent mass current since $(1-z)/z=r(1-Y)/(1+rY)$. The third keeps $D/\sqrt S$ below the full depth $\delta$. It uses $D=2\delta j(1-Y)^2/\rho$ and $\max Y(1-Y)^4=256/3125$. One may replace $\Theta_c$ by $S_c+2h_c/5$ in these limits.
 
 These tests leave the geometric depth, shared gas inventory and age to be checked. In an evolving layer the local velocity and composition gradients determine the required stresses. The wind can enter a slowly moving surface well before the incoming speed and temperature occur inside it. At such a feed the unresolved slowdown releases additional kinetic energy and can do pressure work. It must be included in the energy and momentum budgets.
+
+## Use in a wind
+
+In the [two-surface experiment](shear-drive.md#check-two-cloud-surfaces)
+change one line to `shear_drive=rh.EntropyDrive()`. Compare the estimates
+with the resolved profiles from `rh.driven_layer`.
+
+| Cloud temperature | Turbulent heat fraction | Depth / head radius | Fraction of cloud required | Time to supply the wind material |
+|---:|---:|---:|---:|---:|
+| 10,000 K | 1.05% | 0.062 | 0.104 | 251,000 yr |
+| 15,000 K | 1.04% | 0.068 | 0.009 | 7,630 yr |
+
+The allowed capture rate falls. The small turbulent share still costs energy.
+Random pressure becomes especially important as the gas cools.
+Check `p.checks["correlation"]` and `p.checks["ram"]` for the momentum
+fluxes. The latter measures the fractional pressure error from neglecting
+normal acceleration. `share_error` compares the estimate in the wind with
+the independent calculation of $\lambda$.
+
+Use `rh.driven_limits` to set a lower bound on what **any** steady solution
+would require, then compare the full profiles with `rh.forming_layer`.
+The [startup calculation](forming-layer.md) and its delivery bound apply to
+this pressure law too. The layer keeps its initial mass. Its light and
+wind delivery take different times to reach the steady values.
+
+Both `ShearDrive` and `EntropyDrive` use a single `CloudTail(thin_front=1.)`
+with pressure support in the wind and the clouds. `layer_support` specifies
+how much of the available variance to assign. For `EntropyDrive` with
+`postshock=True, shock_pressure=True` the shock Mach number uses thermal
+plus assigned random stress. The compression ratio is that of a monatomic
+gas. The assigned velocity variance is unchanged across the shock, so the
+gas receives the full decrease in directed kinetic energy as thermal
+enthalpy. This conserves the normal momentum flux of the upstream model.
+With `shock_pressure=False` the cooling layer returns to the ambient
+thermal pressure without modeling the relaxation behind the shock.
+
+### Approximations in the wind solver
+
+To estimate the pressure curve for all the clouds in one pass, write
+$Z=(\Theta/\Theta_h)^{2/3}$. The first law above gives
+$$
+d[(S-\lambda\Theta)Z]=\tfrac23\lambda Z\,dI .
+$$
+Given a trial curve, integrate $Z\,dI$ along the temperature grid.
+Obtain $\lambda$ by matching $S_h$, then update $S$ with a Newton step
+at each knot. Check sensitivity to `EntropyDrive(iterations=6)` and
+resolution of the cooling table. The default is three passes. In
+particular, check the density in rapidly ionizing gas. The wind uses
+the [thin front estimate](thin-front.md) on this grid for the time and
+spectrum. It also checks that the estimated cooling is strong enough
+to overcome shear heating near the surface.
+
+The momentum limit uses a **lower bound** independent of the iterative
+solution. Integrate the last equation from the cloud to the wind.
+Since $I$ is nondecreasing and $Z_c\le Z\le 1$ between the edges,
+$$
+L=\frac{S_h-S_c Z_c}{\Theta_h-\Theta_c Z_c+(2/3)\Delta I}
+\le \lambda \le
+\frac{S_h-S_c Z_c}{\Theta_h-\Theta_c Z_c+(2/3)Z_c\Delta I}.
+$$
+Use $p_*=\min(p_c,L)$ in the three transport tests above. Reject an
+unsupported thermal path or one where the upper bound on
+$\lambda$ reaches $3/5+2p_c/5$. Require positive support in both
+phases. The upper bound can reject a regular solution if binding
+energy changes rapidly. The independent surface solver can test this.
+
+Also limit the current of resident gas returning from the cloud.
+As in [the shear model](shear-drive.md), require
+$(4+f)(1-f)(j\Theta_c/(fP))^2\le S_c$. Limit thickness using the
+estimated front time. Set `correlation=.15`, `width=.5` and `ram=.03`
+to recover the defaults. The last constraint bounds $j^2
+|\Theta-\Theta_h|/P^2$ using $d\Theta/db\le 2/5$ even if shear heats
+the layer above the incident enthalpy.
+
+### Where does the energy go?
+
+The energy actually lost by the wind sets the budget. Preserve up to
+$5 S_c/2$ of random enthalpy per newly captured gram. Add the rest of
+the assigned eddy energy to the released gas enthalpy and recoil.
+The cloud receives `skin_heat` of this sum. Send a fraction $\lambda$
+to its internal motions, limited by the available recoil and eddy
+energy. Send the rest to the outer layer as heat. Charge states keep
+their binding energy during capture. Charge populations in the wind
+can evolve even though this surface spectrum assumes equilibrium.
+
+Unused eddy power leaves promptly with the rest of the interface light.
+Dissolving remnants cannot retain heat. Use `wind.transfers(state)`
+to compare `skin_heat`, `internal_capture`, `mixing_loss` and
+`dropout`. The latter is the kinetic energy removed from diffuse
+eddies. It is already accounted for in the other transfers.
+Wind carried by the cloud transports random enthalpy, including
+pressure work. Follow that energy through the same layers as the
+captured ions. An enthalpy of $5S_c/2$ raises the kinetic inventory
+by $3S_c/2$ per gram. The additional stirring acts on existing gas.
+
+In a resolved profile, `hot_density_ratio` and `cold_density_ratio`
+compare the modeled densities with the incoming wind after any
+shock and the actual surface of the cloud. The estimated available
+energy divided by the local release without exchanging binding
+energy is `energy_ratio`. Large deviations from unity can signal
+an ionization or pressure adjustment at an edge.
+
+`surface_rms` is another important check. In a steady layer the
+inward flux of gas heat at the surface is $j(1-\lambda)\beta A$,
+where $\beta$ is `skin_heat`. Suppose moving parcels alone supply
+this heat. Divide by $\rho_c\sqrt{S_c}\,h_c$ to obtain
+$r=\operatorname{Cov}(v_n,h)/(\sigma_n\bar h)$. The covariance
+and mean use mass weights. Cauchy–Schwarz requires $\sigma_h/\bar h
+\ge r$. For $h\ge0$, there must be parcels with $h\ge(1+r^2)\bar h$
+and parcels with inward velocity at least $r\,\sigma_n$ above the mean.
+This follows from $\langle h^2\rangle\le h_{\max}\bar h$ and
+$\langle(v_n-\bar v_n)h\rangle\le(v_{\max}-\bar v_n)\bar h$.
+For example, $r=3$ requires enthalpies at least ten times the mean.
+A narrow, nearly isothermal population cannot carry this heat.
+Count any contribution from relative motion of resolved streams only once.
+
+There is no universal calibration. Local dissipation is nonnegative
+along the stated isobar. The entering gas, circulating cloud material
+and equilibrium mixture can have different charge states. This model
+does not guarantee that every element can carry its required flux.
+Use the [ion tests](layer-reactions.md) or let
+[stripped material](stripped-gas.md) keep its chemistry as it travels.
+
+[Wind implementation](../rincewind/radhydro/entropy_drive.py) · [Working examples and conservation tests](../tests/test_entropy_drive.py)

@@ -149,6 +149,23 @@ def retained(K, mass, grow, loss, skin):
     return k*(mass+grow-loss)[..., None]*jnp.asarray(skin)
 
 
+def carried(energy, mass, grow, loss, skin):
+    """Keep the random enthalpy in the part of the inflow that survives.
+
+    Give the incident enthalpy per layer for uniform deposition.
+    With skin exchange, follow the same inward sweep as the ions.
+    """
+    end = jnp.maximum(0., mass+(grow-loss))[..., None]
+    incoming = jnp.where(grow > 0., grow, 1.)[..., None]
+    if skin is None:
+        _, _, new = cloud_skin._weights(mass, grow-loss, grow, loss)
+        return energy*jnp.clip(end*new/incoming, 0., 1.)
+    zero = jnp.zeros_like(energy[..., None])
+    _, _, *path = cloud_skin._outward(skin, mass, zero, grow, loss)
+    _, fresh = cloud_skin._inward(jnp.ones_like(zero[..., 0, :]), *path)
+    return energy*(end*fresh[..., 0]/incoming)
+
+
 def shed(K, mass, grow, loss, skin):
     """Kinetic energy exported by stripping at a trial exchange fraction."""
     if skin is None:

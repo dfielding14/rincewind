@@ -35,14 +35,23 @@ def _shock(s, law):
     """Downstream speed fraction and pressure used for cooling."""
     if not getattr(law, "postshock", False):
         return 1., s.pressure
-    mach2 = s.slip**2/(GAMMA*s.pressure/s.rho)
+    stress = getattr(s, "shock_variance", None)
+    upstream = s.pressure if stress is None else s.pressure+s.rho*stress
+    mach2 = s.slip**2/(GAMMA*upstream/s.rho)
     annuli = getattr(law, "annuli", 1)
     z = 1. if annuli == 1 else _annuli(mach2, annuli)[0]
     q = jnp.maximum(1., z*mach2)
     b = .25 + .75/q
     # The shock slows only the normal component of the incident velocity.
     speed = b if annuli == 1 else jnp.sqrt(1.-z*(1.-b*b))
-    pressure = s.pressure*(1.25*q-.25) if getattr(law, "shock_pressure", False) else s.pressure
+    pressure = s.pressure
+    if getattr(law, "shock_pressure", False):
+        pressure = upstream*(1.25*q-.25)
+        if stress is not None:
+            # At unchanged random variance all lost kinetic energy
+            # becomes thermal enthalpy. The density increases by 1/b.
+            heat = .5*s.slip**2*(1.-speed**2)*(GAMMA-1.)/GAMMA
+            pressure = (s.pressure+s.rho*heat)/b
     return speed, pressure
 
 

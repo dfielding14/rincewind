@@ -48,6 +48,8 @@ class Ledger(NamedTuple):
     passage: jax.Array | None = None   # exposed and eroded solids by donor and material
     capture_spread: jax.Array | None = None  # capture slip energy in resolved cloud velocities
     capture_unsampled: jax.Array | None = None  # surviving gain with no supported trial blend
+    surface_heat: jax.Array | None = None  # thermal part of a split cloud energy deposit
+    carried: jax.Array | None = None  # random enthalpy advected into cloud layers
 
     @property
     def eddy_loss(self):
@@ -575,7 +577,17 @@ def _exchange_once(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wak
         axes = tuple(range(G.ndim))
         ledger = ledger._replace(received=jnp.stack((shed.sum(axes), captured.sum(axes))))
     if stir is not None:
-        ledger = ledger._replace(stirring=stir(mid, ledger))
+        amount = stir(mid, ledger)
+        if isinstance(amount, tuple):
+            gain, heat, carried = amount
+            carried = cloud_internal.carried(carried, Mc, G, L, skin)
+            carried = jnp.where(destroyed[..., None], 0., carried)
+            ledger = ledger._replace(cloud_K=ledger.cloud_K+carried/GAMMA,
+                                     radiation=ledger.radiation-carried.sum(-1))
+        else:
+            gain, heat = amount, jnp.zeros_like(amount)
+            carried = jnp.zeros_like(K) if K is not None else None
+        ledger = ledger._replace(stirring=gain, surface_heat=heat, carried=carried)
     if react is not None:
         cold, ledger, fraction = react(mid, ledger, cold, donors, dt*used, hm)
         peak = jnp.maximum(peak, fraction)
@@ -604,7 +616,8 @@ def _exchange(U, C, q, dt, phi, model, cooling, time, geom, fields, KL, wake,
     if geom.get("erode") is not None:
         empty = empty._replace(passage=jnp.zeros((2, *empty.received.shape)))
     if geom.get("stir") is not None:
-        empty = empty._replace(stirring=z)
+        carried = None if empty.cloud_K is None else jnp.zeros_like(empty.cloud_K)
+        empty = empty._replace(stirring=z, surface_heat=z, carried=carried)
     if geom.get("selective") is not None:
         empty = empty._replace(capture_spread=z, capture_unsampled=z)
     if geom.get("react") is not None:
@@ -695,6 +708,8 @@ def exchange_cells(U, C, volume, phi, dt, model, cooling=None, *, position=None,
     losses at each substep. emit(None, empty_ledger) initializes counts.
     stir(midpoint, ledger) marks a portion of radiation the caller may
     redirect into a surviving cloud's internal energy. emit sees this mark.
+    Return stirring alone or (stirring, heat, advected random enthalpy).
+    Distribute the third argument like the mass over the cloud layers.
     erode(midpoint, supplied, remaining, cost, hot, cold, after, **limits) can
     process grains in the two contributions to the final cold inventory.
     Limits supply duration, diffuse mass, slip and any protected interior.

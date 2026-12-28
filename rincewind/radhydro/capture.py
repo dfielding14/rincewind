@@ -16,7 +16,7 @@ import numpy as np
 from .. import cloud_ratios, cooling_front
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import charge, composition, line_cooling, matter
+from . import charge, composition, entropy_drive, line_cooling, matter
 
 CP = GAMMA/(GAMMA-1.)
 
@@ -272,7 +272,8 @@ def _driven(p, opt, s, blend, cold, h):
     return g, (g/((1.-g)*CP*ratio))[..., None]*excess
 
 
-def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceiling=False):
+def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceiling=False,
+             with_front=False):
     """Energy, cooling power and abundances along the mixed donor's path.
 
     For sputtering, replace the final atomic abundances with nH/P,
@@ -314,15 +315,24 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceil
     energy = CP*theta
     if opt.mode == "nei":
         energy += sum_elements(grid.binding)
-    theta = front_theta(model, s, blend, theta)
     i, w = charge.interval(grid.logT, T)
     if abundance is None:
         last = (1.-w)*energy[i]+w*energy[i+1]
     else:
         e = jnp.take_along_axis(energy, jnp.stack((i, i+1), -1), axis=-1)
         last = (1.-w)*e[..., 0]+w*e[..., 1]
-    if model.shear_drive is not None:
-        theta += _driven(p, opt, s, blend, last, energy)[1]
+    front = None
+    if isinstance(model.shear_drive, entropy_drive.EntropyDrive):
+        incoming, _ = incident(p, opt, s, blend)
+        edge = entropy_drive.edges(model, s, blend)
+        front = entropy_drive.table(energy, theta, last, incoming, *edge,
+                                    iterations=model.shear_drive.iterations,
+                                    binding=opt.mode == "nei")
+        theta = blend.pressure[..., None]/front.density
+    else:
+        theta = front_theta(model, s, blend, theta)
+        if model.shear_drive is not None:
+            theta += _driven(p, opt, s, blend, last, energy)[1]
     electrons = sum_elements(grid.electrons)
     # H and He share one multiplier per gram. Neutral excitation counts
     # both the target atom and its H or He collision partner.
@@ -343,7 +353,8 @@ def _mixture(p, opt, s, blend=None, *, sputtering=False, hot_fraction=None, ceil
     supported = s.active & (T >= 10.**grid.logT[0]*(1.-1.e-12))
     supported &= T <= 10.**grid.logT[-1]*(1.+1.e-12)
     supply = net.nuclei[0]*H/theta if sputtering else abundance
-    return T, supported, first, last, energy, loss/theta, electrons, loss, supply
+    data = T, supported, first, last, energy, loss/theta, electrons, loss, supply
+    return (data, front) if with_front else data
 
 
 def goal(law, first, last):
@@ -370,7 +381,7 @@ def incident(p, opt, s, blend):
     return hot+.5*(s.slip**2-slip**2), slip
 
 
-def _front(p, opt, s, blend, path_data):
+def _front(p, opt, s, blend, path_data, front):
     T, active, _, cold, h, _, _, loss, z = path_data
     if blend is None:
         blend = cloud_ratios.blends(s, opt.medium.clouds)
@@ -378,6 +389,10 @@ def _front(p, opt, s, blend, path_data):
     hot += eddy_heat(opt.medium, s)
     if p.curve is not None:
         active &= jnp.log10(T) >= p.curve[0][0]-1.e-12
+    if front is not None:
+        top = jnp.where(active & front.ok, front.hot, cold)
+        return cooling_front.tabulated(front.energy, front.density, loss*front.density**2,
+                                       cold, top, slip, to_cloud=opt.medium.skin_heat, drive=0.)
     theta = thermal(p.medium.capture, opt.mode, h, z)
     theta = front_theta(opt.medium, s, blend, theta)
     rho = blend.pressure[..., None]/theta
@@ -395,19 +410,31 @@ def _front(p, opt, s, blend, path_data):
 def fields(p, opt, s, *, hot_fraction=None):
     """Time to reach the cloud kinetic temperature and optional escaped heat."""
     clouds = opt.medium.clouds
+    supported_shock = isinstance(opt.medium.shear_drive, entropy_drive.EntropyDrive) and clouds.law.postshock
+    if supported_shock:
+        s = s._replace(shock_variance=entropy_drive.wind_variance(opt.medium, s))
     blend = cloud_ratios.blends(s, clouds)
     if hot_fraction is None and getattr(clouds.law, "n_paths", 1) > 1:
         return jax.lax.map(lambda item: _fields(p, opt, s, item), blend)
-    return _fields(p, opt, s, blend, hot_fraction)
+    fields = _fields(p, opt, s, blend, hot_fraction)
+    if supported_shock:
+        fields["shock_variance"] = s.shock_variance
+    return fields
 
 
 def _fields(p, opt, s, blend, hot_fraction=None):
     clouds, grid = opt.medium.clouds, p.medium.capture
     law = clouds.law
-    path_data = _mixture(p, opt, s, blend, hot_fraction=hot_fraction)
+    path_data, front = _mixture(p, opt, s, blend, hot_fraction=hot_fraction, with_front=True)
     if getattr(law, "thin_front", None) is not None:
-        inverse, _ = _front(p, opt, s, blend, path_data)
+        inverse, _ = _front(p, opt, s, blend, path_data, front)
         drive = opt.medium.shear_drive
+        if front is not None:
+            radius = s.radius*jnp.cbrt(s.retained)
+            flux = entropy_drive.flux(drive, front, path_data[3], blend.speed_ratio*s.slip,
+                                      blend.hot, radius, inverse)
+            return dict(inv_capture=inverse, capture_limit=flux/s.rho,
+                        layer_drive=jnp.where(front.ok, front.share, 0.))
         if drive is not None:
             cold = path_data[3]
             hot, slip = incident(p, opt, s, blend)
@@ -488,13 +515,13 @@ def _spectrum(p, opt, s, full, partial, blend=None):
     bands = p.medium.capture.bands
     if bands is None:
         raise ValueError("Build the cooling table with spectrum=True")
-    data = _mixture(p, opt, s, blend)
+    data, front = _mixture(p, opt, s, blend, with_front=True)
     _, supported, first, last, E, rate, electrons, loss, abundance = data
     clouds = opt.medium.clouds
     law = clouds.law
     escape = law.escape_rate(s, clouds)/s.pressure if getattr(law, "partial_cooling", False) else None
     if getattr(law, "thin_front", None) is not None:
-        _, captured = _front(p, opt, s, blend, data)
+        _, captured = _front(p, opt, s, blend, data, front)
         escaped = None
     else:
         captured, escaped = spectral_weights(E, rate, first, last, escape,

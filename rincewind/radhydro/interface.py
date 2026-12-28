@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from .. import bands, cascade, cloud_ratios, cloud_skin, cloud_sources, flux_memory
 from ..physics import GAMMA
 from ..radiation.atoms import K_B
-from . import (buoyancy, capture, charge, composition, coupling, entropy_mixing, events,
+from . import (buoyancy, capture, charge, composition, coupling, entropy_drive, entropy_mixing, events,
                gas, grain_budget, grain_passage, internal, matter, medium, occupied,
                reacting, response, stress, stripped)
 
@@ -78,7 +78,9 @@ def _emit(p, opt, s, book):
         donor = jnp.maximum(full-book.eddy_loss, 0.)
         stir = 0. if book.stirring is None else book.stirring
         reserve = stir + opt.medium.skin_heat*(donor-stir)
-        if opt.medium.shear_drive is not None:
+        if isinstance(opt.medium.shear_drive, entropy_drive.EntropyDrive) and book.stirring is not None:
+            reserve = stir+book.surface_heat
+        elif opt.medium.shear_drive is not None:
             # This model drives motions from the heat already sent to the cloud.
             reserve = opt.medium.skin_heat*donor
         full = jnp.stack((full-reserve, reserve))
@@ -173,7 +175,10 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     if model.interface_light == "path" or (selective and model.interface_light and p.curve is None):
         emit = partial(_emit, p, opt)
     stir = model.internal.incident if model.internal and model.internal.capture else None
-    if model.shear_drive is not None and model.skin_heat and model.clouds.f_cool:
+    entropy = isinstance(model.shear_drive, entropy_drive.EntropyDrive)
+    if entropy and model.clouds.f_cool:
+        stir = partial(entropy_drive.retain, model)
+    elif model.shear_drive is not None and model.skin_heat and model.clouds.f_cool:
         def stir(s, book):
             donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
             # The equilibrium path and the resolved charge state can store
@@ -258,16 +263,17 @@ def exchange(p, opt, g, U, ions, extra, time, dt, heating=0.):
     if stir is not None:
         gain = jnp.where(cold[..., 0] > 0., book.stirring, 0.)
         book = book._replace(stirring=gain)
-        if model.shear_drive is None:
+        if model.shear_drive is None or entropy:
             book = book._replace(radiation=book.radiation-gain)
     retained = 0.
     if model.skin_heat:
         # Only a surviving stream can accept heat. Turbulent dropout and
         # partial cooling of escaping parcels remain prompt losses.
         donor = jnp.maximum(book.radiation-book.eddy_loss-book.partial, 0.)
-        retained = jnp.where(cold[..., 0] > 0., model.skin_heat*donor, 0.)
+        heat = book.surface_heat if entropy and stir is not None else model.skin_heat*donor
+        retained = jnp.where(cold[..., 0] > 0., heat, 0.)
         book = book._replace(radiation=book.radiation-retained)
-        if model.shear_drive is not None and stir is not None:
+        if model.shear_drive is not None and stir is not None and not entropy:
             retained -= book.stirring
         # Phase 0 is diffuse. The last layer of each stream is its surface.
         n = len(weights)

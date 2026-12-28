@@ -207,6 +207,12 @@ def layer(enthalpy, density, loss, *, cold, hot, slip, pressure, variance,
     work = dq/CP + sigma2*dlogrho
     dissipation = (1.-y)*(slip**2+ddq) - work
 
+    return _profile(front, thermal, rho, sigma2, dissipation, dy, slip, mass_flux)
+
+
+def _profile(front, thermal, rho, sigma2, dissipation, dy, slip, mass_flux):
+    """Covariances needed for the momentum and material currents."""
+    y = front.fraction
     speed = mass_flux/rho
     covariance = speed*abs(slip)*(1.-y)
     need = np.maximum(0., (1.-y)*speed**2-y*sigma2)
