@@ -52,7 +52,7 @@ class ThinFront(unittest.TestCase):
             assert_allclose(w @ h, 1.1 + 2.7*(1.+2.*b)/(3.*(1.+b)))
 
     def test_common_stress_requires_both_donors(self):
-        model = SimpleNamespace(layer_support=1.)
+        model = SimpleNamespace(layer_support=1., shear_drive=None)
         s = SimpleNamespace(pressure=4., rho=1., slip=0., confining=6.,
                             cold_pressure=2., temperature=2./3., cold_sigma=1.)
         blend = SimpleNamespace(pressure=4., speed_ratio=1.)
