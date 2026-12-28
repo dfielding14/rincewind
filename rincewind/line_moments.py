@@ -153,6 +153,8 @@ class Fluctuations:
             raise ValueError("The speed limit is too low for these measured moments")
         if abs(check[1:, 1:]).max() < 1.e-14:
             return 1., 1., 0.  # No remaining emission measure.
+        if ratio == 1. or np.min(rest[0]) <= 0.:
+            raise ValueError("The remaining light requires finite gas volume, mass and pressure")
         r, p, z = rest[1, 1], rest[2, 2], rest[1, 2]
         if min(r, p, z) <= 0.:
             raise ValueError("The remaining gas must have positive temperature moments")
