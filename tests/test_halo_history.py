@@ -52,7 +52,12 @@ class SkyHistory(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ends too soon"):
                 run(wind, state, meta, folder, [0., .2])
             mid = run(wind, state, meta, folder, [0., .05])
+            with np.load(folder/"0.npz") as initial:
+                assert_array_equal(initial["sky_spectra"], [intensity, .5*intensity])
+                assert_array_equal(initial["sky_redshifts"], z)
+                assert_allclose(initial["sky_ages"], [0., end])
             with np.load(folder/"0.05.npz") as m:
+                self.assertNotIn("sky_spectra", m)
                 assert_allclose(m["background"], .75*intensity, rtol=1.e-10)
                 assert_allclose(m["sky_redshift"], redshift_at(halo.age + end/2.))
                 assert_array_equal(m["redshift"], halo.redshift)

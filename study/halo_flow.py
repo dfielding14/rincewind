@@ -147,6 +147,12 @@ def snapshot(wind, state, metadata):
     if "sky_redshifts" in metadata:
         age = cosmic_age(metadata["sky_redshifts"][0]) + float(state.time)
         result.update(sky_redshift=redshift_at(age), background=wind.background(state.time))
+        if float(state.time) == 0.:
+            # Keep the full forcing once, even for identical spectra.
+            p = wind.inputs
+            result["sky_ages"] = p.history[0]
+            spectra = p.background if p.background_table is None else p.background_table
+            result["sky_spectra"] = np.broadcast_to(spectra, (len(p.history[0]), len(p.background)))
     flow, _ = jax.jit(gas.fluxes)(grid, state.U, wind.inputs.reservoir)
     result.update(volume=grid.volume, phi=grid.phi, flow=flow, time=state.time,
                   tau=state.time*metadata["v200"]/metadata["rs"],

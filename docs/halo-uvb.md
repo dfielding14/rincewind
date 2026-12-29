@@ -90,6 +90,8 @@ Repeat in a new directory without `--evolve-sky` for a control at constant inten
 
 The driver reads the starting spectrum and all spectra at lower redshift. It converts each redshift to a [cosmic age](halo-scales.md), measures elapsed seconds from the start, and stops if the requested evolution would outlast the archive. `Wind` interpolates the photon intensity in each band linearly in **elapsed time**. Halve the redshift spacing to check accuracy. The checkpoint identifies the entire forcing history. In a saved profile, `redshift` labels the fixed halo, `sky_redshift` labels the evolving sky and `background` is the spectrum at the output time.
 
+The initial snapshot `0.npz` also keeps the input spectra, elapsed seconds and redshifts as `sky_spectra`, `sky_ages` and `sky_redshifts`. Supply the same spectra and redshifts to `build` when resuming from the checkpoint.
+
 ## What happens between samples?
 
 - Interpolate $J_\nu$ linearly in redshift. Between frequencies use power laws, or linear intensity in $\ln E$ if an endpoint vanishes. Integrate each segment analytically. Keep both sides of repeated wavelengths in HM12. Count only the overlap with the published spectrum. FG20 starts at 1.36 eV, partway through the first group.
