@@ -29,6 +29,31 @@ def halo_grid(inner, sonic, outer, cells):
     return edges
 
 
+def core_annuli(edge, radius, outside, per_shell=1):
+    """Place rays tangent to every gas shell inside radius. Use cgs radii.
+
+    An optically thick core can obscure an entire sky annulus even if
+    just a corner of it overlaps the core. Put an annulus boundary at
+    each possible front in the resolved gas. Subdivide to test convergence.
+    """
+    edge = np.asarray(edge, float)
+    if (edge.ndim != 1 or edge.size < 3 or not np.isfinite(edge).all()
+            or edge[0] <= 0. or not np.all(np.diff(edge) > 0.)):
+        raise ValueError("Expected increasing, positive halo cell edges")
+    if not edge[1] <= radius < edge[-1]:
+        raise ValueError("The aligned region must include a shell and end inside the halo")
+    for count in (outside, per_shell):
+        if not isinstance(count, (int, np.integer)) or count < 1:
+            raise ValueError("Annulus counts must be positive integers")
+
+    core = edge[edge <= radius]
+    cavity = np.linspace(0., edge[0], 4*per_shell, endpoint=False)
+    fraction = np.arange(per_shell) / per_shell
+    resolved = core[:-1, None] + np.diff(core)[:, None]*fraction
+    halo = np.geomspace(core[-1], edge[-1], outside+1)
+    return np.r_[cavity, resolved.ravel(), halo]
+
+
 def incident_history(archive, energy, redshift):
     """Read the requested epoch and all later spectra, in order of increasing age."""
     with np.load(archive) as data:
@@ -68,7 +93,7 @@ def preilluminate(wind, state):
 
 def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
           annuli=32, cut=.05, refine=1., floor=1000., initial="cie", gravity=None,
-          sky_redshifts=None):
+          sky_redshifts=None, align_rays=None, rays_per_shell=1):
     """Return Wind, initial State, and cgs metadata. All mechanical sources vanish.
 
     sonic_ratio = Rs/R200c and cut = inner/Rs. The main experiments start
@@ -78,6 +103,9 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
     Optionally use NFWStars(halo, ...) for both the initial and evolving gas.
     With sky_redshifts, supply one spectrum per epoch in decreasing redshift.
     The potential and the incoming charges stay fixed as the background changes.
+    With align_rays (units of initial Rs), annuli counts only the outer grid.
+    The inner grid adds rays_per_shell annuli per shell and four times that
+    many across the central cavity. This leaves the gas mesh unchanged.
     """
     sky = case in ("uvb", "both", "pie")
     local = case in ("self", "both", "pie")
@@ -102,7 +130,14 @@ def build(halo, plasma, sonic_ratio, case, *, background=None, cells=256,
     rs = sonic_ratio*outer
     inner = cut*rs
     edge = halo_grid(inner, rs, outer, cells)
-    rays = np.r_[0., halo_grid(inner, rs, outer, annuli-1)] if sky or local else [0., outer]
+    if align_rays is None and rays_per_shell != 1:
+        raise ValueError("Specify align_rays to use rays_per_shell")
+    if not (sky or local):
+        rays = [0., outer]
+    elif align_rays is None:
+        rays = np.r_[0., halo_grid(inner, rs, outer, annuli-1)]
+    else:
+        rays = core_annuli(edge, align_rays*rs, annuli, rays_per_shell)
     profile, mdot = radhydro.cooling_flow(inner, outer, vc, rs, plasma, gravity=gravity)
     potential = halo.potential if gravity is None else gravity.potential
     reservoir = profile
@@ -208,7 +243,12 @@ def main():
                         help="interpolate the sky spectra in cosmic time, keeping the halo fixed")
     parser.add_argument("--initial", choices=("cie", "supply", "sky"), default="cie")
     parser.add_argument("--cells", type=int, default=256)
-    parser.add_argument("--annuli", type=int, default=32)
+    parser.add_argument("--annuli", type=int, default=32,
+                        help="number of sky annuli, outside the aligned region if selected")
+    parser.add_argument("--align-rays", type=float, metavar="R",
+                        help="align inner sky annuli with gas shell faces out to R times Rs")
+    parser.add_argument("--rays-per-shell", type=int, default=1,
+                        help="number of annuli per aligned shell")
     parser.add_argument("--refine", type=float, default=1., help="divide CFL and thermal step limits")
     parser.add_argument("--floor", type=float, default=1000., help="evolution temperature floor [K]")
     parser.add_argument("--clocks", nargs="+", type=float, default=CLOCKS)
@@ -234,7 +274,8 @@ def main():
     wind, state, meta = build(
         halo, net, args.sonic, args.case, background=bg, cells=args.cells,
         cut=args.cut, annuli=args.annuli, refine=args.refine, floor=args.floor,
-        initial=args.initial, gravity=gravity, sky_redshifts=epochs)
+        initial=args.initial, gravity=gravity, sky_redshifts=epochs,
+        align_rays=args.align_rays, rays_per_shell=args.rays_per_shell)
     meta.update(metallicity=args.metallicity, sky_model=args.sky.stem if args.sky else "",
                 sky_redshift=z if args.sky else -1.)
     print(f"Initial supply = {meta['mdot']*YEAR/MSUN:.5g} solar masses per year")

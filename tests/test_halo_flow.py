@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from rincewind.radhydro import hydrogen
-from study.halo_flow import build, halo_grid, incident, run, snapshot
+from rincewind.radhydro import hydrogen, rays
+from study.halo_flow import build, core_annuli, halo_grid, incident, run, snapshot
 from study.halo_scales import Halo
 
 
@@ -21,6 +21,42 @@ class CoolingHalo(unittest.TestCase):
         assert_allclose(halo_grid(5., 100., 1.e4, 256), x*100.)
         with self.assertRaises(ValueError):
             halo_grid(.05, 2., 1., 32)
+
+    def test_opaque_core(self):
+        # At infinite optical depth, a core intercepts its projected area.
+        # An annulus spanning the limb would overestimate that area.
+        edge = np.array([1., 1.2, 1.4, 1.7, 2., 4., 10.])
+        for grade in (1, 3):
+            sky = core_annuli(edge, 2.5, 6, grade)
+            self.assertEqual(len(sky)-1, 8*grade+6)
+            paths = rays.chords(edge, sky)
+            for shell in range(1, 5):
+                tau = 1.e5*paths.length[:shell].sum(0)
+                area = paths.area @ -np.expm1(-2*tau)
+                assert_allclose(area, np.pi*edge[shell]**2, rtol=2.e-14)
+        for radius, count in ((.5, 10), (10., 10), (2., 0), (2., 1.5)):
+            with self.assertRaises(ValueError):
+                core_annuli(edge, radius, count)
+
+    def test_resolve_cold_gas_in_angle(self):
+        h, atom = Halo(1.e11), hydrogen()
+        base, a, p = build(h, atom, .01, "self", cells=24, annuli=8)
+        model, b, q = build(h, atom, .01, "self", cells=24, annuli=8,
+                            align_rays=.35, rays_per_shell=2)
+        assert_array_equal(p["edge"], q["edge"])
+        assert_array_equal(a.U, b.U)
+        assert_array_equal(a.ions, b.ions)
+        self.assertTrue(np.isin(q["edge"][q["edge"] <= .35*q["rs"]], q["annuli"]).all())
+        end = model.advance(b, .001*q["rs"]/h.v200)
+        other = snapshot(model, end, q)
+        sent = other["budget_photons"][:2].sum(axis=0)
+        assert_allclose(other["residual_photons"]/np.maximum(1., sent), 0., atol=1.e-12)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"check.npz"
+            model.save(end, path)
+            assert_array_equal(model.resume(path).U, end.U)
+            with self.assertRaises(ValueError):
+                base.resume(path)
 
     def test_grouped_sky(self):
         energy = [10., 20.]

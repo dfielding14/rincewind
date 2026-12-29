@@ -87,3 +87,32 @@ sound wave has yet to reach.
 The catalogue recomputes the instantaneous field from each saved state. `summary/columns.csv.gz` contains projected columns in cm⁻². `evolution.csv` includes intrinsic bolometric luminosity and the net power above the unperturbed sky. `groups.csv.gz` and `shells.csv.gz` separate emission, escape and absorption. In `self` and `both`, the same energy can be absorbed and radiated again.
 
 Before interpreting a result, double `--cells`, double `--annuli` and try `--refine 2` separately. Check `residual_mass`, `residual_energy` and `budget_floor_heat`. Compare the width and radius of the temperature drop and the column on both sides of it. Repeat with a different central cutout (`--cut`, in units of $R_s$). The gas may form a thin cold core where the result is sensitive to omitted charge exchange, neutral excitation, molecular chemistry and dust.
+
+## Resolve a small opaque core
+
+Suppose an opaque sphere of radius $r$ covers only part of a sky annulus
+whose outer radius is $b$. The transport calculation averages the path
+through the gas over the annulus. Even the **average** optical depth can be
+very large. In this limit the whole annulus appears opaque. The apparent
+area of the sphere is then $\pi b^2$. The true area is $\pi r^2$. Photon
+conservation can be excellent even while too many photons reach the core.
+
+If an absorption front lies near $0.02R_s$ and the sink is at $0.01R_s$,
+try the following options on a radiating halo.
+
+| Trial | Options |
+|---|---|
+| Align rays with inner gas cells | `--cut 0.01 --align-rays 0.025 --annuli 40` |
+| Double the angular resolution at fixed gas mesh | `--cut 0.01 --align-rays 0.025 --annuli 80 --rays-per-shell 2` |
+
+With alignment on, `--annuli` counts **only the outer annuli**. The grid
+adds one annulus per complete shell inside the chosen radius and four
+across the empty cavity. `--rays-per-shell` multiplies both inner counts.
+Use `align_rays=.025` and `rays_per_shell=2` in `build`. The actual grid
+is in each snapshot's `annuli` array. The gas mesh stays the same.
+
+Keep the entire moving front inside the aligned region. A partially
+transparent shell can still have a range of optical depths across it.
+Compare the H I mass in a fixed radial interval, the radius of the front
+and the accretion rate. Repeat on a finer gas mesh. Without
+`--align-rays`, the original sky grid and total annulus count are unchanged.
